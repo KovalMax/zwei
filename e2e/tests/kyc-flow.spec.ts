@@ -1,4 +1,7 @@
 import {expect, Page, APIRequestContext, TestInfo, test} from '@playwright/test';
+import {Client} from 'pg';
+import {previewBrandedEmail} from './branded-email';
+import {fixtureDatabaseConfig} from './legacy-message-fixture';
 import {fixtureToken, restoreSession} from './session-helpers';
 
 const password = process.env.E2E_ADMIN_PASSWORD ?? 'Password123!';
@@ -7,8 +10,25 @@ const adminBase = process.env.ADMIN_BASE_URL ?? 'https://kyc.localhost';
 const basicAuthUser = process.env.KYC_BASIC_AUTH_USER ?? 'kyc-admin';
 const basicAuthPassword = process.env.KYC_BASIC_AUTH_PASSWORD ?? 'local-basic-auth-change-me';
 
+// These scenarios follow credential-bearing email URLs. Keep the redacted
+// screenshots, but don't retain URLs or raw Mailpit responses in traces.
+test.use({trace: 'off'});
+
 function uniqueEmail(name: string): string {
   return `e2e-${name}-${Date.now()}-${Math.random().toString(16).slice(2)}@example.test`;
+}
+
+async function openEmailAction(page: Page, link: string): Promise<void> {
+  try {
+    await page.goto(link);
+  } catch {
+    throw new Error('Could not open the email action URL');
+  }
+}
+
+function atCleanHome(page: Page): boolean {
+  const {pathname, search, hash} = new URL(page.url());
+  return pathname === '/home' && search === '' && hash === '';
 }
 
 async function expectNoVisibleNotchSeam(page: Page, selector: string, context: string): Promise<void> {
@@ -31,27 +51,25 @@ async function fillRegistration(page: Page, email: string): Promise<void> {
   }
 }
 
-async function register(page: Page, email: string, invitationCode?: string): Promise<{status: number; accessToken?: string}> {
-  const suffix = invitationCode ? `?invite=1&code=${encodeURIComponent(invitationCode)}` : '';
-  await page.goto(`/sign-up${suffix}`);
+async function register(page: Page, email: string): Promise<{status: number; accessToken?: string}> {
+  await page.goto('/sign-up');
   await fillRegistration(page, email);
   const responsePromise = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/register') && response.request().method() === 'POST');
   await page.getByRole('button', {name: 'Create account'}).click();
   const response = await responsePromise;
-  if (invitationCode) expect(response.request().postDataJSON()).toHaveProperty('password', password);
-  else expect(response.request().postDataJSON()).not.toHaveProperty('password');
+  expect(response.request().postDataJSON()).not.toHaveProperty('password');
   const payload = await response.json() as {access_token?: string};
   return {status: response.status(), accessToken: payload.access_token};
 }
 
 async function registerFromInvitationLink(page: Page, email: string, link: string): Promise<{status: number; accessToken?: string}> {
-  await page.goto(link);
+  await openEmailAction(page, link);
   await expect(page.locator('[formControlName="password"]')).toBeVisible();
   await fillRegistration(page, email);
   const responsePromise = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/register') && response.request().method() === 'POST');
   await page.getByRole('button', {name: 'Create account'}).click();
   const response = await responsePromise;
-  expect(response.request().postDataJSON()).toHaveProperty('password', password);
+  expect(response.request().postDataJSON().password === password, 'invite registration sends the chosen password').toBe(true);
   const payload = await response.json() as {access_token?: string};
   return {status: response.status(), accessToken: payload.access_token};
 }
@@ -163,23 +181,6 @@ async function setupLink(request: APIRequestContext, email: string): Promise<str
 async function setPassword(page: Page): Promise<void> {
   await page.locator('[formControlName="password"]').fill(password);
   await page.locator('[formControlName="confirmPassword"]').fill(password);
-}
-
-async function invitationLink(request: APIRequestContext, email: string): Promise<string> {
-  let link = '';
-  await expect.poll(async () => {
-    const response = await request.get('http://mailpit:8025/api/v1/messages?limit=50');
-    if (!response.ok()) return '';
-    const payload = await response.json() as {messages?: Array<{ID: string; To?: Array<{Address?: string}>}>};
-    const message = payload.messages?.find(item => item.To?.some(recipient => recipient.Address === email));
-    if (!message) return '';
-    const detail = await request.get(`http://mailpit:8025/api/v1/message/${message.ID}`);
-    if (!detail.ok()) return '';
-    const text = JSON.stringify(await detail.json());
-    link = text.match(/https:\/\/chat\.localhost\/sign-up\?invite=1&code=[A-Za-z0-9_-]+/)?.[0] ?? '';
-    return link;
-  }, {timeout: 10_000}).toBeTruthy();
-  return link;
 }
 
 async function captureTableBounds(page: Page, testInfo: TestInfo, name: string): Promise<void> {
@@ -494,9 +495,9 @@ test('pending registration, admin approval, activation email, and blocked login'
   expect(await user.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBeTruthy();
   await user.screenshot({path: testInfo.outputPath('kyc-pending-light-mobile.png'), fullPage: false});
   const initialSetupLink = await setupLink(request, pendingEmail);
-  expect(new URL(initialSetupLink).search).toBe('');
-  expect(new URL(initialSetupLink).hash).toMatch(/^#setup=[A-Za-z0-9_-]{43}$/);
-  await user.goto(initialSetupLink);
+  const initialSetupURL = new URL(initialSetupLink);
+  expect(initialSetupURL.search === '' && /^#setup=[A-Za-z0-9_-]{43}$/.test(initialSetupURL.hash), 'setup uses only a credential fragment').toBe(true);
+  await openEmailAction(user, initialSetupLink);
   await expect(user.getByRole('heading', {name: 'Set your password'})).toBeVisible();
   await expect(user.getByRole('button', {name: 'Set password'})).toBeDisabled();
   for (const theme of ['light', 'dark'] as const) {
@@ -607,7 +608,7 @@ test('pending registration, admin approval, activation email, and blocked login'
   expect(typeof setupPayload.browser_id === 'string' && setupPayload.browser_id.length > 0).toBeTruthy();
   expect(typeof setupPayload.generation === 'string' && setupPayload.generation.length > 0).toBeTruthy();
   expect(setupPayload.status).toBe('password_set');
-  expect(setupPayload).not.toHaveProperty('refresh_token');
+  expect(Object.hasOwn(setupPayload, 'refresh_token'), 'setup response keeps refresh tokens out of JSON').toBe(false);
   await expect(user).toHaveURL(/\/home$/);
   const sessionCookies = (await userContext.cookies('https://chat.localhost/api/auth')).map(cookie => ({
     path: cookie.path,
@@ -620,7 +621,7 @@ test('pending registration, admin approval, activation email, and blocked login'
   await expect(user.locator('.people-list .empty-rail')).toContainText('No conversations yet.');
   await expectNoVisibleNotchSeam(user, '.search-field', 'dark chat search field after password setup');
   await expect(user.getByRole('button', {name: 'Account menu'})).toBeVisible();
-  expect(new URL(user.url()).hash).toBe('');
+  expect(new URL(user.url()).hash === '', 'setup clears the action fragment').toBe(true);
   expect(loginRequests).toBe(0);
   for (const theme of ['light', 'dark'] as const) {
     await user.evaluate(selectedTheme => {
@@ -764,14 +765,14 @@ test('pending registration, admin approval, activation email, and blocked login'
   await reactivatedContext.close();
 });
 
-test('approval before password setup rotates the emailed setup token', async ({browser, request}, testInfo) => {
+test('approval before password setup rotates the emailed setup token', async ({browser, page, request}, testInfo) => {
   test.setTimeout(60_000);
   const email = uniqueEmail('approval-first');
   const userContext = await browser.newContext();
   const user = await userContext.newPage();
   const registration = await register(user, email);
   expect(registration.status).toBe(202);
-  const originalLink = await setupLink(request, email);
+  const originalLink = await previewBrandedEmail(request, page, testInfo, email, 'setup');
 
   const adminContext = await browser.newContext({httpCredentials: {username: basicAuthUser, password: basicAuthPassword}});
   const admin = await adminContext.newPage();
@@ -783,14 +784,14 @@ test('approval before password setup rotates the emailed setup token', async ({b
   const links = await activationLinks(request, email, 2);
   const replacementLink = links.find(link => link !== originalLink);
   if (!replacementLink) throw new Error('approval did not rotate the pending password setup token');
-  expect(new URL(replacementLink).hash).not.toBe(new URL(originalLink).hash);
+  expect(new URL(replacementLink).hash !== new URL(originalLink).hash).toBe(true);
 
-  await user.goto(originalLink);
+  await openEmailAction(user, originalLink);
   await expect(user.getByRole('heading', {name: 'Set your password'})).toBeVisible();
   await setPassword(user);
   const oldTokenRequest = user.waitForResponse(response => response.url().endsWith('/api/auth/v2/activate/setup') && response.request().method() === 'POST');
   await user.getByRole('button', {name: 'Set password'}).click();
-  expect((await oldTokenRequest).status()).toBeGreaterThanOrEqual(400);
+  expect((await oldTokenRequest).status()).toBe(400);
   await expect(user.getByRole('heading', {name: 'Password setup unavailable'})).toBeVisible();
   await expect(user.getByRole('alert')).toContainText('invalid, expired, or already used');
   expect(await user.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBeTruthy();
@@ -800,8 +801,12 @@ test('approval before password setup rotates the emailed setup token', async ({b
   expect(await user.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBeTruthy();
   await user.screenshot({path: testInfo.outputPath('kyc-password-setup-invalid-light-mobile.png'), fullPage: false});
 
-  await user.goto(replacementLink);
-  await user.reload();
+  await openEmailAction(user, replacementLink);
+  try {
+    await user.reload();
+  } catch {
+    throw new Error('Could not reload the email action page');
+  }
   await expect(user.getByRole('heading', {name: 'Set your password'})).toBeVisible();
   await setPassword(user);
   const newTokenRequest = user.waitForResponse(response => response.url().endsWith('/api/auth/v2/activate/setup') && response.request().method() === 'POST');
@@ -813,16 +818,51 @@ test('approval before password setup rotates the emailed setup token', async ({b
   expect(typeof setupPayload.access_token === 'string' && setupPayload.access_token.length > 0).toBeTruthy();
   expect(typeof setupPayload.browser_id === 'string' && setupPayload.browser_id.length > 0).toBeTruthy();
   expect(typeof setupPayload.generation === 'string' && setupPayload.generation.length > 0).toBeTruthy();
-  expect(setupPayload).not.toHaveProperty('refresh_token');
-  await expect(user).toHaveURL(/\/home$/);
+  expect(Object.hasOwn(setupPayload, 'refresh_token'), 'setup response keeps refresh tokens out of JSON').toBe(false);
+  await expect.poll(() => atCleanHome(user), {message: 'password setup lands on Home without credentials'}).toBe(true);
   await expect(user.getByRole('button', {name: 'Account menu'})).toBeVisible();
-  expect(new URL(user.url()).hash).toBe('');
   await user.screenshot({path: testInfo.outputPath('kyc-password-setup-rotated-signed-in.png'), fullPage: false});
   await userContext.close();
   await adminContext.close();
 });
 
-test('invitation code activates and logs in an account, then cannot be reused', async ({browser, request}, testInfo) => {
+test('legacy activation email uses the branded layout and still activates once', async ({browser, page, request}, testInfo) => {
+  const email = uniqueEmail('legacy-activation');
+  const database = new Client(fixtureDatabaseConfig(process.env));
+  let userID: string;
+  try {
+    await database.connect();
+    // Current registration cannot produce an unverified user with a password.
+    const result = await database.query<{id: string}>(
+      `INSERT INTO users (email, password_hash, display_name, kyc_status, email_verified_at)
+       SELECT $1, 'fixture-hash', $2, 2, NULL WHERE current_database() = 'messenger_test'
+       RETURNING id`, [email, 'Zoë & friends'],
+    );
+    if (!result.rows[0]) throw new Error('Could not seed isolated legacy activation fixture');
+    userID = result.rows[0].id;
+  } finally {
+    await database.end();
+  }
+  const token = await fixtureToken(adminBase, adminEmail, password, 'branded-activation');
+  const approval = await request.post(`${adminBase}/api/admin/users/${userID}/activate`, {
+    headers: {Authorization: `${token.token_type} ${token.access_token}`},
+  });
+  expect(approval.status()).toBe(204);
+  const link = await previewBrandedEmail(request, page, testInfo, email, 'activation');
+  await expect(page.getByText('Zoë & friends', {exact: false})).toBeVisible();
+  const user = await browser.newPage();
+  try {
+    await openEmailAction(user, link);
+    await expect(user.getByRole('button', {name: 'Continue to sign in'})).toBeVisible();
+    await openEmailAction(user, link);
+    await expect(user.getByText('This link is invalid or expired.', {exact: false})).toBeVisible();
+  } finally {
+    await user.close();
+  }
+});
+
+test('invitation code activates and logs in an account, then cannot be reused', async ({browser, page, request}, testInfo) => {
+  test.setTimeout(60_000);
   const invitedEmail = uniqueEmail('invited');
   const adminContext = await browser.newContext({httpCredentials: {username: basicAuthUser, password: basicAuthPassword}});
   const admin = await adminContext.newPage();
@@ -861,21 +901,29 @@ test('invitation code activates and logs in an account, then cannot be reused', 
   await switchAdminTheme(admin, 'dark');
   await admin.setViewportSize({width: 1440, height: 900});
   await admin.screenshot({path: testInfo.outputPath('kyc-invitations-form.png'), fullPage: false});
+  // Hide the one-time code before the UI inserts it, including for automatic
+  // failure screenshots and accessibility snapshots taken before we read it.
+  await admin.addStyleTag({content: '.created-code code { visibility: hidden !important; }'});
   await admin.getByRole('button', {name: 'Create invitation'}).click();
-  const code = await admin.locator('.created-code code').textContent();
-  expect(code).toBeTruthy();
-  const emailedLink = await invitationLink(request, invitedEmail);
-  expect(new URL(emailedLink).searchParams.get('code')).toBe(code);
+  const createdCode = admin.locator('.created-code code');
+  await expect(createdCode).toBeAttached();
+  const code = await createdCode.textContent();
+  const emailedLink = await previewBrandedEmail(request, page, testInfo, invitedEmail, 'invitation');
+  expect(new URL(emailedLink).searchParams.get('code') === code, 'emailed code matches admin confirmation').toBe(true);
   const availableInvitation = admin.locator('tbody tr').filter({hasText: invitedEmail});
   await expect(availableInvitation.getByRole('button', {name: 'Expire invitation'})).toBeEnabled();
-  await admin.screenshot({path: testInfo.outputPath('kyc-invitation-available.png'), fullPage: false});
+  await admin.screenshot({path: testInfo.outputPath('kyc-invitation-available.png'), fullPage: false, mask: [createdCode]});
 
   const userContext = await browser.newContext();
   const user = await userContext.newPage();
+  const mismatch = await registerFromInvitationLink(user, uniqueEmail('wrong-invite'), emailedLink);
+  expect(mismatch.status).toBe(400);
+  await expect(user.getByText('invalid invitation code')).toBeVisible();
+
   const registration = await registerFromInvitationLink(user, invitedEmail, emailedLink);
   expect(registration.status).toBe(201);
   expect(registration.accessToken).toBeTruthy();
-  await expect(user).toHaveURL(/\/home$/);
+  await expect.poll(() => atCleanHome(user), {message: 'invite registration lands on Home without credentials'}).toBe(true);
   const nonAdminResponse = await request.get(`${adminBase}/api/admin/users`, {
     headers: {Authorization: `Bearer ${registration.accessToken}`},
   });
@@ -895,12 +943,10 @@ test('invitation code activates and logs in an account, then cannot be reused', 
   await expect(redeemedInvitation).toContainText('Redeemed');
   await expect(redeemedInvitation.getByRole('button', {name: 'Expire invitation'})).toBeDisabled();
 
-  const mismatch = await browser.newPage();
-  const mismatchResponse = await register(mismatch, uniqueEmail('wrong-invite'), code || undefined);
-  expect(mismatchResponse.status).toBe(400);
-  await expect(mismatch.getByText('invalid invitation code')).toBeVisible();
+  const replay = await registerFromInvitationLink(user, invitedEmail, emailedLink);
+  expect(replay.status).toBe(400);
+  await expect(user.getByText('invalid invitation code')).toBeVisible();
 
   await userContext.close();
   await adminContext.close();
-  await mismatch.close();
 });
