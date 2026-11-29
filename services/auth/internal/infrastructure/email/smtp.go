@@ -3,6 +3,7 @@ package email
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/smtp"
@@ -23,60 +24,104 @@ func NewSMTP(host, port, from, username, password string) *SMTP {
 }
 
 func (s *SMTP) SendActivation(ctx context.Context, recipient, displayName, link string) error {
-	return s.send(ctx, recipient, "Activate your Zwei account", fmt.Sprintf("Hello %s,\r\n\r\nYour Zwei account has been approved. Activate it here:\r\n%s\r\n\r\nThis link expires in 72 hours.\r\n", displayName, link))
+	return s.send(ctx, recipient, accountMessage{
+		Subject: "Activate your Zwei account", Heading: "Activate your account", Action: "Activate account",
+		Greeting: greeting(displayName), Purpose: "Your Zwei account has been approved.",
+		Expiry: expiresIn72Hours, Link: link,
+	})
 }
 
 func (s *SMTP) SendPasswordSetup(ctx context.Context, recipient, displayName, link string) error {
-	return s.send(ctx, recipient, "Set your Zwei account password", fmt.Sprintf("Hello %s,\r\n\r\nSet your account password here:\r\n%s\r\n\r\nThis link expires in 72 hours. Completing password setup activates your account and signs you in automatically.\r\n", displayName, link))
+	return s.send(ctx, recipient, accountMessage{
+		Subject: "Set your Zwei account password", Heading: "Set your account password", Action: "Set password",
+		Greeting: greeting(displayName), Purpose: "Choose a password to finish setting up your Zwei account.",
+		Expiry: expiresIn72Hours, Detail: "Completing password setup activates your account and signs you in automatically.",
+		Link: link,
+	})
 }
 
 func (s *SMTP) SendInvitation(ctx context.Context, recipient, link string) error {
-	return s.send(ctx, recipient, "Your Zwei invitation", fmt.Sprintf("Hello,\r\n\r\nYou have been invited to Zwei. Create your account here:\r\n%s\r\n\r\nThis invitation expires in 7 days.\r\n", link))
+	return s.send(ctx, recipient, accountMessage{
+		Subject: "Your Zwei invitation", Heading: "You’re invited to Zwei", Action: "Create account",
+		Greeting: "Hello,", Purpose: "You have been invited to Zwei.",
+		Expiry: "This invitation expires in 7 days.", Link: link,
+	})
 }
 
-func (s *SMTP) send(ctx context.Context, recipient, subject, message string) error {
+func (s *SMTP) send(ctx context.Context, recipient string, message accountMessage) error {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
+	from, ok := parseMailbox(s.from)
+	if !ok {
+		return errors.New("invalid email sender")
+	}
+	to, ok := parseMailbox(recipient)
+	if !ok {
+		return errors.New("invalid email recipient")
+	}
+	if !validActionLink(message.Link) {
+		return errors.New("invalid email action link")
+	}
+	if from.Name == "" {
+		from.Name = "Zwei"
+	}
+	body, err := renderMessage(from, to, message)
+	if err != nil {
+		return errors.New("could not render account email")
+	}
 	connection, err := (&net.Dialer{}).DialContext(ctx, "tcp", s.address)
 	if err != nil {
-		return err
+		return smtpError(ctx, "connect")
 	}
 	defer connection.Close()
 	if deadline, ok := ctx.Deadline(); ok {
-		_ = connection.SetDeadline(deadline)
+		if err := connection.SetDeadline(deadline); err != nil {
+			return smtpError(ctx, "set deadline")
+		}
 	}
 	client, err := smtp.NewClient(connection, s.host)
 	if err != nil {
-		return err
+		return smtpError(ctx, "greet server")
 	}
 	defer client.Close()
 	if ok, _ := client.Extension("STARTTLS"); ok {
 		if err := client.StartTLS(&tls.Config{ServerName: s.host, MinVersion: tls.VersionTLS12}); err != nil {
-			return err
+			return smtpError(ctx, "start TLS")
 		}
 	}
 	if s.user != "" {
 		if err := client.Auth(smtp.PlainAuth("", s.user, s.pass, s.host)); err != nil {
-			return err
+			return smtpError(ctx, "authenticate")
 		}
 	}
-	body := fmt.Sprintf("To: %s\r\nSubject: %s\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s", recipient, subject, message)
-	if err := client.Mail(s.from); err != nil {
-		return err
+	if err := client.Mail(from.Address); err != nil {
+		return smtpError(ctx, "set sender")
 	}
-	if err := client.Rcpt(recipient); err != nil {
-		return err
+	if err := client.Rcpt(to.Address); err != nil {
+		return smtpError(ctx, "set recipient")
 	}
 	writer, err := client.Data()
 	if err != nil {
-		return err
+		return smtpError(ctx, "begin message")
 	}
-	if _, err := writer.Write([]byte(body)); err != nil {
+	if _, err := writer.Write(body); err != nil {
 		_ = writer.Close()
-		return err
+		return smtpError(ctx, "write message")
 	}
 	if err := writer.Close(); err != nil {
-		return err
+		return smtpError(ctx, "submit message")
 	}
-	return client.Quit()
+	if err := client.Quit(); err != nil {
+		return smtpError(ctx, "quit")
+	}
+	return nil
+}
+
+// SMTP replies and transport errors can contain addresses, credentials or
+// message data. Expose only the operation and any caller-side context error.
+func smtpError(ctx context.Context, operation string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("smtp: %s failed: %w", operation, err)
+	}
+	return fmt.Errorf("smtp: %s failed", operation)
 }

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="supported-color-schemes" content="light dark">
+  <title>{{.Heading}} · Zwei</title>
+  <style>
+    :root { color-scheme: light dark; supported-color-schemes: light dark; }
+    @media (prefers-color-scheme: dark) {
+      .mail-canvas { background-color: #101916 !important; }
+      .mail-card { background-color: #1b2823 !important; border-color: #3d5248 !important; }
+      .mail-ink { color: #eef9f2 !important; }
+      .mail-copy { color: #c8d9cf !important; }
+      .mail-note { background-color: #3a2e19 !important; color: #ffdf9f !important; }
+      .mail-action { background-color: #a8e7c5 !important; color: #132e21 !important; }
+    }
+  </style>
+</head>
+<body class="mail-canvas" style="margin:0;padding:0;background-color:#eff8f3;font-family:Arial,Helvetica,sans-serif;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="mail-canvas" bgcolor="#eff8f3" style="background-color:#eff8f3;">
+    <tr>
+      <td align="center" style="padding:40px 16px;">
+        {{msoOpen}}
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="mail-card" bgcolor="#ffffff" style="max-width:520px;background-color:#ffffff;border:1px solid #d0e2d7;border-radius:20px;">
+          <tr>
+            <td style="padding:28px 24px;">
+              <table role="presentation" cellspacing="0" cellpadding="0" border="0">
+                <tr>
+                  <td valign="middle" style="padding-right:10px;">
+                    <img src="cid:{{.IconID}}" width="36" alt="" style="display:block;width:auto;max-width:36px;height:auto;border:0;border-radius:9px;">
+                  </td>
+                  <td valign="middle" class="mail-ink" style="color:#183128;font-size:20px;line-height:28px;font-weight:bold;">Zwei</td>
+                </tr>
+              </table>
+              <h1 class="mail-ink" style="margin:24px 0 12px;color:#183128;font-size:28px;line-height:34px;letter-spacing:-0.4px;overflow-wrap:anywhere;">{{.Heading}}</h1>
+              <p class="mail-copy" style="margin:0 0 10px;color:#415b50;font-size:16px;line-height:24px;overflow-wrap:anywhere;">{{.Greeting}}</p>
+              <p class="mail-copy" style="margin:0 0 22px;color:#415b50;font-size:16px;line-height:24px;">{{.Purpose}}</p>
+              <table role="presentation" cellspacing="0" cellpadding="0" border="0">
+                <tr>
+                  <td class="mail-action" bgcolor="#195640" style="background-color:#195640;border-radius:9px;mso-padding-alt:12px 18px;">
+                    <a class="mail-action" href="{{.Link}}" style="display:inline-block;padding:12px 18px;mso-padding-alt:0;border-radius:9px;background-color:#195640;color:#ffffff;font-size:16px;line-height:22px;font-weight:bold;text-decoration:none;">{{.Action}}</a>
+                  </td>
+                </tr>
+              </table>
+              {{if .Detail}}<p class="mail-copy" style="margin:18px 0 0;color:#415b50;font-size:16px;line-height:24px;">{{.Detail}}</p>{{end}}
+              <p class="mail-note" style="margin:22px 0 0;padding:10px 12px;border-radius:8px;background-color:#fff4da;color:#664808;font-size:14px;line-height:21px;">{{.Expiry}}</p>
+            </td>
+          </tr>
+        </table>
+        {{msoClose}}
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
