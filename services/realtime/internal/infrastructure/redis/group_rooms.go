@@ -24,19 +24,37 @@ const (
 	groupRoomExpiryKey  = "zwei:group-call:expirations"
 )
 
+func decodeGroupRoomScriptResult(roomID uuid.UUID, result []any, errMapper func(int) error) (application.GroupRoom, error) {
+	if len(result) < 1 {
+		return application.GroupRoom{}, application.ErrCallUnavailable
+	}
+	code, ok := result[0].(int64)
+	if !ok {
+		return application.GroupRoom{}, application.ErrCallUnavailable
+	}
+	if code != 1 {
+		return application.GroupRoom{}, errMapper(int(code))
+	}
+	if len(result) != 2 {
+		return application.GroupRoom{}, application.ErrCallUnavailable
+	}
+	values, ok := decodeRedisHash(result[1])
+	if !ok {
+		return application.GroupRoom{}, application.ErrCallUnavailable
+	}
+	return decodeGroupRoom(roomID, values)
+}
+
 func (c *PresenceCoordinator) JoinGroupRoom(ctx context.Context, roomID uuid.UUID, participant application.GroupParticipant, revision int64, admissionToken string) (application.GroupRoom, error) {
 	if admissionToken == "" {
 		return application.GroupRoom{}, application.ErrCallNotAllowed
 	}
 	now := time.Now()
-	result, err := c.client.Eval(ctx, joinGroupRoomWithAttemptScript, []string{groupRoomKey(roomID), groupRoomUserKey(participant.UserID), groupRoomExpiryKey}, participant.UserID.String(), participant.DeviceID, participant.ConnectionID, revision, "", 0, int((groupRoomActiveTTL + groupRoomEndedTTL).Seconds()), int((groupRoomActiveTTL + groupRoomEndedTTL).Seconds()), now.UnixMilli(), admissionToken, application.GroupRoomCapacity).Int()
+	result, err := c.client.Eval(ctx, joinGroupRoomWithAttemptScript, []string{groupRoomKey(roomID), groupRoomUserKey(participant.UserID), groupRoomExpiryKey}, participant.UserID.String(), participant.DeviceID, participant.ConnectionID, revision, "", 0, int((groupRoomActiveTTL + groupRoomEndedTTL).Seconds()), int((groupRoomActiveTTL + groupRoomEndedTTL).Seconds()), now.UnixMilli(), admissionToken, application.GroupRoomCapacity).Slice()
 	if err != nil {
 		return application.GroupRoom{}, err
 	}
-	if result != 1 {
-		return application.GroupRoom{}, groupRoomResultError(result)
-	}
-	return c.groupRoom(ctx, roomID)
+	return decodeGroupRoomScriptResult(roomID, result, groupRoomResultError)
 }
 
 func groupRoomResultError(result int) error {
@@ -47,25 +65,19 @@ func groupRoomResultError(result int) error {
 }
 
 func (c *PresenceCoordinator) LeaveGroupRoom(ctx context.Context, roomID uuid.UUID, participant application.GroupParticipant) (application.GroupRoom, error) {
-	result, err := c.client.Eval(ctx, leaveGroupRoomScript, []string{groupRoomKey(roomID), groupRoomUserKey(participant.UserID), groupRoomConversationKey(uuid.Nil)}, participant.UserID.String(), participant.DeviceID, participant.ConnectionID, int(groupRoomEndedTTL.Seconds())).Int()
+	result, err := c.client.Eval(ctx, leaveGroupRoomScript, []string{groupRoomKey(roomID), groupRoomUserKey(participant.UserID), groupRoomConversationKey(uuid.Nil)}, participant.UserID.String(), participant.DeviceID, participant.ConnectionID, int(groupRoomEndedTTL.Seconds())).Slice()
 	if err != nil {
 		return application.GroupRoom{}, err
 	}
-	if result != 1 {
-		return application.GroupRoom{}, callResultError(result)
-	}
-	return c.groupRoom(ctx, roomID)
+	return decodeGroupRoomScriptResult(roomID, result, callResultError)
 }
 
 func (c *PresenceCoordinator) EndGroupRoom(ctx context.Context, roomID uuid.UUID, participant application.GroupParticipant) (application.GroupRoom, error) {
-	result, err := c.client.Eval(ctx, endGroupRoomScript, []string{groupRoomKey(roomID), groupRoomUserKey(participant.UserID)}, participant.UserID.String(), participant.DeviceID, participant.ConnectionID, int(groupRoomEndedTTL.Seconds())).Int()
+	result, err := c.client.Eval(ctx, endGroupRoomScript, []string{groupRoomKey(roomID), groupRoomUserKey(participant.UserID)}, participant.UserID.String(), participant.DeviceID, participant.ConnectionID, int(groupRoomEndedTTL.Seconds())).Slice()
 	if err != nil {
 		return application.GroupRoom{}, err
 	}
-	if result != 1 {
-		return application.GroupRoom{}, callResultError(result)
-	}
-	return c.groupRoom(ctx, roomID)
+	return decodeGroupRoomScriptResult(roomID, result, callResultError)
 }
 
 // AbortGroupRoomStart compensates one attempted start only. Both the room
@@ -233,14 +245,11 @@ func (c *PresenceCoordinator) GetGroupRoomForConversation(ctx context.Context, c
 }
 
 func (c *PresenceCoordinator) SetGroupPresenter(ctx context.Context, roomID uuid.UUID, participant application.GroupParticipant, presenting bool) (application.GroupRoom, error) {
-	result, err := c.client.Eval(ctx, setGroupPresenterScript, []string{groupRoomKey(roomID)}, participant.UserID.String(), participant.DeviceID, participant.ConnectionID, boolString(presenting)).Int()
+	result, err := c.client.Eval(ctx, setGroupPresenterScript, []string{groupRoomKey(roomID)}, participant.UserID.String(), participant.DeviceID, participant.ConnectionID, boolString(presenting)).Slice()
 	if err != nil {
 		return application.GroupRoom{}, err
 	}
-	if result != 1 {
-		return application.GroupRoom{}, callResultError(result)
-	}
-	return c.groupRoom(ctx, roomID)
+	return decodeGroupRoomScriptResult(roomID, result, callResultError)
 }
 
 func (c *PresenceCoordinator) RemoveGroupConnection(ctx context.Context, userID uuid.UUID, deviceID, connectionID string) ([]application.GroupRoom, error) {
@@ -341,17 +350,29 @@ func (c *PresenceCoordinator) ExpireGroupRooms(ctx context.Context, limit int) (
 		return nil, nil
 	}
 	claim := uuid.NewString()
-	ids, err := c.client.Eval(ctx, expireGroupRoomsScript, []string{groupRoomExpiryKey}, time.Now().UnixMilli(), limit, claim, int64((10 * time.Second).Milliseconds()), int(groupRoomEndedTTL.Seconds())).StringSlice()
+	entries, err := c.client.Eval(ctx, expireGroupRoomsScript, []string{groupRoomExpiryKey}, time.Now().UnixMilli(), limit, claim, int64((10 * time.Second).Milliseconds()), int(groupRoomEndedTTL.Seconds())).Slice()
 	if err != nil {
 		return nil, err
 	}
-	rooms := make([]application.GroupRoom, 0, len(ids))
-	for _, rawID := range ids {
+	rooms := make([]application.GroupRoom, 0, len(entries))
+	for _, entry := range entries {
+		pair, ok := entry.([]any)
+		if !ok || len(pair) != 2 {
+			continue
+		}
+		rawID, ok := pair[0].(string)
+		if !ok {
+			continue
+		}
 		roomID, err := uuid.Parse(rawID)
 		if err != nil {
 			continue
 		}
-		room, err := c.groupRoom(ctx, roomID)
+		values, ok := decodeRedisHash(pair[1])
+		if !ok {
+			return nil, application.ErrCallUnavailable
+		}
+		room, err := decodeGroupRoom(roomID, values)
 		if err != nil {
 			return nil, err
 		}
@@ -498,13 +519,13 @@ func boolString(value bool) string {
 // The transport supplies current PostgreSQL membership revision on start/join.
 const startGroupRoomScript = `if ARGV[13] == '' or redis.call('GET', 'zwei:call:admission:' .. ARGV[5]) ~= ARGV[13] then return 4 end; if redis.call('EXISTS', KEYS[1]) == 1 then return 6 end; if redis.call('EXISTS', KEYS[2]) == 1 or redis.call('EXISTS', KEYS[3]) == 1 or redis.call('EXISTS', 'zwei:call:user:' .. ARGV[5]) == 1 then return 4 end; local participant = '[{"user_id":"' .. ARGV[5] .. '","device_id":"' .. ARGV[6] .. '"}]'; redis.call('HSET', KEYS[1], 'conversation_id', ARGV[2], 'membership_revision', ARGV[3], 'generation', ARGV[4], 'state_revision', 1, 'status', 'ringing', 'expires_at', ARGV[9], 'expires_at_unix_ms', ARGV[10], 'participants', participant, 'connections', ARGV[5] .. '|' .. ARGV[6] .. '|' .. ARGV[7], 'support_ref', ARGV[8]); redis.call('EXPIRE', KEYS[1], ARGV[11]); redis.call('SET', KEYS[2], ARGV[1], 'EX', ARGV[11]); redis.call('SET', KEYS[3], ARGV[1], 'EX', ARGV[11]); redis.call('ZADD', KEYS[4], ARGV[10], ARGV[1]); return 1`
 
-var joinGroupRoomWithAttemptScript = `if redis.call('EXISTS', KEYS[1]) == 0 then return 2 end; local attempt = redis.call('HGET', KEYS[1], 'start_attempt_key'); if attempt and (redis.call('HGET', attempt, 'state') ~= 'started' or redis.call('HGET', attempt, 'room') ~= string.sub(KEYS[1], 22)) then return 3 end; ARGV[5] = redis.call('HGET', KEYS[1], 'expires_at'); ARGV[6] = redis.call('HGET', KEYS[1], 'expires_at_unix_ms'); if not ARGV[5] or not tonumber(ARGV[6]) then return 2 end; local remaining = math.max(1, math.ceil((tonumber(ARGV[6]) - tonumber(ARGV[9])) / 1000) + 60); ARGV[7] = remaining; ARGV[8] = remaining; ` + strings.TrimSuffix(joinGroupRoomScript, "return 1") + `redis.call('PERSIST', KEYS[1]); if attempt then redis.call('EXPIRE', attempt, ARGV[7]) end; return 1`
+var joinGroupRoomWithAttemptScript = `if redis.call('EXISTS', KEYS[1]) == 0 then return {2} end; local attempt = redis.call('HGET', KEYS[1], 'start_attempt_key'); if attempt and (redis.call('HGET', attempt, 'state') ~= 'started' or redis.call('HGET', attempt, 'room') ~= string.sub(KEYS[1], 22)) then return {3} end; ARGV[5] = redis.call('HGET', KEYS[1], 'expires_at'); ARGV[6] = redis.call('HGET', KEYS[1], 'expires_at_unix_ms'); if not ARGV[5] or not tonumber(ARGV[6]) then return {2} end; local remaining = math.max(1, math.ceil((tonumber(ARGV[6]) - tonumber(ARGV[9])) / 1000) + 60); ARGV[7] = remaining; ARGV[8] = remaining; ` + strings.TrimSuffix(joinGroupRoomScript, "return {1}") + `redis.call('PERSIST', KEYS[1]); if attempt then redis.call('EXPIRE', attempt, ARGV[7]) end; return {1, redis.call('HGETALL', KEYS[1])}`
 
-const joinGroupRoomScript = `if ARGV[10] == '' or redis.call('GET', 'zwei:call:admission:' .. ARGV[1]) ~= ARGV[10] then return 4 end; if redis.call('EXISTS', KEYS[1]) == 0 then return 2 end; if redis.call('HGET', KEYS[1], 'status') == 'ended' then return 6 end; if tonumber(redis.call('HGET', KEYS[1], 'expires_at_unix_ms')) <= tonumber(ARGV[9]) then return 2 end; if redis.call('EXISTS', KEYS[2]) == 1 or redis.call('GET', 'zwei:call:admission:' .. ARGV[1]) ~= ARGV[10] or redis.call('EXISTS', 'zwei:call:user:' .. ARGV[1]) == 1 then return 4 end; if redis.call('HGET', KEYS[1], 'membership_revision') ~= ARGV[4] then return 3 end; local participants = cjson.decode(redis.call('HGET', KEYS[1], 'participants')); if #participants >= tonumber(ARGV[11]) then return 7 end; local roomID = string.sub(KEYS[1], 22); local conversationKey = 'zwei:group-call:conversation:' .. redis.call('HGET', KEYS[1], 'conversation_id'); local indexedRoom = redis.call('GET', conversationKey); if indexedRoom and indexedRoom ~= roomID then return 4 end; if not indexedRoom then local restored = redis.call('SET', conversationKey, roomID, 'EX', ARGV[7], 'NX'); if not restored and redis.call('GET', conversationKey) ~= roomID then return 4 end end; table.insert(participants, {user_id=ARGV[1], device_id=ARGV[2]}); redis.call('HSETNX', KEYS[1], 'state_revision', 1); redis.call('HINCRBY', KEYS[1], 'state_revision', 1); redis.call('HSET', KEYS[1], 'participants', cjson.encode(participants), 'connections', redis.call('HGET', KEYS[1], 'connections') .. ',' .. ARGV[1] .. '|' .. ARGV[2] .. '|' .. ARGV[3], 'status', 'active', 'expires_at', ARGV[5], 'expires_at_unix_ms', ARGV[6]); redis.call('EXPIRE', KEYS[1], ARGV[7]); redis.call('SET', KEYS[2], roomID, 'EX', ARGV[8]); for _, current in ipairs(participants) do local userKey = 'zwei:group-call:user:' .. current.user_id; if redis.call('GET', userKey) == roomID then redis.call('EXPIRE', userKey, ARGV[8]) end end; redis.call('EXPIRE', conversationKey, ARGV[7]); redis.call('ZADD', KEYS[3], ARGV[6], roomID); return 1`
+const joinGroupRoomScript = `if ARGV[10] == '' or redis.call('GET', 'zwei:call:admission:' .. ARGV[1]) ~= ARGV[10] then return {4} end; if redis.call('EXISTS', KEYS[1]) == 0 then return {2} end; if redis.call('HGET', KEYS[1], 'status') == 'ended' then return {6} end; if tonumber(redis.call('HGET', KEYS[1], 'expires_at_unix_ms')) <= tonumber(ARGV[9]) then return {2} end; if redis.call('EXISTS', KEYS[2]) == 1 or redis.call('GET', 'zwei:call:admission:' .. ARGV[1]) ~= ARGV[10] or redis.call('EXISTS', 'zwei:call:user:' .. ARGV[1]) == 1 then return {4} end; if redis.call('HGET', KEYS[1], 'membership_revision') ~= ARGV[4] then return {3} end; local participants = cjson.decode(redis.call('HGET', KEYS[1], 'participants')); if #participants >= tonumber(ARGV[11]) then return {7} end; local roomID = string.sub(KEYS[1], 22); local conversationKey = 'zwei:group-call:conversation:' .. redis.call('HGET', KEYS[1], 'conversation_id'); local indexedRoom = redis.call('GET', conversationKey); if indexedRoom and indexedRoom ~= roomID then return {4} end; if not indexedRoom then local restored = redis.call('SET', conversationKey, roomID, 'EX', ARGV[7], 'NX'); if not restored and redis.call('GET', conversationKey) ~= roomID then return {4} end end; table.insert(participants, {user_id=ARGV[1], device_id=ARGV[2]}); redis.call('HSETNX', KEYS[1], 'state_revision', 1); redis.call('HINCRBY', KEYS[1], 'state_revision', 1); redis.call('HSET', KEYS[1], 'participants', cjson.encode(participants), 'connections', redis.call('HGET', KEYS[1], 'connections') .. ',' .. ARGV[1] .. '|' .. ARGV[2] .. '|' .. ARGV[3], 'status', 'active', 'expires_at', ARGV[5], 'expires_at_unix_ms', ARGV[6]); redis.call('EXPIRE', KEYS[1], ARGV[7]); redis.call('SET', KEYS[2], roomID, 'EX', ARGV[8]); for _, current in ipairs(participants) do local userKey = 'zwei:group-call:user:' .. current.user_id; if redis.call('GET', userKey) == roomID then redis.call('EXPIRE', userKey, ARGV[8]) end end; redis.call('EXPIRE', conversationKey, ARGV[7]); redis.call('ZADD', KEYS[3], ARGV[6], roomID); return {1}`
 
-const leaveGroupRoomScript = `if redis.call('EXISTS', KEYS[1]) == 0 then return 2 end; local token = ARGV[1] .. '|' .. ARGV[2] .. '|' .. ARGV[3]; local connections = redis.call('HGET', KEYS[1], 'connections'); if not string.find(',' .. connections .. ',', ',' .. token .. ',', 1, true) then return 3 end; local participants = cjson.decode(redis.call('HGET', KEYS[1], 'participants')); local kept = {}; local keptConnections = {}; for _, participant in ipairs(participants) do if participant.user_id ~= ARGV[1] or participant.device_id ~= ARGV[2] then table.insert(kept, participant); local prefix = participant.user_id .. '|' .. participant.device_id .. '|'; for connection in string.gmatch(connections, '[^,]+') do if string.sub(connection, 1, string.len(prefix)) == prefix then table.insert(keptConnections, connection) end end end end; local presenter = redis.call('HGET', KEYS[1], 'presenter'); if presenter and presenter ~= '' then local decoded = cjson.decode(presenter); if decoded.user_id == ARGV[1] and decoded.device_id == ARGV[2] then redis.call('HDEL', KEYS[1], 'presenter') end end; local roomID = string.sub(KEYS[1], 22); if redis.call('GET', KEYS[2]) == roomID then redis.call('DEL', KEYS[2]) end; redis.call('HINCRBY', KEYS[1], 'state_revision', 1); if #kept == 0 then redis.call('HSET', KEYS[1], 'ended_participants', redis.call('HGET', KEYS[1], 'participants'), 'ended_connections', connections, 'participants', '[]', 'connections', '', 'status', 'ended'); redis.call('EXPIRE', KEYS[1], ARGV[4]); local conversationKey = 'zwei:group-call:conversation:' .. redis.call('HGET', KEYS[1], 'conversation_id'); if redis.call('GET', conversationKey) == roomID then redis.call('DEL', conversationKey) end; redis.call('ZREM', 'zwei:group-call:expirations', roomID); else redis.call('HSET', KEYS[1], 'participants', cjson.encode(kept), 'connections', table.concat(keptConnections, ',')) end; return 1`
-const endGroupRoomScript = `if redis.call('EXISTS', KEYS[1]) == 0 then return 2 end; local token = ARGV[1] .. '|' .. ARGV[2] .. '|' .. ARGV[3]; local connections = redis.call('HGET', KEYS[1], 'connections'); if not string.find(',' .. connections .. ',', ',' .. token .. ',', 1, true) then return 3 end; local participants = cjson.decode(redis.call('HGET', KEYS[1], 'participants')); local roomID = string.sub(KEYS[1], 22); for _, participant in ipairs(participants) do local userKey = 'zwei:group-call:user:' .. participant.user_id; if redis.call('GET', userKey) == roomID then redis.call('DEL', userKey) end end; redis.call('HINCRBY', KEYS[1], 'state_revision', 1); redis.call('HSET', KEYS[1], 'ended_participants', redis.call('HGET', KEYS[1], 'participants'), 'ended_connections', connections, 'participants', '[]', 'connections', '', 'status', 'ended'); redis.call('EXPIRE', KEYS[1], ARGV[4]); local conversationKey = 'zwei:group-call:conversation:' .. redis.call('HGET', KEYS[1], 'conversation_id'); if redis.call('GET', conversationKey) == roomID then redis.call('DEL', conversationKey) end; redis.call('ZREM', 'zwei:group-call:expirations', roomID); return 1`
-const setGroupPresenterScript = `if redis.call('EXISTS', KEYS[1]) == 0 then return 2 end; local token = ARGV[1] .. '|' .. ARGV[2] .. '|' .. ARGV[3]; if not string.find(',' .. redis.call('HGET', KEYS[1], 'connections') .. ',', ',' .. token .. ',', 1, true) then return 3 end; if ARGV[4] == '1' then redis.call('HSET', KEYS[1], 'presenter', '{"user_id":"' .. ARGV[1] .. '","device_id":"' .. ARGV[2] .. '"}') else local presenter = redis.call('HGET', KEYS[1], 'presenter'); if presenter and presenter ~= '' then local decoded = cjson.decode(presenter); if decoded.user_id ~= ARGV[1] or decoded.device_id ~= ARGV[2] then return 3 end end; redis.call('HDEL', KEYS[1], 'presenter') end; redis.call('HINCRBY', KEYS[1], 'state_revision', 1); return 1`
+const leaveGroupRoomScript = `if redis.call('EXISTS', KEYS[1]) == 0 then return {2} end; local token = ARGV[1] .. '|' .. ARGV[2] .. '|' .. ARGV[3]; local connections = redis.call('HGET', KEYS[1], 'connections'); if not string.find(',' .. connections .. ',', ',' .. token .. ',', 1, true) then return {3} end; local participants = cjson.decode(redis.call('HGET', KEYS[1], 'participants')); local kept = {}; local keptConnections = {}; for _, participant in ipairs(participants) do if participant.user_id ~= ARGV[1] or participant.device_id ~= ARGV[2] then table.insert(kept, participant); local prefix = participant.user_id .. '|' .. participant.device_id .. '|'; for connection in string.gmatch(connections, '[^,]+') do if string.sub(connection, 1, string.len(prefix)) == prefix then table.insert(keptConnections, connection) end end end end; local presenter = redis.call('HGET', KEYS[1], 'presenter'); if presenter and presenter ~= '' then local decoded = cjson.decode(presenter); if decoded.user_id == ARGV[1] and decoded.device_id == ARGV[2] then redis.call('HDEL', KEYS[1], 'presenter') end end; local roomID = string.sub(KEYS[1], 22); if redis.call('GET', KEYS[2]) == roomID then redis.call('DEL', KEYS[2]) end; redis.call('HINCRBY', KEYS[1], 'state_revision', 1); if #kept == 0 then redis.call('HSET', KEYS[1], 'ended_participants', redis.call('HGET', KEYS[1], 'participants'), 'ended_connections', connections, 'participants', '[]', 'connections', '', 'status', 'ended'); redis.call('EXPIRE', KEYS[1], ARGV[4]); local conversationKey = 'zwei:group-call:conversation:' .. redis.call('HGET', KEYS[1], 'conversation_id'); if redis.call('GET', conversationKey) == roomID then redis.call('DEL', conversationKey) end; redis.call('ZREM', 'zwei:group-call:expirations', roomID); else redis.call('HSET', KEYS[1], 'participants', cjson.encode(kept), 'connections', table.concat(keptConnections, ',')) end; return {1, redis.call('HGETALL', KEYS[1])}`
+const endGroupRoomScript = `if redis.call('EXISTS', KEYS[1]) == 0 then return {2} end; local token = ARGV[1] .. '|' .. ARGV[2] .. '|' .. ARGV[3]; local connections = redis.call('HGET', KEYS[1], 'connections'); if not string.find(',' .. connections .. ',', ',' .. token .. ',', 1, true) then return {3} end; local participants = cjson.decode(redis.call('HGET', KEYS[1], 'participants')); local roomID = string.sub(KEYS[1], 22); for _, participant in ipairs(participants) do local userKey = 'zwei:group-call:user:' .. participant.user_id; if redis.call('GET', userKey) == roomID then redis.call('DEL', userKey) end end; redis.call('HINCRBY', KEYS[1], 'state_revision', 1); redis.call('HSET', KEYS[1], 'ended_participants', redis.call('HGET', KEYS[1], 'participants'), 'ended_connections', connections, 'participants', '[]', 'connections', '', 'status', 'ended'); redis.call('EXPIRE', KEYS[1], ARGV[4]); local conversationKey = 'zwei:group-call:conversation:' .. redis.call('HGET', KEYS[1], 'conversation_id'); if redis.call('GET', conversationKey) == roomID then redis.call('DEL', conversationKey) end; redis.call('ZREM', 'zwei:group-call:expirations', roomID); return {1, redis.call('HGETALL', KEYS[1])}`
+const setGroupPresenterScript = `if redis.call('EXISTS', KEYS[1]) == 0 then return {2} end; local token = ARGV[1] .. '|' .. ARGV[2] .. '|' .. ARGV[3]; if not string.find(',' .. redis.call('HGET', KEYS[1], 'connections') .. ',', ',' .. token .. ',', 1, true) then return {3} end; if ARGV[4] == '1' then redis.call('HSET', KEYS[1], 'presenter', '{"user_id":"' .. ARGV[1] .. '","device_id":"' .. ARGV[2] .. '"}') else local presenter = redis.call('HGET', KEYS[1], 'presenter'); if presenter and presenter ~= '' then local decoded = cjson.decode(presenter); if decoded.user_id ~= ARGV[1] or decoded.device_id ~= ARGV[2] then return {3} end end; redis.call('HDEL', KEYS[1], 'presenter') end; redis.call('HINCRBY', KEYS[1], 'state_revision', 1); return {1, redis.call('HGETALL', KEYS[1])}`
 const endGroupRoomForMembershipChangeScript = `
 if redis.call('EXISTS', KEYS[1]) == 0 then return {2, 0} end
 local roomID = string.sub(KEYS[1], 22)
@@ -545,7 +566,7 @@ for _, roomID in ipairs(ids) do
       -- Legacy pending rooms may predate bounded retention. Set a deadline
       -- once, never on a retry of an already bounded snapshot.
       if redis.call('TTL', roomKey) == -1 then redis.call('EXPIRE', roomKey, ARGV[5]) end
-      redis.call('HSET', roomKey, 'expiry_claim', ARGV[3]); redis.call('ZADD', KEYS[1], tonumber(ARGV[1]) + tonumber(ARGV[4]), roomID); table.insert(claimed, roomID)
+      redis.call('HSET', roomKey, 'expiry_claim', ARGV[3]); redis.call('ZADD', KEYS[1], tonumber(ARGV[1]) + tonumber(ARGV[4]), roomID); table.insert(claimed, {roomID, redis.call('HGETALL', roomKey)})
     elseif status == 'ended' then redis.call('ZREM', KEYS[1], roomID)
     elseif deadline then redis.call('ZADD', KEYS[1], deadline, roomID)
     end

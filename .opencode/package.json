@@ -3,6 +3,7 @@
     "@opencode-ai/plugin": "1.19.6"
   },
   "overrides": {
+    "cross-spawn": "7.1.2",
     "effect": "4.1.4",
     "toml": "5.0.1",
     "zod": "4.6.6"

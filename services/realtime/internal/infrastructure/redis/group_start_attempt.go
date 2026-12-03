@@ -56,14 +56,11 @@ func (c *PresenceCoordinator) StartPreparedGroupRoom(ctx context.Context, room a
 	now := time.Now().UTC()
 	expires := now.Add(groupRoomActiveTTL)
 	ringExpires := now.Add(groupRoomRingingTTL)
-	result, err := c.client.Eval(ctx, startPreparedGroupRoomScript, []string{groupRoomKey(room.ID), groupRoomConversationKey(room.ConversationID), groupRoomUserKey(owner.UserID), groupRoomExpiryKey, groupStartAttemptKey(attemptID), groupStartConnectionKey(owner)}, room.ID.String(), room.ConversationID.String(), room.MembershipRevision, room.Generation, owner.UserID.String(), owner.DeviceID, owner.ConnectionID, room.SupportRef.String(), expires.Format(time.RFC3339Nano), expires.UnixMilli(), int((groupRoomActiveTTL + groupRoomEndedTTL).Seconds()), int(groupRoomRingingTTL.Seconds()), admissionToken, int((groupRoomActiveTTL + groupRoomEndedTTL).Seconds()), ringExpires.Format(time.RFC3339Nano)).Int()
+	result, err := c.client.Eval(ctx, startPreparedGroupRoomScript, []string{groupRoomKey(room.ID), groupRoomConversationKey(room.ConversationID), groupRoomUserKey(owner.UserID), groupRoomExpiryKey, groupStartAttemptKey(attemptID), groupStartConnectionKey(owner)}, room.ID.String(), room.ConversationID.String(), room.MembershipRevision, room.Generation, owner.UserID.String(), owner.DeviceID, owner.ConnectionID, room.SupportRef.String(), expires.Format(time.RFC3339Nano), expires.UnixMilli(), int((groupRoomActiveTTL + groupRoomEndedTTL).Seconds()), int(groupRoomRingingTTL.Seconds()), admissionToken, int((groupRoomActiveTTL + groupRoomEndedTTL).Seconds()), ringExpires.Format(time.RFC3339Nano)).Slice()
 	if err != nil {
 		return application.GroupRoom{}, err
 	}
-	if result != 1 {
-		return application.GroupRoom{}, callResultError(result)
-	}
-	return c.groupRoom(ctx, room.ID)
+	return decodeGroupRoomScriptResult(room.ID, result, callResultError)
 }
 
 // CancelGroupRoomStart treats the opaque attempt ID as a capability, while
@@ -72,24 +69,36 @@ func (c *PresenceCoordinator) CancelGroupRoomStart(ctx context.Context, conversa
 	if conversationID == uuid.Nil || attemptID == uuid.Nil || owner.UserID == uuid.Nil || owner.DeviceID == "" || owner.ConnectionID == "" {
 		return application.GroupRoom{}, "", application.ErrCallNotAllowed
 	}
-	result, err := c.client.Eval(ctx, cancelGroupStartScript, []string{groupStartAttemptKey(attemptID), groupRoomConversationKey(conversationID), groupRoomUserKey(owner.UserID)}, conversationID.String(), owner.UserID.String(), owner.DeviceID, int(groupRoomEndedTTL.Seconds()), int(groupStartAttemptTTL.Seconds())).StringSlice()
+	result, err := c.client.Eval(ctx, cancelGroupStartScript, []string{groupStartAttemptKey(attemptID), groupRoomConversationKey(conversationID), groupRoomUserKey(owner.UserID)}, conversationID.String(), owner.UserID.String(), owner.DeviceID, int(groupRoomEndedTTL.Seconds()), int(groupStartAttemptTTL.Seconds())).Slice()
 	if err != nil {
 		return application.GroupRoom{}, "", err
 	}
-	if len(result) != 2 || result[0] == "denied" {
+	if len(result) < 2 {
 		return application.GroupRoom{}, "", application.ErrCallNotAllowed
 	}
-	if result[0] == "confirmed" || result[0] == "unknown" {
-		return application.GroupRoom{}, result[0], nil
+	outcome, ok := result[0].(string)
+	if !ok || outcome == "denied" {
+		return application.GroupRoom{}, "", application.ErrCallNotAllowed
 	}
-	if result[0] != "retired" {
+	if outcome == "confirmed" || outcome == "unknown" {
+		return application.GroupRoom{}, outcome, nil
+	}
+	if outcome != "retired" || len(result) != 3 {
 		return application.GroupRoom{}, "", application.ErrCallUnavailable
 	}
-	id, err := uuid.Parse(result[1])
+	rawID, ok := result[1].(string)
+	if !ok {
+		return application.GroupRoom{}, "", application.ErrCallUnavailable
+	}
+	id, err := uuid.Parse(rawID)
 	if err != nil {
 		return application.GroupRoom{}, "", application.ErrCallUnavailable
 	}
-	room, err := c.groupRoom(ctx, id)
+	values, ok := decodeRedisHash(result[2])
+	if !ok {
+		return application.GroupRoom{}, "", application.ErrCallUnavailable
+	}
+	room, err := decodeGroupRoom(id, values)
 	return room, "retired", err
 }
 
@@ -104,10 +113,10 @@ redis.call('PEXPIREAT', KEYS[1], deadline); redis.call('ZADD', KEYS[2], deadline
 const disconnectGroupAttemptsScript = `for _, key in ipairs(redis.call('ZRANGE', KEYS[1], 0, -1)) do if redis.call('HGET', key, 'state') == 'prepared' then redis.call('HSET', key, 'state', 'cancelled') end end; redis.call('DEL', KEYS[1]); return 1`
 
 const startPreparedGroupRoomScript = `
-if redis.call('HGET', KEYS[5], 'state') ~= 'prepared' or redis.call('HGET', KEYS[5], 'conversation') ~= ARGV[2] or redis.call('HGET', KEYS[5], 'user') ~= ARGV[5] or redis.call('HGET', KEYS[5], 'device') ~= ARGV[6] or redis.call('HGET', KEYS[5], 'connection') ~= ARGV[7] then return 3 end
-if ARGV[13] == '' or redis.call('GET', 'zwei:call:admission:' .. ARGV[5]) ~= ARGV[13] then return 4 end
-if redis.call('EXISTS', KEYS[1]) == 1 then return 6 end
-if redis.call('EXISTS', KEYS[2]) == 1 or redis.call('EXISTS', KEYS[3]) == 1 or redis.call('EXISTS', 'zwei:call:user:' .. ARGV[5]) == 1 then return 4 end
+if redis.call('HGET', KEYS[5], 'state') ~= 'prepared' or redis.call('HGET', KEYS[5], 'conversation') ~= ARGV[2] or redis.call('HGET', KEYS[5], 'user') ~= ARGV[5] or redis.call('HGET', KEYS[5], 'device') ~= ARGV[6] or redis.call('HGET', KEYS[5], 'connection') ~= ARGV[7] then return {3} end
+if ARGV[13] == '' or redis.call('GET', 'zwei:call:admission:' .. ARGV[5]) ~= ARGV[13] then return {4} end
+if redis.call('EXISTS', KEYS[1]) == 1 then return {6} end
+if redis.call('EXISTS', KEYS[2]) == 1 or redis.call('EXISTS', KEYS[3]) == 1 or redis.call('EXISTS', 'zwei:call:user:' .. ARGV[5]) == 1 then return {4} end
 -- Reserve the conversation before creating a room: a partial script error
 -- must leave a detectable reservation rather than an unindexed live room.
 redis.call('SET', KEYS[2], ARGV[1], 'EX', ARGV[11])
@@ -117,7 +126,7 @@ redis.call('HSET', KEYS[1], 'conversation_id', ARGV[2], 'membership_revision', A
 -- A script error cannot roll back HSET. Keep a bounded fallback until the
 -- expiry sweeper can see this room, then retain it for terminal fan-out.
 redis.call('EXPIRE', KEYS[1], ARGV[11]); redis.call('ZADD', KEYS[4], ARGV[10], ARGV[1]); redis.call('PERSIST', KEYS[1])
-redis.call('HSET', KEYS[5], 'state', 'started', 'room', ARGV[1]); redis.call('ZREM', KEYS[6], KEYS[5]); redis.call('EXPIRE', KEYS[5], ARGV[14]); return 1`
+redis.call('HSET', KEYS[5], 'state', 'started', 'room', ARGV[1]); redis.call('ZREM', KEYS[6], KEYS[5]); redis.call('EXPIRE', KEYS[5], ARGV[14]); return {1, redis.call('HGETALL', KEYS[1])}`
 
 const cancelGroupStartScript = `
 local exists = redis.call('EXISTS', KEYS[1]) == 1
@@ -141,7 +150,7 @@ if not roomID then return {'unknown', ''} end
 local roomKey = 'zwei:group-call:room:' .. roomID
 if redis.call('EXISTS', roomKey) == 0 or redis.call('HGET', roomKey, 'conversation_id') ~= ARGV[1] or redis.call('HGET', roomKey, 'start_attempt_key') ~= KEYS[1] or redis.call('HGET', roomKey, 'starter_user') ~= ARGV[2] or redis.call('HGET', roomKey, 'starter_device') ~= ARGV[3] then return {'unknown', ''} end
 local status = redis.call('HGET', roomKey, 'status')
-if status == 'ended' then if state == 'cancelled' then return {'retired', roomID} end; if not exists then return {'unknown', ''} end; return {'confirmed', ''} end
+if status == 'ended' then if state == 'cancelled' then return {'retired', roomID, redis.call('HGETALL', roomKey)} end; if not exists then return {'unknown', ''} end; return {'confirmed', ''} end
 if status ~= 'ringing' and status ~= 'active' then return {'unknown', ''} end
 if redis.call('GET', KEYS[2]) ~= roomID then return {'unknown', ''} end
 if exists then redis.call('HSET', KEYS[1], 'state', 'cancelled') end
@@ -160,4 +169,4 @@ if not exists then
   redis.call('EXPIRE', KEYS[1], ARGV[4])
 end
 redis.call('ZREM', 'zwei:group-call:expirations', roomID)
-return {'retired', roomID}`
+return {'retired', roomID, redis.call('HGETALL', roomKey)}`

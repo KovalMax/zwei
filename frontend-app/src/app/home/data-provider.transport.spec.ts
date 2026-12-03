@@ -530,13 +530,53 @@ describe('DataProviderService transport', () => {
         expect(service.ready).toBe(false);
     }));
 
+    it('stays recovering when presence.snapshot arrives before async recovery finishes', () => {
+        service.getObservable().subscribe();
+        const socket = requestTicket('ticket-async-recovery');
+        open(socket.config);
+
+        service.beginRecovery();
+        socket.socket.emit({ version: WEBSOCKET_PROTOCOL_VERSION, type: 'presence.snapshot', payload: { user_ids: ['peer-1'] } });
+
+        expect(service.ready).toBe(false);
+        expect(service.connectionState).toBe('recovering');
+
+        expect(service.recover('conversation-1', 4, 'reconcile-async')).toBe(true);
+        socket.socket.emit({
+            version: WEBSOCKET_PROTOCOL_VERSION,
+            type: 'conversation.reconciled',
+            request_id: 'reconcile-async',
+            payload: { conversation_id: 'conversation-1', messages: [], next_after_sequence: 4, high_watermark: 4, has_more: false, own_read_sequence: 4, peer_read_sequence: 3 },
+        });
+        expect(service.ready).toBe(true);
+        expect(service.connectionState).toBe('ready');
+    });
+
+    it('cancels in-flight ticket requests on close and retryNow and completes state subjects on close', () => {
+        let readyCompleted = false;
+        let stateCompleted = false;
+        service.readyChanges.subscribe({ complete: () => { readyCompleted = true; } });
+        service.connectionStateChanges.subscribe({ complete: () => { stateCompleted = true; } });
+        service.getObservable().subscribe();
+
+        const firstRequest = http.expectOne(backends.websocketTicket);
+        service.retryNow();
+        expect(firstRequest.cancelled).toBe(true);
+
+        const secondRequest = http.expectOne(backends.websocketTicket);
+        service.close();
+        expect(secondRequest.cancelled).toBe(true);
+        expect(sockets).toHaveLength(0);
+        expect(readyCompleted).toBe(true);
+        expect(stateCompleted).toBe(true);
+    });
+
     it('does not open a socket when closed before the ticket response arrives', () => {
         service.getObservable().subscribe();
         const request = http.expectOne(backends.websocketTicket);
 
         service.close();
-        request.flush({ ticket: 'late-ticket' });
-
+        expect(request.cancelled).toBe(true);
         expect(sockets).toHaveLength(0);
     });
 
