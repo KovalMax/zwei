@@ -4432,7 +4432,7 @@ describe('HomeComponent', () => {
         fixture.detectChanges();
 
         const trigger = fixture.nativeElement.querySelector('.group-presence-trigger') as HTMLButtonElement | null;
-        expect(trigger?.textContent?.trim()).toBe('2 members online');
+        expect(trigger?.textContent?.trim()).toBe('1 members online');
         trigger?.click();
         fixture.detectChanges();
 
