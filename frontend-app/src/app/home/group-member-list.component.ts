@@ -68,7 +68,13 @@ export class GroupMemberListComponent implements OnChanges {
     @Input({required: true}) public members: readonly GroupMember[] = [];
     @Input({required: true}) public actionsForMember: (member: GroupMember) => readonly GroupMemberAction[] = () => [];
     @Input() public loading = false;
+    @Input() public onlineUserIDs?: ReadonlySet<string>;
+    @Input() public presenceReady = false;
     @Output() public readonly action = new EventEmitter<GroupMemberActionIntent>();
+
+    public isMemberOnline(member: GroupMember): boolean {
+        return this.presenceReady && !!this.onlineUserIDs?.has(member.userId);
+    }
 
     public ngOnChanges(changes: SimpleChanges): void {
         if (changes['members'] && this.memberScroller) this.memberScroller.nativeElement.style.maxHeight = '';

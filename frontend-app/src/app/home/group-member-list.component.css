@@ -5,9 +5,14 @@
 .group-members li:not(:has(.member-action-button)) { min-height: 50px; }
 .member-identity { display: grid; min-width: 0; flex: 1 1 auto; align-content: center; gap: 2px; overflow-wrap: anywhere; }
 .member-identity strong { display: block; line-height: 1.2; }
+.member-name-row { display: inline-flex !important; align-items: center; gap: 6px; }
+.member-presence-dot { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: #7f92a8; }
+.member-presence-dot.online { background: #52c46b; }
 .member-identity small { display: block; color: #aebdce; }
 :host-context(.light-theme) .member-identity strong { color: #172033; }
 :host-context(.light-theme) .member-identity small { color: #4c6077; }
+:host-context(.light-theme) .member-presence-dot { background: #8fa1b5; }
+:host-context(.light-theme) .member-presence-dot.online { background: #287a3c; }
 :host-context(.light-theme) .group-members li { border-color: #6d89a7; background-color: #f6f8fc; color: #172033; }
 .member-actions { display: flex; min-width: 0; flex: 0 0 auto; align-items: center; justify-content: flex-end; gap: 4px; margin: 0; }
 .member-action-button { display: inline-flex; width: 44px; min-width: 44px; height: 44px; min-height: 44px; box-sizing: border-box; flex: 0 0 44px; align-items: center; justify-content: center; padding: 0; border: 1px solid var(--chat-line-strong); border-radius: 50%; background: var(--chat-surface-control); color: var(--chat-text); cursor: pointer; }

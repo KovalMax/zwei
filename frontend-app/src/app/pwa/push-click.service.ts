@@ -15,6 +15,7 @@ const NGSW_ACTION_CLICK = {operation: 'focusLastFocusedOrOpen', url: '/home'} as
 @Injectable({providedIn: 'root'})
 export class PushClickService implements OnDestroy {
     private subscription?: Subscription;
+    private pendingIntent?: PushClickIntent;
     public readonly intents = new Subject<PushClickIntent>();
 
     constructor(private readonly swPush: SwPush, private readonly auth: AuthService, private readonly router: Router) {}
@@ -31,7 +32,16 @@ export class PushClickService implements OnDestroy {
         });
     }
 
-    public ngOnDestroy(): void { this.subscription?.unsubscribe(); }
+    public consumePendingIntent(): PushClickIntent | undefined {
+        const intent = this.pendingIntent;
+        this.pendingIntent = undefined;
+        return intent;
+    }
+
+    public ngOnDestroy(): void {
+        this.subscription?.unsubscribe();
+        this.pendingIntent = undefined;
+    }
 
     private async open(intent: PushClickIntent): Promise<void> {
         const token = await firstValueFrom(this.auth.restore().pipe(catchError(() => of(null))));
@@ -40,8 +50,14 @@ export class PushClickService implements OnDestroy {
         const navigated = await this.router.navigate(['/home']);
         // Angular resolves ignored same-URL navigations as false. A live /home page is already
         // in the required destination, so it can still consume the authenticated intent.
-        if (!navigated && this.router.url !== '/home') return;
-        this.intents.next(intent);
+        const currentPath = (this.router.url ?? '').split(/[?#]/)[0];
+        if (!navigated && currentPath !== '/home') return;
+        if (this.intents.observed) {
+            this.pendingIntent = undefined;
+            this.intents.next(intent);
+        } else {
+            this.pendingIntent = intent;
+        }
     }
 }
 

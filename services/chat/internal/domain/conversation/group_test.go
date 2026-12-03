@@ -43,3 +43,13 @@ func TestGroupMemberJSONDoesNotExposeEmail(t *testing.T) {
 		t.Fatalf("group member projection exposed an email: %s", encoded)
 	}
 }
+
+func TestGroupJSONIncludesUnreadCount(t *testing.T) {
+	encoded, err := json.Marshal(Group{ID: uuid.New(), Name: "Team", UnreadCount: 5})
+	if err != nil {
+		t.Fatalf("marshal group: %v", err)
+	}
+	if !bytes.Contains(encoded, []byte(`"unread_count":5`)) {
+		t.Fatalf("group projection missing unread_count: %s", encoded)
+	}
+}
