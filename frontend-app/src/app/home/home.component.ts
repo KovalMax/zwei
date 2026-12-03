@@ -1012,7 +1012,10 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (this.selectedConversation.kind === 'group' && this.selectedConversation.accessNeedsVerification) return 'Group access needs verification';
         if (!this.socketReady) return 'Connection unavailable';
         if (!this.presenceReady) return 'Checking presence…';
-        if (this.selectedConversation.kind === 'group') return `${this.selectedConversation.members.filter(member => this.onlineUserIDs.has(member.userId)).length} members online`;
+        if (this.selectedConversation.kind === 'group') {
+            const onlineCount = this.selectedConversation.members.filter(member => this.isGroupMemberOnline(member)).length;
+            return `${onlineCount} ${onlineCount === 1 ? 'member' : 'members'} online`;
+        }
         return this.onlineUserIDs.has(this.selectedConversation.otherUserId) ? 'Online' : 'Offline';
     }
 
@@ -1157,7 +1160,9 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public isGroupMemberOnline(member: GroupMember): boolean {
-        return this.presenceReady && this.onlineUserIDs.has(member.userId);
+        if (!this.presenceReady) return false;
+        if (this.socketReady && this.profile?.id && member.userId === this.profile.id) return true;
+        return this.onlineUserIDs.has(member.userId);
     }
 
     public searchGroupMembers(): void {

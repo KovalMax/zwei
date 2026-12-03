@@ -4432,14 +4432,14 @@ describe('HomeComponent', () => {
         fixture.detectChanges();
 
         const trigger = fixture.nativeElement.querySelector('.group-presence-trigger') as HTMLButtonElement | null;
-        expect(trigger?.textContent?.trim()).toBe('1 members online');
+        expect(trigger?.textContent?.trim()).toBe('2 members online');
         trigger?.click();
         fixture.detectChanges();
 
         expect(component.showGroupPresence).toBe(true);
         const rows = Array.from(fixture.nativeElement.querySelectorAll('.group-presence-list li')) as HTMLLIElement[];
-        expect(rows.map(row => row.querySelector('.group-presence-name')?.textContent?.trim())).toEqual(['Zoe', 'Alice', 'Bob']);
-        expect(rows.map(row => row.querySelector('.group-presence-state')?.textContent?.trim())).toEqual(['Online', 'Offline', 'Offline']);
+        expect(rows.map(row => row.querySelector('.group-presence-name')?.textContent?.trim())).toEqual(['Bob', 'Zoe', 'Alice']);
+        expect(rows.map(row => row.querySelector('.group-presence-state')?.textContent?.trim())).toEqual(['Online', 'Online', 'Offline']);
     });
 });
 
