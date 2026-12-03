@@ -49,6 +49,7 @@ type Change struct {
 }
 
 type ConversationChange struct {
+	Source             string      `json:"source,omitempty"`
 	ConversationID     uuid.UUID   `json:"conversation_id"`
 	MembershipRevision int64       `json:"membership_revision,omitempty"`
 	Deleted            bool        `json:"deleted,omitempty"`
@@ -56,6 +57,7 @@ type ConversationChange struct {
 }
 
 type TypingChange struct {
+	Source         string    `json:"source,omitempty"`
 	ConversationID uuid.UUID `json:"conversation_id"`
 	UserID         uuid.UUID `json:"user_id"`
 	Started        bool      `json:"started"`
@@ -150,10 +152,12 @@ func (c *PresenceCoordinator) ReleaseConnection(ctx context.Context, userID uuid
 func (c *PresenceCoordinator) Connect(ctx context.Context, userID uuid.UUID, connection string) (bool, error) {
 	// Connection leases are per socket, while the returned transition is the user's global state.
 	member := c.member(connection)
-	c.mu.Lock()
-	c.connections[member] = userID
-	c.mu.Unlock()
-	result, err := c.client.Eval(ctx, connectScript, []string{presenceSetKey(userID), presenceConnectionKey(userID, member)}, member, presenceTTL.Seconds()).Int()
+	result, err := c.client.Eval(ctx, connectScript, []string{presenceSetKey(userID), presenceConnectionKey(userID, member)}, member, int(presenceTTL.Seconds())).Int()
+	if err == nil {
+		c.mu.Lock()
+		c.connections[member] = userID
+		c.mu.Unlock()
+	}
 	return result == 1, err
 }
 
@@ -196,7 +200,7 @@ func (c *PresenceCoordinator) Publish(ctx context.Context, userID uuid.UUID, onl
 }
 
 func (c *PresenceCoordinator) PublishConversation(ctx context.Context, conversationID uuid.UUID, userIDs []uuid.UUID) error {
-	payload, err := json.Marshal(ConversationChange{ConversationID: conversationID, UserIDs: userIDs})
+	payload, err := json.Marshal(ConversationChange{Source: c.instanceID, ConversationID: conversationID, UserIDs: userIDs})
 	if err != nil {
 		return err
 	}
@@ -211,7 +215,7 @@ func (c *PresenceCoordinator) PublishConversation(ctx context.Context, conversat
 }
 
 func (c *PresenceCoordinator) PublishGroupProjection(ctx context.Context, conversationID uuid.UUID, revision int64, deleted bool, userIDs []uuid.UUID) error {
-	payload, err := json.Marshal(ConversationChange{ConversationID: conversationID, MembershipRevision: revision, Deleted: deleted, UserIDs: userIDs})
+	payload, err := json.Marshal(ConversationChange{Source: c.instanceID, ConversationID: conversationID, MembershipRevision: revision, Deleted: deleted, UserIDs: userIDs})
 	if err != nil {
 		return err
 	}
@@ -226,7 +230,7 @@ func (c *PresenceCoordinator) PublishGroupProjection(ctx context.Context, conver
 }
 
 func (c *PresenceCoordinator) PublishTyping(ctx context.Context, conversationID, userID uuid.UUID, started bool) error {
-	payload, err := json.Marshal(TypingChange{ConversationID: conversationID, UserID: userID, Started: started})
+	payload, err := json.Marshal(TypingChange{Source: c.instanceID, ConversationID: conversationID, UserID: userID, Started: started})
 	if err != nil {
 		return err
 	}
@@ -258,34 +262,65 @@ func (c *PresenceCoordinator) StartHeartbeat(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			now := time.Now().Unix()
-			c.mu.Lock()
-			// Keep the local ownership lock while renewing Redis leases. A snapshot
-			// followed by a renewal can resurrect a socket after Disconnect removed it.
-			for member, userID := range c.connections {
-				pipe := c.client.Pipeline()
-				pipe.SAdd(ctx, presenceSetKey(userID), member)
-				pipe.Set(ctx, presenceConnectionKey(userID, member), "1", presenceTTL)
-				_, _ = pipe.Exec(ctx)
-			}
-			c.renewOwnedGroupRoomsLocked(ctx, time.Now())
-			for connection, userID := range c.budgetConnections {
-				pipe := c.client.Pipeline()
-				pipe.ZRemRangeByScore(ctx, connectionBudgetKey(userID), "-inf", strconv.FormatInt(now, 10))
-				pipe.ZAdd(ctx, connectionBudgetKey(userID), redis.Z{Score: float64(now + int64(connectionBudgetTTL.Seconds())), Member: connection})
-				_, _ = pipe.Exec(ctx)
-			}
-			c.mu.Unlock()
+			c.runHeartbeatTick(ctx, time.Now())
 		}
 	}
 }
 
-// Caller holds mu so disconnect cannot race a snapshot and renew after removal.
-func (c *PresenceCoordinator) renewOwnedGroupRoomsLocked(ctx context.Context, now time.Time) {
+func (c *PresenceCoordinator) runHeartbeatTick(ctx context.Context, now time.Time) {
+	c.mu.Lock()
+	connections := make(map[string]uuid.UUID, len(c.connections))
 	for member, userID := range c.connections {
+		connections[member] = userID
+	}
+	budgetConnections := make(map[string]uuid.UUID, len(c.budgetConnections))
+	for connection, userID := range c.budgetConnections {
+		budgetConnections[connection] = userID
+	}
+	c.mu.Unlock()
+
+	tickCtx, cancel := context.WithTimeout(ctx, presenceTTL/3)
+	defer cancel()
+
+	// Renewals are conditional in Redis (EXISTS / ZADD XX) so a snapshot taken
+	// before a concurrent Disconnect/ReleaseConnection cannot resurrect a closed
+	// socket without holding c.mu across network I/O.
+	if len(connections) > 0 {
+		pipe := c.client.Pipeline()
+		for member, userID := range connections {
+			pipe.Eval(tickCtx, renewPresenceScript, []string{presenceSetKey(userID), presenceConnectionKey(userID, member)}, member, int(presenceTTL.Seconds()))
+		}
+		_, _ = pipe.Exec(tickCtx)
+	}
+	c.renewOwnedGroupRooms(tickCtx, connections, now)
+	if len(budgetConnections) > 0 {
+		nowUnix := now.Unix()
+		pipe := c.client.Pipeline()
+		for connection, userID := range budgetConnections {
+			key := connectionBudgetKey(userID)
+			pipe.ZRemRangeByScore(tickCtx, key, "-inf", strconv.FormatInt(nowUnix, 10))
+			pipe.ZAddArgs(tickCtx, key, redis.ZAddArgs{
+				XX:      true,
+				Members: []redis.Z{{Score: float64(nowUnix + int64(connectionBudgetTTL.Seconds())), Member: connection}},
+			})
+			pipe.Expire(tickCtx, key, connectionBudgetTTL*2)
+		}
+		_, _ = pipe.Exec(tickCtx)
+	}
+}
+
+// renewOwnedGroupRooms renews active group-room leases for snapshotted sockets.
+// Redis verifies exact socket ownership in the Lua script, so a concurrent
+// disconnect cannot resurrect a room.
+func (c *PresenceCoordinator) renewOwnedGroupRooms(ctx context.Context, connections map[string]uuid.UUID, now time.Time) {
+	for member, userID := range connections {
 		connectionID := strings.TrimPrefix(member, c.instanceID+":")
 		_ = c.renewOwnedGroupRoom(ctx, userID, connectionID, now)
 	}
+}
+
+func (c *PresenceCoordinator) renewOwnedGroupRoomsLocked(ctx context.Context, now time.Time) {
+	c.renewOwnedGroupRooms(ctx, c.connections, now)
 }
 
 func (c *PresenceCoordinator) Consume(ctx context.Context, handler func(Change)) error {
@@ -318,7 +353,7 @@ func (c *PresenceCoordinator) ConsumeConversations(ctx context.Context, handler 
 			return err
 		}
 		var change ConversationChange
-		if json.Unmarshal([]byte(message.Payload), &change) == nil {
+		if json.Unmarshal([]byte(message.Payload), &change) == nil && change.Source != c.instanceID {
 			handler(change)
 		}
 	}
@@ -336,7 +371,7 @@ func (c *PresenceCoordinator) ConsumeTyping(ctx context.Context, handler func(Ty
 			return err
 		}
 		var change TypingChange
-		if json.Unmarshal([]byte(message.Payload), &change) == nil {
+		if json.Unmarshal([]byte(message.Payload), &change) == nil && change.Source != c.instanceID {
 			handler(change)
 		}
 	}
@@ -407,7 +442,8 @@ func presenceConnectionKey(userID uuid.UUID, member string) string {
 }
 
 const connectScript = `redis.call('SET', KEYS[2], '1', 'EX', ARGV[2]); redis.call('SADD', KEYS[1], ARGV[1]); local count = 0; for _, member in ipairs(redis.call('SMEMBERS', KEYS[1])) do if redis.call('EXISTS', string.sub(KEYS[1], 1, -1) .. ':' .. member) == 1 then count = count + 1 else redis.call('SREM', KEYS[1], member) end end; if count == 1 then return 1 end; return 0`
+const renewPresenceScript = `if redis.call('EXISTS', KEYS[2]) == 1 then redis.call('SADD', KEYS[1], ARGV[1]); redis.call('EXPIRE', KEYS[2], ARGV[2]) end; return 1`
 const disconnectScript = `redis.call('DEL', KEYS[2]); redis.call('SREM', KEYS[1], ARGV[1]); local count = 0; for _, member in ipairs(redis.call('SMEMBERS', KEYS[1])) do if redis.call('EXISTS', string.sub(KEYS[1], 1, -1) .. ':' .. member) == 1 then count = count + 1 else redis.call('SREM', KEYS[1], member) end end; if count == 0 then return 1 end; return 0`
 const countScript = `local count = 0; for _, member in ipairs(redis.call('SMEMBERS', KEYS[1])) do if redis.call('EXISTS', KEYS[1] .. ':' .. member) == 1 then count = count + 1 else redis.call('SREM', KEYS[1], member) end end; return count`
 const rateLimitScript = `local count = redis.call('INCR', KEYS[1]); if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end; if count <= tonumber(ARGV[2]) then return 1 end; return 0`
-const connectionBudgetScript = `local now = tonumber(ARGV[1]); redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now); if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[3]) then return 0 end; redis.call('ZADD', KEYS[1], now + tonumber(ARGV[2]), ARGV[4]); return 1`
+const connectionBudgetScript = `local now = tonumber(ARGV[1]); redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now); if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[3]) then return 0 end; redis.call('ZADD', KEYS[1], now + tonumber(ARGV[2]), ARGV[4]); redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]) * 2); return 1`

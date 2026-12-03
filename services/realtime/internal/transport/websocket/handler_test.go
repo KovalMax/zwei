@@ -21,6 +21,7 @@ import (
 
 	"github.com/KovalMax/zwei/services/realtime/internal/application"
 	sharedauth "github.com/KovalMax/zwei/services/shared/auth"
+	"github.com/KovalMax/zwei/services/shared/messaging"
 )
 
 func TestAuthenticateConsumesWebSocketTicketOnce(t *testing.T) {
@@ -841,5 +842,107 @@ func TestMalformedReplyPayloadCorrelatesRejection(t *testing.T) {
 		if err := conn.ReadJSON(&got); err != nil || got.RequestID != "" {
 			t.Fatalf("ambiguous malformed rejection = %+v, err = %v", got, err)
 		}
+	}
+}
+
+type stubDeliveryRepository struct {
+	pending   []messaging.Message
+	delivered atomic.Int64
+}
+
+func (r *stubDeliveryRepository) Pending(context.Context, uuid.UUID, int) ([]messaging.Message, error) {
+	batch := r.pending
+	r.pending = nil
+	return batch, nil
+}
+
+func (r *stubDeliveryRepository) MarkDelivered(_ context.Context, _ uuid.UUID, ids []uuid.UUID) error {
+	r.delivered.Add(int64(len(ids)))
+	return nil
+}
+
+func TestServeHTTPReplaysMoreThanSendBufferPendingMessagesWithoutClosing(t *testing.T) {
+	secret := []byte("01234567890123456789012345678901")
+	const messageCount = 25
+	delivery := &stubDeliveryRepository{pending: make([]messaging.Message, messageCount)}
+	for i := range delivery.pending {
+		delivery.pending[i] = messaging.Message{
+			ID:             uuid.New(),
+			ConversationID: uuid.New(),
+			SenderID:       uuid.New(),
+			Sequence:       int64(i + 1),
+			Body:           "pending",
+			ContentType:    "text",
+		}
+	}
+	hub := application.NewHub(nil, nil, nil, delivery, nil, nil, nil)
+	handler := NewHandler(context.Background(), hub, sharedauth.NewSessionValidator(sessionVersionReader{version: 3}, secret), &networkTicketConsumer{allow: true}, map[string]struct{}{"https://chat.localhost": {}})
+	server := httptest.NewServer(handler)
+	defer server.Close()
+
+	ticket, err := jwt.NewWithClaims(jwt.SigningMethodHS256, sharedauth.Claims{
+		BrowserID:         uuid.NewString(),
+		BrowserGeneration: uuid.NewString(),
+		SessionVersion:    3,
+		DeviceID:          uuid.NewString(),
+		Purpose:           "websocket",
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject:   uuid.NewString(),
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Minute)),
+		},
+	}).SignedString(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, response, err := (&websocket.Dialer{HandshakeTimeout: time.Second}).Dial(websocketURL(server.URL, ticket), http.Header{"Origin": []string{"https://chat.localhost"}})
+	if err != nil {
+		if response != nil {
+			response.Body.Close()
+		}
+		t.Fatalf("websocket upgrade: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	// 1 presence.snapshot + 25 replayed message.created events must all arrive.
+	for i := 0; i < messageCount+1; i++ {
+		if _, _, err := conn.ReadMessage(); err != nil {
+			t.Fatalf("read frame %d/%d failed: %v", i+1, messageCount+1, err)
+		}
+	}
+	if got := delivery.delivered.Load(); got != messageCount {
+		t.Fatalf("marked delivered = %d, want %d", got, messageCount)
+	}
+}
+
+func TestClientCloseTerminatesWritePumpImmediately(t *testing.T) {
+	secret := []byte("01234567890123456789012345678901")
+	consumer := &networkTicketConsumer{allow: true}
+	handler := NewHandler(context.Background(), application.NewHub(nil, nil, nil, nil, nil, nil, nil), sharedauth.NewSessionValidator(sessionVersionReader{version: 3}, secret), consumer, map[string]struct{}{"https://chat.localhost": {}})
+	handler.sessionCheckInterval = time.Hour
+	server := httptest.NewServer(handler)
+	defer server.Close()
+
+	conn, response, err := (&websocket.Dialer{HandshakeTimeout: time.Second}).Dial(websocketURL(server.URL, signedTicket(t, secret, "websocket", time.Now().Add(time.Minute))), http.Header{"Origin": []string{"https://chat.localhost"}})
+	if err != nil {
+		if response != nil {
+			response.Body.Close()
+		}
+		t.Fatalf("websocket upgrade: %v", err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	if _, _, err := conn.ReadMessage(); err != nil {
+		t.Fatalf("read initial snapshot: %v", err)
+	}
+	_ = conn.Close()
+
+	done := make(chan struct{})
+	go func() {
+		handler.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("writePump did not terminate promptly after client disconnect")
 	}
 }

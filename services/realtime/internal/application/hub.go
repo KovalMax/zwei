@@ -35,6 +35,10 @@ type protocolIdentified interface {
 	ProtocolVersion() int
 }
 
+type closeChecker interface {
+	IsClosed() bool
+}
+
 type CallLogger interface {
 	InfoContext(context.Context, string, ...any)
 	WarnContext(context.Context, string, ...any)
@@ -178,7 +182,18 @@ type Hub struct {
 	groupOrder       [64]chan struct{}
 }
 
-func (h *Hub) SetCallPushQueue(queue callpush.Enqueuer) { h.callPush = queue }
+func (h *Hub) SetCallPushQueue(queue callpush.Enqueuer) {
+	h.mu.Lock()
+	h.callPush = queue
+	h.mu.Unlock()
+}
+
+func (h *Hub) callPushQueue() callpush.Enqueuer {
+	h.mu.RLock()
+	queue := h.callPush
+	h.mu.RUnlock()
+	return queue
+}
 
 // RequestError preserves client correlation data when a command is rejected.
 type RequestError struct {
@@ -226,6 +241,10 @@ func NewHubWithGroupCallAuthorizer(sender *messaging.Sender, presence PresenceRe
 func (h *Hub) Add(ctx context.Context, client Client) {
 	clientKey := clientConnectionID(client)
 	h.mu.Lock()
+	if checker, ok := client.(closeChecker); ok && checker.IsClosed() {
+		h.mu.Unlock()
+		return
+	}
 	wasOnline := h.userOnlineLocked(client.Identity().UserID)
 	h.clients[clientKey] = client
 	h.mu.Unlock()
@@ -233,6 +252,17 @@ func (h *Hub) Add(ctx context.Context, client Client) {
 		becameOnline, err := h.coord.Connect(ctx, client.Identity().UserID, presenceConnectionID(client))
 		if err == nil {
 			wasOnline = !becameOnline
+		}
+		// If Remove raced while Connect was in flight, immediately undo the
+		// late presence registration so no ghost connection remains.
+		h.mu.RLock()
+		stillPresent := h.clients[clientKey] == client
+		h.mu.RUnlock()
+		if !stillPresent {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			_, _ = h.coord.Disconnect(cleanupCtx, client.Identity().UserID, presenceConnectionID(client))
+			cancel()
+			return
 		}
 	}
 
@@ -1105,7 +1135,9 @@ func (h *Hub) DeliverMessageCreated(message messaging.Message) {
 	for _, userID := range userIDs {
 		for _, recipient := range h.recipients(userID) {
 			if recipient.SendJSON(serverEvent{Version: ProtocolVersion, Type: "message.created", Payload: message}) {
-				_ = h.markDelivered(context.Background(), recipient, []uuid.UUID{message.ID})
+				markCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = h.markDelivered(markCtx, recipient, []uuid.UUID{message.ID})
+				cancel()
 			}
 		}
 	}
@@ -1422,8 +1454,10 @@ func (h *Hub) handleGroupRoom(ctx context.Context, client Client, requestID, eve
 	if err == nil && localDelivery != nil {
 		h.deliverGroupRoomLockedContext(ctx, *localDelivery)
 	}
-	if err == nil && callPushJob != nil && h.callPush != nil {
-		h.callPush.Enqueue(*callPushJob)
+	if err == nil && callPushJob != nil {
+		if queue := h.callPushQueue(); queue != nil {
+			queue.Enqueue(*callPushJob)
+		}
 	}
 	if err == nil && ackFailed {
 		err = ErrCallUnavailable
@@ -1902,8 +1936,8 @@ func (h *Hub) handleCall(ctx context.Context, client Client, requestID, eventTyp
 		}
 		if err == nil {
 			h.publishCall(ctx, CallChange{Type: "started", Call: call})
-			if h.callPush != nil {
-				h.callPush.Enqueue(callpush.Job{CallID: call.ID, ConversationID: call.ConversationID, StarterID: call.CallerID, Recipients: []uuid.UUID{call.RecipientID}, ExpiresAt: call.ExpiresAt})
+			if queue := h.callPushQueue(); queue != nil {
+				queue.Enqueue(callpush.Job{CallID: call.ID, ConversationID: call.ConversationID, StarterID: call.CallerID, Recipients: []uuid.UUID{call.RecipientID}, ExpiresAt: call.ExpiresAt})
 			}
 		}
 	case "call.recover":

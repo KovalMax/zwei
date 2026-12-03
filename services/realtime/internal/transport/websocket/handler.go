@@ -24,6 +24,7 @@ const (
 	writeTimeout = 10 * time.Second
 	readTimeout  = 60 * time.Second
 	pingInterval = 30 * time.Second
+	closeTimeout = 5 * time.Second
 )
 
 type Handler struct {
@@ -33,6 +34,7 @@ type Handler struct {
 	origins              map[string]struct{}
 	context              context.Context
 	sessionCheckInterval time.Duration
+	active               sync.WaitGroup
 }
 
 type TicketConsumer interface {
@@ -41,6 +43,11 @@ type TicketConsumer interface {
 
 func NewHandler(ctx context.Context, hub *application.Hub, sessions *sharedauth.SessionValidator, tickets TicketConsumer, origins map[string]struct{}) *Handler {
 	return &Handler{context: ctx, hub: hub, sessions: sessions, tickets: tickets, origins: origins, sessionCheckInterval: pingInterval}
+}
+
+// Wait blocks until all active WebSocket read/write pumps have finished cleanup.
+func (h *Handler) Wait() {
+	h.active.Wait()
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -71,9 +78,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	client := &client{socket: socket, identity: identity, hub: h.hub, send: make(chan []byte, 16), closeRequest: make(chan struct{}, 1), budget: budget, connectionID: connectionID, protocol: application.ProtocolVersion, sessions: h.sessions, sessionCheckInterval: h.sessionCheckInterval}
-	h.hub.Add(r.Context(), client)
-	go client.writePump(h.context)
+	client := &client{socket: socket, identity: identity, hub: h.hub, send: make(chan []byte, 16), closeRequest: make(chan struct{}, 1), done: make(chan struct{}), budget: budget, connectionID: connectionID, protocol: application.ProtocolVersion, sessions: h.sessions, sessionCheckInterval: h.sessionCheckInterval}
+	h.active.Add(2)
+	defer h.active.Done()
+	go func() {
+		defer h.active.Done()
+		client.writePump(h.context)
+	}()
+	h.hub.Add(h.context, client)
 	client.readPump(h.context)
 }
 
@@ -95,6 +107,7 @@ type client struct {
 	hub          *application.Hub
 	send         chan []byte
 	closeRequest chan struct{}
+	done         chan struct{}
 	once         sync.Once
 	sendMu       sync.Mutex
 	closed       bool
@@ -110,14 +123,25 @@ type client struct {
 func (c *client) Identity() sharedauth.Identity { return c.identity }
 func (c *client) ConnectionID() string          { return c.connectionID }
 func (c *client) ProtocolVersion() int          { return c.protocol }
+func (c *client) IsClosed() bool {
+	c.sendMu.Lock()
+	closed := c.closed
+	c.sendMu.Unlock()
+	return closed
+}
 func (c *client) Close() {
 	c.sendMu.Lock()
 	c.closed = true
 	c.sendMu.Unlock()
 	c.once.Do(func() {
-		c.hub.Remove(context.Background(), c)
+		if c.done != nil {
+			close(c.done)
+		}
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+		defer cancel()
+		c.hub.Remove(cleanupCtx, c)
 		if c.budget != nil {
-			_ = c.budget.ReleaseConnection(context.Background(), c.identity.UserID, c.connectionID)
+			_ = c.budget.ReleaseConnection(cleanupCtx, c.identity.UserID, c.connectionID)
 		}
 		_ = c.socket.Close()
 	})
@@ -264,6 +288,8 @@ func (c *client) writePump(ctx context.Context) {
 				return
 			}
 		case <-c.closeRequest:
+			return
+		case <-c.done:
 			return
 		case <-ticker.C:
 			// Tickets are single-use and validate the session only during upgrade.

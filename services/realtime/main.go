@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -81,15 +82,36 @@ func main() {
 	presence := postgresinfra.NewPresenceRepository(db)
 	groupCall := postgresinfra.NewGroupCallRepository(db)
 	hub := application.NewHubWithGroupCallAuthorizer(messaging.NewSender(db, encryptionSecret), presence, groupCall, coordination, messaging.NewDeliveryRepository(db, encryptionSecret), postgresinfra.NewReadCursorRepository(db), postgresinfra.NewReconciliationRepository(db, encryptionSecret), coordination, turnIssuer, logger)
-	go coordination.StartHeartbeat(ctx)
-	go func() {
+	var pushDispatcher *messagepush.Dispatcher
+	var callPushQueue *callpush.Queue
+	if dispatcher, enabled, err := newMessagePushDispatcher(db, coordination); err != nil {
+		panic(err)
+	} else if enabled {
+		pushDispatcher = dispatcher
+		queue, err := newCallPushQueue(db, coordination, coordination, groupCall)
+		if err != nil {
+			panic(err)
+		}
+		callPushQueue = queue
+		hub.SetCallPushQueue(queue)
+	}
+	var wg sync.WaitGroup
+	startBackground := func(fn func()) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			fn()
+		}()
+	}
+	startBackground(func() { coordination.StartHeartbeat(ctx) })
+	startBackground(func() {
 		superviseRedisSubscription(ctx, func(subscriptionContext context.Context) error {
 			return coordination.Consume(subscriptionContext, func(change redisinfra.Change) {
 				hub.NotifyPresenceChanged(subscriptionContext, change.UserID, change.Online)
 			})
 		})
-	}()
-	go func() {
+	})
+	startBackground(func() {
 		superviseRedisSubscription(ctx, func(subscriptionContext context.Context) error {
 			return coordination.ConsumeConversations(subscriptionContext, func(change redisinfra.ConversationChange) {
 				if change.MembershipRevision > 0 {
@@ -99,8 +121,8 @@ func main() {
 				_ = hub.DeliverConversationCreated(subscriptionContext, change.ConversationID, change.UserIDs)
 			})
 		})
-	}()
-	go func() {
+	})
+	startBackground(func() {
 		superviseRedisSubscription(ctx, func(subscriptionContext context.Context) error {
 			return coordination.ConsumeTyping(subscriptionContext, func(change redisinfra.TypingChange) {
 				eventType := "typing.stopped"
@@ -110,30 +132,30 @@ func main() {
 				_ = hub.DeliverTypingToConversation(subscriptionContext, eventType, change.ConversationID, change.UserID)
 			})
 		})
-	}()
-	go func() {
+	})
+	startBackground(func() {
 		superviseRedisSubscription(ctx, func(subscriptionContext context.Context) error {
 			return coordination.ConsumeMessages(subscriptionContext, func(change redisinfra.MessageChange) { hub.DeliverMessageCreated(change.Message) })
 		})
-	}()
-	go func() {
+	})
+	startBackground(func() {
 		superviseRedisSubscription(ctx, func(subscriptionContext context.Context) error {
 			return coordination.ConsumeReads(subscriptionContext, func(change redisinfra.ReadChange) {
 				hub.DeliverReadCursor(change.ReaderID, change.RecipientIDs, change.ConversationID, change.Sequence, change.VisibleFromSequence)
 			})
 		})
-	}()
-	go func() {
+	})
+	startBackground(func() {
 		superviseRedisSubscription(ctx, func(subscriptionContext context.Context) error {
 			return coordination.ConsumeCalls(subscriptionContext, hub.DeliverCall)
 		})
-	}()
-	go func() {
+	})
+	startBackground(func() {
 		superviseRedisSubscription(ctx, func(subscriptionContext context.Context) error {
 			return coordination.ConsumeGroupRooms(subscriptionContext, hub.DeliverGroupRoom)
 		})
-	}()
-	go func() {
+	})
+	startBackground(func() {
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
 		for {
@@ -159,26 +181,18 @@ func main() {
 				}
 			}
 		}
-	}()
+	})
 	outbox := postgresinfra.NewOutboxRepository(db)
-	go consumeConversationEvents(ctx, outbox, hub)
-	var pushWorkerDone chan struct{}
-	var callPushDone chan struct{}
-	if dispatcher, enabled, err := newMessagePushDispatcher(db, coordination); err != nil {
-		panic(err)
-	} else if enabled {
-		pushWorkerDone = make(chan struct{})
-		go func() { defer close(pushWorkerDone); consumeMessagePushIntents(ctx, dispatcher, logger) }()
-		queue, err := newCallPushQueue(db, coordination, coordination, groupCall)
-		if err != nil {
-			panic(err)
-		}
-		hub.SetCallPushQueue(queue)
-		callPushDone = make(chan struct{})
-		go func() { defer close(callPushDone); queue.Run(ctx) }()
+	startBackground(func() { consumeConversationEvents(ctx, outbox, hub) })
+	if pushDispatcher != nil {
+		startBackground(func() { consumeMessagePushIntents(ctx, pushDispatcher, logger) })
+	}
+	if callPushQueue != nil {
+		startBackground(func() { callPushQueue.Run(ctx) })
 	}
 	mux := runtime.NewHealthHandler("realtime")
-	registerWebSocketRoutes(mux, websockettransport.NewHandler(ctx, hub, sharedauth.NewSessionValidator(db, []byte(secret)), coordination, origins))
+	wsHandler := websockettransport.NewHandler(ctx, hub, sharedauth.NewSessionValidator(db, []byte(secret)), coordination, origins)
+	registerWebSocketRoutes(mux, wsHandler)
 	server := &http.Server{
 		Addr:    ":" + getenv("REALTIME_PORT", "8083"),
 		Handler: mux,
@@ -186,11 +200,16 @@ func main() {
 	runtime.ConfigureWebSocketServer(server)
 	serverErr := runtime.RunHTTP(ctx, logger, server)
 	cancel()
-	if pushWorkerDone != nil {
-		<-pushWorkerDone
-	}
-	if callPushDone != nil {
-		<-callPushDone
+	shutdownDone := make(chan struct{})
+	go func() {
+		wsHandler.Wait()
+		wg.Wait()
+		close(shutdownDone)
+	}()
+	select {
+	case <-shutdownDone:
+	case <-time.After(5 * time.Second):
+		logger.Warn("realtime shutdown grace period elapsed before all workers exited")
 	}
 	if serverErr != nil {
 		panic(serverErr)

@@ -192,6 +192,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     private giphySearchCooldownTimer?: number;
     private recoveryGeneration = 0;
     private navigationIntentVersion = 0;
+    private readonly socketSubscriptions = new Subscription();
     @ViewChild('messageHistory') private messageHistory?: ElementRef<HTMLElement>;
     @ViewChild('messageDraft') private messageDraft?: ElementRef<HTMLTextAreaElement>;
     @ViewChild('giphyPickerTrigger') private giphyPickerTrigger?: ElementRef<HTMLButtonElement>;
@@ -238,14 +239,15 @@ export class HomeComponent implements OnInit, OnDestroy {
             this.changeDetector.markForCheck();
         }, error: () => { this.giphyEnabled = false; this.giphyPickerOpen = false; this.clearGiphyPicker(); this.changeDetector.markForCheck(); }});
         this.loadInitialConversations(++this.conversationRefreshGeneration, 2);
-        this.dataProvider.getObservable().subscribe({
+        this.socketSubscriptions.add(this.dataProvider.getObservable().subscribe({
             next: event => this.handleSocketEvent(event),
             error: () => { this.socketError = true; this.changeDetector.markForCheck(); },
-        });
-        this.dataProvider.connectionStateChanges.subscribe(state => {
+        }));
+        this.socketSubscriptions.add(this.dataProvider.connectionStateChanges.subscribe(state => {
             this.connectionState = state;
             this.socketReady = state === 'ready';
             if (state === 'recovering') {
+                this.dataProvider.beginRecovery?.();
                 this.clearEphemeralRecoveryState();
                 if (this.hasEstablishedConnection) this.refreshConversationsForRecovery();
                 else this.completeInitialRecovery();
@@ -258,7 +260,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                 this.applyPushIntentIfReady();
             }
             this.changeDetector.markForCheck();
-        });
+        }));
         this.callStateSubscription = this.call.state$.subscribe(state => this.handleCallState(state));
         this.groupCallStateSubscription = this.groupCall?.state$.subscribe(state => {
             if (state.room?.conversation_id || state.conversationID) this.groupCallNoticeConversationID = state.room?.conversation_id ?? state.conversationID;
@@ -297,6 +299,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.callStateSubscription?.unsubscribe();
         this.groupCallStateSubscription?.unsubscribe();
         this.stopCallTimer();
+        this.socketSubscriptions.unsubscribe();
         this.call.close();
         this.groupCall?.close?.();
         this.dataProvider.close();
