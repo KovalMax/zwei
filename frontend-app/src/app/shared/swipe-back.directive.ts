@@ -1,9 +1,15 @@
 import {Directive, ElementRef, EventEmitter, HostListener, Input, OnDestroy, Output} from '@angular/core';
 
-// Leave the outermost 16px to the browser's own edge navigation. Never cancel
-// touch events: native scrolling and browser gesture cancellation take priority.
+// In regular mobile browser tabs, leave the outermost 16px to native edge
+// navigation; in standalone PWA mode (iOS/Android) accept swipes from 0px.
+// Never cancel touch events: native scrolling and gesture cancellation take priority.
 @Directive({selector: '[zweiSwipeBack]', standalone: false})
 export class SwipeBackDirective implements OnDestroy {
+    private static readonly BROWSER_MIN_START_X = 16;
+    private static readonly MAX_START_X = 72;
+    private static readonly MIN_SWIPE_DX = 64;
+    private static readonly MAX_SWIPE_DY = 60;
+
     @Input() zweiSwipeBack = false;
     @Output() readonly swipeBack = new EventEmitter<void>();
     private start?: {id: number; x: number; y: number; time: number};
@@ -29,7 +35,8 @@ export class SwipeBackDirective implements OnDestroy {
         if (event.target.closest('button, a, input, textarea, select, [contenteditable], [role="button"], [role="dialog"], [role="menu"]')) return;
         if (this.hasHorizontalScroller(event.target)) return;
         const touch = event.touches[0];
-        if (touch.clientX < 16 || touch.clientX > 40) return;
+        const minStartX = this.isStandalonePwa() ? 0 : SwipeBackDirective.BROWSER_MIN_START_X;
+        if (touch.clientX < minStartX || touch.clientX > SwipeBackDirective.MAX_START_X) return;
         this.start = {id: touch.identifier, x: touch.clientX, y: touch.clientY, time: Date.now()};
         this.expiry = window.setTimeout(() => this.clearGesture(), 1001);
         document.addEventListener('touchstart', this.observeTouches, {capture: true, passive: true});
@@ -48,7 +55,7 @@ export class SwipeBackDirective implements OnDestroy {
         }
         const dx = touch.clientX - this.start.x;
         const dy = Math.abs(touch.clientY - this.start.y);
-        if (dx < -10 || (dy > 12 && dy > Math.max(0, dx))) this.clearGesture();
+        if (dx < -10 || (dy > 20 && dy > Math.max(0, dx))) this.clearGesture();
     }
 
     @HostListener('touchend', ['$event'])
@@ -59,7 +66,7 @@ export class SwipeBackDirective implements OnDestroy {
         const touch = event.changedTouches[0];
         const dx = touch.clientX - start.x;
         const dy = Math.abs(touch.clientY - start.y);
-        if (touch.identifier === start.id && dx >= 80 && dy <= 40 && dx >= dy * 2 && Date.now() - start.time <= 1000) this.swipeBack.emit();
+        if (touch.identifier === start.id && dx >= SwipeBackDirective.MIN_SWIPE_DX && dy <= SwipeBackDirective.MAX_SWIPE_DY && dx >= dy * 2 && Date.now() - start.time <= 1000) this.swipeBack.emit();
     }
 
     @HostListener('touchcancel')
@@ -78,6 +85,11 @@ export class SwipeBackDirective implements OnDestroy {
         document.removeEventListener('touchmove', this.observeTouches, true);
         document.removeEventListener('touchend', this.observeEnd, true);
         document.removeEventListener('touchcancel', this.observeCancel, true);
+    }
+
+    private isStandalonePwa(): boolean {
+        return (typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches) ||
+            (navigator as Navigator & {standalone?: boolean}).standalone === true;
     }
 
     private available(): boolean {

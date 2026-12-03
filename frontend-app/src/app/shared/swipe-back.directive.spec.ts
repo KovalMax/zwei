@@ -72,19 +72,36 @@ describe('edge swipe back', () => {
                 touch(surface, 'touchmove', x + dx, 100 + dy);
                 touch(surface, 'touchend', x + dx, 100 + dy);
             };
-            swipe(15, 80, 0); swipe(41, 80, 0); swipe(16, 79, 0);
-            swipe(16, 80, 41); swipe(16, 80, 0, 1001);
+            swipe(15, 64, 0); swipe(73, 64, 0); swipe(16, 63, 0);
+            swipe(16, 120, 61); swipe(16, 64, 0, 1001);
             expect(fixture.componentInstance.backs).toBe(0);
-            swipe(16, 80, 40, 1000); swipe(40, 80, 0);
+            swipe(16, 120, 60, 1000); swipe(72, 64, 0);
             expect(fixture.componentInstance.backs).toBe(2);
             touch(surface, 'touchstart', 25, 100);
             touch(surface, 'touchmove', 10, 100);
             touch(surface, 'touchend', 125, 100);
             touch(surface, 'touchstart', 25, 100);
-            touch(surface, 'touchmove', 30, 120);
+            touch(surface, 'touchmove', 30, 130);
             touch(surface, 'touchend', 125, 100);
             expect(fixture.componentInstance.backs).toBe(2);
         } finally { clock.mockRestore(); }
+    });
+
+    it('accepts left-edge swipes from 0px in standalone PWA mode (iOS/Android)', () => {
+        const fixture = TestBed.createComponent(GestureHost);
+        fixture.detectChanges();
+        const surface = fixture.nativeElement.querySelector('.surface') as Element;
+        const originalStandalone = Object.getOwnPropertyDescriptor(navigator, 'standalone');
+        Object.defineProperty(navigator, 'standalone', {configurable: true, value: true});
+        try {
+            touch(surface, 'touchstart', 4, 200);
+            touch(surface, 'touchmove', 60, 208);
+            touch(surface, 'touchend', 110, 212);
+            expect(fixture.componentInstance.backs).toBe(1);
+        } finally {
+            if (originalStandalone) Object.defineProperty(navigator, 'standalone', originalStandalone);
+            else delete (navigator as Navigator & {standalone?: boolean}).standalone;
+        }
     });
 
     it('releases temporary document listeners when a gesture ends or its host is destroyed', () => {
