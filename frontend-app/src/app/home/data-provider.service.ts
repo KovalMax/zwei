@@ -2,7 +2,7 @@ import {HttpClient} from '@angular/common/http';
 import {Inject, Injectable, InjectionToken} from '@angular/core';
 import {webSocket, WebSocketSubject, WebSocketSubjectConfig} from 'rxjs/webSocket';
 import {backends} from '../../environments/environment';
-import {BehaviorSubject, Observable, Subject} from 'rxjs';
+import {BehaviorSubject, Observable, Subject, Subscription} from 'rxjs';
 import {isValidMessageMentionWire} from './wire.mapper';
 import type {PeerReadCursorWire} from './wire.mapper';
 import {GroupIceCandidate, iceCandidateIdentity} from './group-ice-generation';
@@ -496,6 +496,8 @@ interface WebSocketTicketResponse { ticket: string; }
 @Injectable()
 export class DataProviderService {
     private socket?: WebSocketSubject<MessageSocketEvent | (ClientSocketEvent & {version: typeof WEBSOCKET_PROTOCOL_VERSION})>;
+    private ticketSubscription?: Subscription;
+    private socketSubscription?: Subscription;
     private socketReady = false;
     private socketOpen = false;
     private started = false;
@@ -506,6 +508,7 @@ export class DataProviderService {
     private readonly readySubject = new BehaviorSubject<boolean>(false);
     private readonly connectionStateSubject = new BehaviorSubject<ConnectionState>('offline');
     private readonly events = new Subject<MessageSocketEvent>();
+    private recoveryPending = false;
     private recoveryRequestID?: string;
     private presenceSnapshotReceived = false;
 
@@ -545,13 +548,21 @@ export class DataProviderService {
     public get connectionState(): ConnectionState { return this.connectionStateSubject.value; }
     public get connectionStateChanges(): Observable<ConnectionState> { return this.connectionStateSubject.asObservable(); }
 
+    public beginRecovery(): void {
+        if (!this.closed && this.socketOpen && !this.socketReady) {
+            this.recoveryPending = true;
+        }
+    }
+
     public recover(conversationID: string, afterSequence: number, requestID: string): boolean {
         if (!this.socketOpen || this.closed || afterSequence < 0) return false;
+        this.recoveryPending = true;
         this.recoveryRequestID = requestID;
         return this.sendRecovery({type: 'conversation.reconcile', request_id: requestID, payload: {conversation_id: conversationID, after_sequence: afterSequence}});
     }
 
     public finishRecovery(): void {
+        this.recoveryPending = false;
         this.recoveryRequestID = undefined;
         this.completeRecoveryIfReady();
     }
@@ -565,11 +576,17 @@ export class DataProviderService {
         window.clearTimeout(this.reconnectTimer);
         this.reconnectTimer = undefined;
         this.connectionGeneration += 1;
+        this.ticketSubscription?.unsubscribe();
+        this.ticketSubscription = undefined;
+        this.socketSubscription?.unsubscribe();
+        this.socketSubscription = undefined;
         this.socket?.complete();
         this.socket?.unsubscribe();
         this.socket = undefined;
         this.socketOpen = false;
         this.socketReady = false;
+        this.recoveryPending = false;
+        this.recoveryRequestID = undefined;
         this.readySubject.next(false);
         this.connectionStateSubject.next('connecting');
         this.connect();
@@ -581,8 +598,16 @@ export class DataProviderService {
         this.connectionGeneration += 1;
         window.clearTimeout(this.reconnectTimer);
         this.reconnectTimer = undefined;
+        this.ticketSubscription?.unsubscribe();
+        this.ticketSubscription = undefined;
+        this.socketSubscription?.unsubscribe();
+        this.socketSubscription = undefined;
+        this.recoveryPending = false;
+        this.recoveryRequestID = undefined;
         this.readySubject.next(false);
         this.connectionStateSubject.next('offline');
+        this.readySubject.complete();
+        this.connectionStateSubject.complete();
         this.socket?.complete();
         this.socket?.unsubscribe();
         this.events.complete();
@@ -592,7 +617,8 @@ export class DataProviderService {
         if (this.closed) return;
         if (this.connectionStateSubject.value !== 'failed') this.connectionStateSubject.next('connecting');
         const generation = ++this.connectionGeneration;
-        this.http.post<WebSocketTicketResponse>(backends.websocketTicket, {}).subscribe({
+        this.ticketSubscription?.unsubscribe();
+        this.ticketSubscription = this.http.post<WebSocketTicketResponse>(backends.websocketTicket, {}).subscribe({
             next: ({ticket}) => {
                 if (this.closed || generation !== this.connectionGeneration) return;
                 const url = `${backends.websocket}?ticket=${encodeURIComponent(ticket)}`;
@@ -604,6 +630,7 @@ export class DataProviderService {
                         this.reconnectAttempt = 0;
                         this.socketOpen = true;
                         this.presenceSnapshotReceived = false;
+                        this.recoveryPending = false;
                         this.recoveryRequestID = undefined;
                         this.connectionStateSubject.next('recovering');
                     }},
@@ -616,7 +643,8 @@ export class DataProviderService {
                 });
                 socket = createdSocket;
                 this.socket = createdSocket;
-                createdSocket.subscribe({
+                this.socketSubscription?.unsubscribe();
+                this.socketSubscription = createdSocket.subscribe({
                     next: event => {
                         if (this.closed || generation !== this.connectionGeneration || this.socket !== socket) return;
                         if (!isValidSocketEvent(event)) {
@@ -630,12 +658,14 @@ export class DataProviderService {
                             this.completeRecoveryIfReady();
                         } else if (event.type === 'conversation.reconciled' && event.request_id === this.recoveryRequestID) {
                             if (event.payload.has_more) return;
+                            this.recoveryPending = false;
                             this.recoveryRequestID = undefined;
                             this.completeRecoveryIfReady();
                         } else if (event.type === 'message.rejected' && event.request_id === this.recoveryRequestID) {
                             // A rejected reconciliation is an application-level recovery failure,
                             // not a failed WebSocket. Keeping the healthy socket avoids consuming
                             // tickets in a reconnect loop while Home falls back to HTTP history.
+                            this.recoveryPending = false;
                             this.recoveryRequestID = undefined;
                             this.completeRecoveryIfReady();
                         }
@@ -651,10 +681,16 @@ export class DataProviderService {
     private scheduleReconnect(): void {
         if (this.closed || this.reconnectTimer !== undefined) return;
         this.connectionGeneration += 1;
+        this.ticketSubscription?.unsubscribe();
+        this.ticketSubscription = undefined;
+        this.socketSubscription?.unsubscribe();
+        this.socketSubscription = undefined;
         const failedSocket = this.socket;
         this.socket = undefined;
         this.socketOpen = false;
         this.socketReady = false;
+        this.recoveryPending = false;
+        this.recoveryRequestID = undefined;
         this.readySubject.next(false);
         this.connectionStateSubject.next('failed');
         failedSocket?.complete();
@@ -679,7 +715,7 @@ export class DataProviderService {
     }
 
     private completeRecoveryIfReady(): void {
-        if (this.closed || !this.socketOpen || this.recoveryRequestID || !this.presenceSnapshotReceived) return;
+        if (this.closed || !this.socketOpen || this.recoveryPending || this.recoveryRequestID || !this.presenceSnapshotReceived) return;
         this.socketReady = true;
         this.readySubject.next(true);
         this.connectionStateSubject.next('ready');

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1474,5 +1475,61 @@ func TestMessageSendRejectsDuplicatePayload(t *testing.T) {
 	var requestErr *RequestError
 	if !errors.As(err, &requestErr) || requestErr.RequestID != "" || !errors.Is(err, messaging.ErrInvalidMessage) {
 		t.Fatalf("duplicate payload was not rejected as invalid: %v", err)
+	}
+}
+
+type blockingConnectCoordinator struct {
+	connectEntered chan struct{}
+	releaseConnect chan struct{}
+	mu             sync.Mutex
+	disconnects    int
+}
+
+func (c *blockingConnectCoordinator) Connect(context.Context, uuid.UUID, string) (bool, error) {
+	close(c.connectEntered)
+	<-c.releaseConnect
+	return true, nil
+}
+
+func (c *blockingConnectCoordinator) Disconnect(context.Context, uuid.UUID, string) (bool, error) {
+	c.mu.Lock()
+	c.disconnects++
+	c.mu.Unlock()
+	return true, nil
+}
+
+func (*blockingConnectCoordinator) Online(context.Context, []uuid.UUID) (map[uuid.UUID]bool, error) {
+	return map[uuid.UUID]bool{}, nil
+}
+
+func (*blockingConnectCoordinator) Publish(context.Context, uuid.UUID, bool) error { return nil }
+
+func TestHubAddUndoesConnectWhenRemovedConcurrently(t *testing.T) {
+	coord := &blockingConnectCoordinator{
+		connectEntered: make(chan struct{}),
+		releaseConnect: make(chan struct{}),
+	}
+	hub := NewHub(nil, nil, coord, nil, nil, nil, nil)
+	client := &recordingClient{identity: sharedauth.Identity{UserID: uuid.New(), DeviceID: "device"}, connectionID: "conn-race"}
+
+	addDone := make(chan struct{})
+	go func() {
+		hub.Add(context.Background(), client)
+		close(addDone)
+	}()
+
+	<-coord.connectEntered
+	hub.Remove(context.Background(), client)
+	close(coord.releaseConnect)
+	<-addDone
+
+	coord.mu.Lock()
+	disconnects := coord.disconnects
+	coord.mu.Unlock()
+	if disconnects != 2 {
+		t.Fatalf("Disconnect calls = %d, want 2 (initial Remove + Add compensation)", disconnects)
+	}
+	if len(client.events) != 0 {
+		t.Fatalf("removed client unexpectedly received events: %#v", client.events)
 	}
 }
