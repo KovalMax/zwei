@@ -87,6 +87,23 @@ describe('PushClickService', () => {
         service.ngOnDestroy();
     });
 
+    it('retains an authenticated intent for HomeComponent when dispatched before any subscriber mounts', async () => {
+        const clicks = new Subject<{action: string; notification: Notification}>();
+        const router = {url: '/home?pwa=1', navigate: vi.fn().mockResolvedValue(false)};
+        const service = new PushClickService(
+            {isEnabled: true, notificationClicks: clicks} as unknown as SwPush,
+            {restore: () => of({token_type: 'Bearer', access_token: 'memory', expires_in: 60})} as unknown as AuthService,
+            router as unknown as Router,
+        );
+        service.start();
+        clicks.next({action: '', notification: {data: {kind: 'message', conversation_id: conversationID, message_id: messageID}} as Notification});
+
+        await vi.waitFor(() => expect(router.navigate).toHaveBeenCalledOnce());
+        expect(service.consumePendingIntent()).toEqual({kind: 'message', conversationID, messageID});
+        expect(service.consumePendingIntent()).toBeUndefined();
+        service.ngOnDestroy();
+    });
+
     it('does not route if auth restoration is anonymous', async () => {
         const clicks = new Subject<{action: string; notification: Notification}>();
         const router = {navigate: vi.fn()};

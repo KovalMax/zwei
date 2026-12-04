@@ -4372,6 +4372,75 @@ describe('HomeComponent', () => {
             expect(component.archiveActionsPending.has(item.id)).toBe(false);
         });
     }
+
+    it('consumes a pending cold-start push click intent on HomeComponent construction and opens the group', () => {
+        const group = {
+            ...groupConversation('11111111-1111-4111-8111-111111111111'),
+            members: [groupMember('user-1', 1), groupMember('user-2', 1)],
+        };
+        const history = vi.fn().mockReturnValue(of({messages: []}));
+        const conversationService = {
+            history,
+            getGroup: vi.fn(),
+            listHomeSnapshot: vi.fn().mockReturnValue(of({direct: [], groups: {items: [group], nextCursor: null}})),
+        } as unknown as ConversationService;
+        const auth = {profile: () => of({id: 'user-1'})} as unknown as AuthService;
+        const dataProvider = {send: vi.fn().mockReturnValue(true), close: vi.fn()} as unknown as DataProviderService;
+        const call = {state: {phase: 'idle'}, close: vi.fn()} as unknown as CallFacade;
+        const consumePendingIntent = vi.fn().mockReturnValue({
+            kind: 'message',
+            conversationID: group.id,
+            messageID: '22222222-2222-4222-8222-222222222222',
+        } satisfies PushClickIntent);
+        const home = createHomeComponent(
+            conversationService,
+            auth,
+            {markForCheck: vi.fn()} as unknown as ChangeDetectorRef,
+            dataProvider,
+            call,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            {intents: new Subject<PushClickIntent>(), consumePendingIntent} as unknown as PushClickService,
+        );
+        expect(consumePendingIntent).toHaveBeenCalledOnce();
+        home.conversations.next([group]);
+        (home as unknown as {initialConversationLoadState: string}).initialConversationLoadState = 'ready';
+        (home as unknown as {applyPushIntentIfReady: () => void}).applyPushIntentIfReady();
+        expect(home.selectedConversation?.id).toBe(group.id);
+    });
+
+    it('lets any group member open the online members panel sorted with online members first', () => {
+        const group: GroupConversation = {
+            ...groupConversation('group-presence'),
+            members: [
+                {userId: 'user-z', displayName: 'Zoe', role: 'member', visibleFromSequence: 1, joinedAt: '2026-01-01T00:00:00Z'},
+                {userId: 'user-a', displayName: 'Alice', role: 'owner', visibleFromSequence: 1, joinedAt: '2026-01-01T00:00:00Z'},
+                {userId: 'user-b', displayName: 'Bob', role: 'member', visibleFromSequence: 1, joinedAt: '2026-01-01T00:00:00Z'},
+            ],
+        };
+        const fixture = TestBed.createComponent(HomeComponent);
+        const component = fixture.componentInstance;
+        fixture.detectChanges();
+        component.profile = {id: 'user-b', email: 'bob@example.test', display_name: 'Bob', retention_period: '30d', auto_load_approved_media: false, alert_mode: 'off'};
+        component.socketReady = true;
+        component.presenceReady = true;
+        component.onlineUserIDs = new Set(['user-z']);
+        component.conversations.next([group]);
+        component.selectedConversation = group;
+        fixture.detectChanges();
+
+        const trigger = fixture.nativeElement.querySelector('.group-presence-trigger') as HTMLButtonElement | null;
+        expect(trigger?.textContent?.trim()).toBe('1 members online');
+        trigger?.click();
+        fixture.detectChanges();
+
+        expect(component.showGroupPresence).toBe(true);
+        const rows = Array.from(fixture.nativeElement.querySelectorAll('.group-presence-list li')) as HTMLLIElement[];
+        expect(rows.map(row => row.querySelector('.group-presence-name')?.textContent?.trim())).toEqual(['Bob', 'Zoe', 'Alice']);
+        expect(rows.map(row => row.querySelector('.group-presence-state')?.textContent?.trim())).toEqual(['Online', 'Online', 'Offline']);
+    });
 });
 
 function snapshotFrom(source: Observable<Conversation[]>): Observable<{direct: Conversation[]; groups: {items: GroupConversation[]; nextCursor: string | null}}> {

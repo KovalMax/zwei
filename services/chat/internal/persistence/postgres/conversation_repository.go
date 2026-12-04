@@ -201,7 +201,7 @@ func (r *Repository) CreateGroup(ctx context.Context, ownerID uuid.UUID, name st
 }
 
 func (r *Repository) GetGroup(ctx context.Context, callerID, groupID uuid.UUID) (conversation.Group, error) {
-	rows, err := r.db.Query(ctx, `SELECT c.id, c.group_name, c.group_avatar_seed, c.owner_id, c.membership_revision, c.created_at, COALESCE(c.last_message_at, c.created_at), m.user_id, u.display_name, m.role, m.visible_from_sequence, m.joined_at FROM conversations c JOIN conversation_members me ON me.conversation_id = c.id AND me.user_id = $1 AND me.active JOIN conversation_members m ON m.conversation_id = c.id AND m.active JOIN users u ON u.id = m.user_id WHERE c.id = $2 AND c.kind = 'group' ORDER BY m.joined_at, m.user_id`, callerID, groupID)
+	rows, err := r.db.Query(ctx, `SELECT c.id, c.group_name, c.group_avatar_seed, c.owner_id, c.membership_revision, c.created_at, COALESCE(c.last_message_at, c.created_at), COALESCE(rc.unread_count, 0), m.user_id, u.display_name, m.role, m.visible_from_sequence, m.joined_at FROM conversations c JOIN conversation_members me ON me.conversation_id = c.id AND me.user_id = $1 AND me.active LEFT JOIN user_read_cursors rc ON rc.user_id = $1 AND rc.conversation_id = c.id JOIN conversation_members m ON m.conversation_id = c.id AND m.active JOIN users u ON u.id = m.user_id WHERE c.id = $2 AND c.kind = 'group' ORDER BY m.joined_at, m.user_id`, callerID, groupID)
 	if err != nil {
 		return conversation.Group{}, err
 	}
@@ -243,13 +243,14 @@ func (r *Repository) ListGroupsPage(ctx context.Context, callerID uuid.UUID, lim
 			SELECT COUNT(*) > $8 AS has_more FROM candidates
 		)
 		SELECT c.id, c.group_name, c.group_avatar_seed, c.owner_id, c.membership_revision,
-			c.created_at, COALESCE(c.last_message_at, c.created_at), pk.sort_at,
+			c.created_at, COALESCE(c.last_message_at, c.created_at), COALESCE(rc.unread_count, 0), pk.sort_at,
 			m.user_id, u.display_name, m.role, m.visible_from_sequence, m.joined_at,
 			state.has_more
 		FROM page_state state
 		JOIN page_keys pk ON true
 		JOIN conversations c ON c.id = pk.group_id AND c.kind = 'group'
 		JOIN conversation_members caller ON caller.conversation_id = c.id AND caller.user_id = $1 AND caller.active
+		LEFT JOIN user_read_cursors rc ON rc.user_id = $1 AND rc.conversation_id = c.id
 		JOIN conversation_members m ON m.conversation_id = c.id AND m.active
 		JOIN users u ON u.id = m.user_id
 		ORDER BY pk.sort_at DESC, pk.group_id DESC, m.joined_at, m.user_id`,
@@ -265,7 +266,7 @@ func (r *Repository) ListGroupsPage(ctx context.Context, callerID uuid.UUID, lim
 		var group conversation.Group
 		var member conversation.GroupMember
 		var sortAt time.Time
-		if err := rows.Scan(&group.ID, &group.Name, &group.AvatarSeed, &group.OwnerID, &group.MembershipRevision, &group.CreatedAt, &group.LastMessageAt, &sortAt,
+		if err := rows.Scan(&group.ID, &group.Name, &group.AvatarSeed, &group.OwnerID, &group.MembershipRevision, &group.CreatedAt, &group.LastMessageAt, &group.UnreadCount, &sortAt,
 			&member.UserID, &member.DisplayName, &member.Role, &member.VisibleFromSequence, &member.JoinedAt, &hasMore); err != nil {
 			return application.GroupPage{}, err
 		}
@@ -299,7 +300,7 @@ func scanGroupProjections(rows pgx.Rows) ([]conversation.Group, error) {
 	for rows.Next() {
 		var group conversation.Group
 		var member conversation.GroupMember
-		if err := rows.Scan(&group.ID, &group.Name, &group.AvatarSeed, &group.OwnerID, &group.MembershipRevision, &group.CreatedAt, &group.LastMessageAt, &member.UserID, &member.DisplayName, &member.Role, &member.VisibleFromSequence, &member.JoinedAt); err != nil {
+		if err := rows.Scan(&group.ID, &group.Name, &group.AvatarSeed, &group.OwnerID, &group.MembershipRevision, &group.CreatedAt, &group.LastMessageAt, &group.UnreadCount, &member.UserID, &member.DisplayName, &member.Role, &member.VisibleFromSequence, &member.JoinedAt); err != nil {
 			return nil, err
 		}
 		if len(groups) == 0 || groups[len(groups)-1].ID != group.ID {

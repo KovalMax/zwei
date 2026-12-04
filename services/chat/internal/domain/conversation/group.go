@@ -52,5 +52,6 @@ type Group struct {
 	MembershipRevision int64         `json:"membership_revision"`
 	CreatedAt          time.Time     `json:"created_at"`
 	LastMessageAt      time.Time     `json:"last_message_at"`
+	UnreadCount        int64         `json:"unread_count"`
 	Members            []GroupMember `json:"members"`
 }

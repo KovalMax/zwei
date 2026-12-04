@@ -119,6 +119,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     public groupLoading = false;
     public isCreatingGroup = false;
     public showGroupManager = false;
+    public showGroupPresence = false;
     public socketError = false;
     public socketReady = false;
     public connectionState: ConnectionState = 'offline';
@@ -137,7 +138,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     private readonly pendingRequests = new Map<string, {clientMessageID: string; timeout: number}>();
     private historyLoadID = 0;
     private preserveHistoryScroll?: {conversationID: string; scrollTop: number; scrollHeight: number};
-    private onlineUserIDs = new Set<string>();
+    public onlineUserIDs = new Set<string>();
     private typingConversationID?: string;
     private readonly groupTypingTimeouts = new Map<string, number>();
     private pendingIncomingCallConversation?: {conversationID: string; navigationIntentVersion: number};
@@ -205,25 +206,31 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.groupAccess = groupAccess;
         this.groupAccessSubscription.add(this.groupAccess.outcomes$.subscribe(outcome => this.handleGroupAccessOutcome(outcome)));
         this.unreadBadgeSubscription.add(this.conversations.subscribe(conversations => this.pwa?.setUnreadCount(conversations.reduce((total, conversation) => total + conversation.unreadCount, 0))));
-        if (this.pushClicks) this.groupAccessSubscription.add(this.pushClicks.intents.subscribe(intent => {
-            this.pushIntentGeneration++;
-            this.replyJumpID = undefined;
-            this.clearPendingPushCallRequests();
-            this.pushConversationLoadGeneration++;
+        if (this.pushClicks) {
+            this.groupAccessSubscription.add(this.pushClicks.intents.subscribe(intent => this.handlePushClickIntent(intent)));
+            const pending = this.pushClicks.consumePendingIntent?.();
+            if (pending) this.handlePushClickIntent(pending);
+        }
+    }
+
+    private handlePushClickIntent(intent: PushClickIntent): void {
+        this.pushIntentGeneration++;
+        this.replyJumpID = undefined;
+        this.clearPendingPushCallRequests();
+        this.pushConversationLoadGeneration++;
+        this.pendingPushConversationLoadID = undefined;
+        this.pendingPushIntent = intent;
+        if (this.pendingPushCallTimeout !== undefined) window.clearTimeout(this.pendingPushCallTimeout);
+        this.pendingPushCallTimeout = undefined;
+        if (intent.kind !== 'message') this.pendingPushCallTimeout = window.setTimeout(() => {
+            if (this.pendingPushIntent !== intent) return;
+            this.pendingPushIntent = undefined;
             this.pendingPushConversationLoadID = undefined;
-            this.pendingPushIntent = intent;
-            if (this.pendingPushCallTimeout !== undefined) window.clearTimeout(this.pendingPushCallTimeout);
             this.pendingPushCallTimeout = undefined;
-            if (intent.kind !== 'message') this.pendingPushCallTimeout = window.setTimeout(() => {
-                if (this.pendingPushIntent !== intent) return;
-                this.pendingPushIntent = undefined;
-                this.pendingPushConversationLoadID = undefined;
-                this.pendingPushCallTimeout = undefined;
-                this.pushCallNotice = 'This call notification has expired. Open Zwei to check again.';
-                this.changeDetector.markForCheck();
-            }, 30_000);
-            this.applyPushIntentIfReady();
-        }));
+            this.pushCallNotice = 'This call notification has expired. Open Zwei to check again.';
+            this.changeDetector.markForCheck();
+        }, 30_000);
+        this.applyPushIntentIfReady();
     }
 
     public ngOnInit(): void {
@@ -1123,7 +1130,39 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     public toggleGroupManager(): void {
         this.showGroupManager = !this.showGroupManager;
-        if (this.showGroupManager && this.selectedConversation?.kind === 'group') this.groupName = this.selectedConversation.name;
+        if (this.showGroupManager) {
+            this.showGroupPresence = false;
+            if (this.selectedConversation?.kind === 'group') this.groupName = this.selectedConversation.name;
+        }
+    }
+
+    public toggleGroupPresence(): void {
+        if (this.selectedConversation?.kind !== 'group' || this.selectedConversation.accessNeedsVerification) {
+            this.showGroupPresence = false;
+            return;
+        }
+        this.showGroupPresence = !this.showGroupPresence;
+        if (this.showGroupPresence) {
+            this.showGroupManager = false;
+            this.requestGroupPresenceRefresh();
+        }
+    }
+
+    public groupPresenceMembers(): readonly GroupMember[] {
+        const selected = this.selectedConversation;
+        if (!selected || selected.kind !== 'group') return [];
+        return [...selected.members].sort((first, second) => {
+            const firstOnline = this.isGroupMemberOnline(first) ? 1 : 0;
+            const secondOnline = this.isGroupMemberOnline(second) ? 1 : 0;
+            if (firstOnline !== secondOnline) return secondOnline - firstOnline;
+            return first.displayName.localeCompare(second.displayName);
+        });
+    }
+
+    public isGroupMemberOnline(member: GroupMember): boolean {
+        if (!this.presenceReady) return false;
+        if (this.socketReady && this.profile?.id && member.userId === this.profile.id) return true;
+        return this.onlineUserIDs.has(member.userId);
     }
 
     public searchGroupMembers(): void {
@@ -1214,7 +1253,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (!preserveCallSurface && this.isOngoingCall()) this.minimizeCall();
         if (!preserveCallSurface && this.groupCall?.isOngoing) this.minimizeGroupCall();
         const selectedConversation = {...conversation};
-        if (this.selectedConversation?.id !== selectedConversation.id) { this.giphyPickerOpen = false; this.clearGiphyPicker(); this.clearReplies(); }
+        if (this.selectedConversation?.id !== selectedConversation.id) { this.giphyPickerOpen = false; this.clearGiphyPicker(); this.clearReplies(); this.showGroupPresence = false; }
         if (this.selectedConversation?.id !== selectedConversation.id) this.draftMentions.splice(0);
         this.mentionSuggestions = [];
         this.isCreatingGroup = false;
@@ -1256,6 +1295,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.clearGiphyPicker();
         if (trackNavigationIntent) this.navigationIntentVersion++;
         this.showDepartedGroupStatus = false;
+        this.showGroupPresence = false;
         this.stopTyping();
         this.clearRemoteTypingState();
         this.historyLoadID++;
@@ -1411,8 +1451,10 @@ export class HomeComponent implements OnInit, OnDestroy {
             return;
         }
         if (event.type === 'presence.changed') {
-            if (event.payload.online) this.onlineUserIDs.add(event.payload.user_id);
-            else this.onlineUserIDs.delete(event.payload.user_id);
+            const next = new Set(this.onlineUserIDs);
+            if (event.payload.online) next.add(event.payload.user_id);
+            else next.delete(event.payload.user_id);
+            this.onlineUserIDs = next;
             this.changeDetector.markForCheck();
             return;
         }
@@ -1882,7 +1924,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.socketError = false;
         this.socketReady = false;
         this.presenceReady = false;
-        this.onlineUserIDs.clear();
+        this.onlineUserIDs = new Set<string>();
         this.clearRemoteTypingState();
     }
 
