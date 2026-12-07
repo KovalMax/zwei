@@ -919,6 +919,10 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 	}
 	cfg.ConnConfig.RuntimeParams["search_path"] = schema
 	cfg.ConnConfig.RuntimeParams["application_name"] = "otp-lock-integration"
+	// This subtest holds two account rows while two independent OTP operations
+	// wait on them and other work verifies admission/fencing. Leave headroom so
+	// pool acquisition cannot mask the PostgreSQL lock behavior under -race.
+	cfg.MaxConns = 8
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
