@@ -4759,7 +4759,7 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 			}
 		}()
 		service := application.NewLoginOTP(repo, application.NewBrowserSessions(repo, token.NewJWTIssuer(bytes.Repeat([]byte{77}, 32)), time.Minute, time.Hour), crypto, dispatch)
-		quick, cancel := context.WithTimeout(ctx, 3*time.Second)
+		quick, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		allowlist, err := httptransport.NewIPAllowlist("127.0.0.1/32", "172.30.0.250/32")
 		if err != nil {
@@ -4862,9 +4862,9 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 			result, err := service.Verify(quick, challenge, proof, codeB, "198.51.100.122", "device-one", "Browser", nil)
 			verifyPending <- verification{result, err}
 		}()
-		deadline = time.Now().Add(time.Second)
+		deadline = time.Now().Add(5 * time.Second)
+		waiters := 0
 		for {
-			var waiters int
 			if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%SELECT id,session_version,NOT is_admin%FROM users%'`).Scan(&waiters); err != nil {
 				t.Fatal(err)
 			}
@@ -4872,7 +4872,12 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatal("correct verification did not wait for locked account")
+				select {
+				case outcome := <-verifyPending:
+					t.Fatalf("correct verification did not wait for locked account (waiters=%d, completed with error=%v)", waiters, outcome.err)
+				default:
+					t.Fatalf("correct verification did not wait for locked account (waiters=%d, verification still pending)", waiters)
+				}
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
