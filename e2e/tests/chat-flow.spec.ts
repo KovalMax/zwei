@@ -826,7 +826,7 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
         return {name: button.getAttribute('aria-label'), width: actionRect.width, height: actionRect.height, top: actionRect.top, bottom: actionRect.bottom, left: actionRect.left, right: actionRect.right, fullyVisible: fullyInsideList(actionRect) && actionRect.top >= 0 && actionRect.bottom <= window.innerHeight};
       });
       const style = getComputedStyle(row);
-      return {name: row.querySelector('.member-identity')?.textContent?.trim(), top: rect.top, bottom: rect.bottom, fullyVisible: fullyInsideList(rect) && rect.top >= 0 && rect.bottom <= window.innerHeight, surface: style.backgroundColor, color: style.color, border: style.borderColor, borderTopColor: style.borderTopColor, borderStyle: style.borderStyle, radius: style.borderRadius, text, actions: rowActions};
+      return {name: row.querySelector('.member-identity')?.textContent?.trim(), role: row.querySelector('.member-identity small')?.textContent?.trim(), top: rect.top, bottom: rect.bottom, fullyVisible: fullyInsideList(rect) && rect.top >= 0 && rect.bottom <= window.innerHeight, surface: style.backgroundColor, color: style.color, border: style.borderColor, borderTopColor: style.borderTopColor, borderStyle: style.borderStyle, radius: style.borderRadius, text, actions: rowActions};
     });
     return {
       edge: requestedEdge,
@@ -1207,9 +1207,12 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
     expect(row.border, `${theme} ${viewport.width}px member row border must contrast with its row surface`).not.toBe(row.surface);
     expect(row.surface, `${theme} ${viewport.width}px member row surface must differ from settings surface`).not.toBe(settingsSurface);
   }
-    const lastVisibleMemberRow = memberEnd.visibleRows.at(-1);
-    expect(lastVisibleMemberRow?.fullyVisible, `${theme} ${viewport.width}px last member row must be fully visible at the list end: ${JSON.stringify(memberEnd.visibleRows)}`).toBeTruthy();
-    expect(lastVisibleMemberRow?.actions.every(action => action.fullyVisible), JSON.stringify({theme, viewport, lastVisibleMemberRow})).toBeTruthy();
+  const lastVisibleMemberRow = memberEnd.visibleRows.at(-1);
+  expect(lastVisibleMemberRow?.fullyVisible, `${theme} ${viewport.width}px last member row must be fully visible at the list end: ${JSON.stringify(memberEnd.visibleRows)}`).toBeTruthy();
+  if (lastVisibleMemberRow?.role?.toLowerCase() !== 'owner') {
+    expect(lastVisibleMemberRow?.actions.length, `${theme} ${viewport.width}px last non-owner member row must expose actions: ${JSON.stringify(lastVisibleMemberRow)}`).toBeGreaterThan(0);
+  }
+  expect(lastVisibleMemberRow?.actions.every(action => action.fullyVisible), JSON.stringify({theme, viewport, lastVisibleMemberRow})).toBeTruthy();
    expect(memberEnd.memberScroller.scrollWidth).toBeLessThanOrEqual(memberEnd.memberScroller.clientWidth + 1);
   console.log(`GROUP_MEMBER_END_GEOMETRY ${JSON.stringify({theme, viewport, memberScroller: memberEnd.memberScroller, list: memberEnd.list, visibleRows: memberEnd.visibleRows})}`);
   await expect(visibleTooltips).toHaveCount(0);
