@@ -3,9 +3,13 @@ import {backends} from '../../environments/environment';
 
 @Injectable({providedIn: 'root'})
 export class HostService {
-    public browserSessionEndpoint(kind: 'login' | 'refresh' | 'logout' | 'logout/retry' | 'register'): string {
+    public browserSessionEndpoint(kind: 'login' | 'login/code/availability' | 'login/code/request' | 'login/code/verify' | 'login/code/fence' | 'login/code/restart' | 'refresh' | 'logout' | 'logout/retry' | 'register'): string {
         const origin = this.isAdminHost() ? backends.admin : backends.auth;
         return `${origin}/api/auth/v2/${kind}`;
+    }
+    public browserCookieLedgerEndpoint(): string {
+        const origin = this.isAdminHost() ? backends.admin : backends.auth;
+        return `${origin}/api/auth/v3/cookies/`;
     }
     public activationSetupEndpoint(): string { return `${backends.auth}/api/auth/v2/activate/setup`; }
     public isAdminHost(): boolean {

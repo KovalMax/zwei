@@ -50,7 +50,7 @@ func TestReplyLookupAndHistoryVisibilityIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reply, _, err := sender.Send(ctx, messaging.SendRequest{SenderID: a, ConversationID: conv, ClientMessageID: "reply", Body: "reply", ContentType: "text", ReplyToMessageID: &target.ID})
+	reply, _, err := sender.Send(ctx, messaging.SendRequest{SenderID: a, ConversationID: conv, ClientMessageID: "reply", Body: "**reply**", BodyFormat: "basic_v1", ContentType: "text", ReplyToMessageID: &target.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestReplyLookupAndHistoryVisibilityIntegration(t *testing.T) {
 	path := "/api/chat/conversations/" + conv.String() + "/messages/" + reply.ID.String()
 	w := get(path)
 	var got conversation.Message
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ReplyToMessageID == nil || *got.ReplyToMessageID != target.ID {
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.BodyFormat != "basic_v1" || got.Body != "**reply**" || got.ReplyToMessageID == nil || *got.ReplyToMessageID != target.ID {
 		t.Fatalf("lookup %d %s", w.Code, w.Body)
 	}
 	w = get("/api/chat/conversations/" + conv.String() + "/messages")
@@ -86,7 +86,7 @@ func TestReplyLookupAndHistoryVisibilityIntegration(t *testing.T) {
 	found := false
 	for _, m := range page.Messages {
 		if m.ID == reply.ID {
-			found = m.ReplyToMessageID != nil && *m.ReplyToMessageID == target.ID
+			found = m.BodyFormat == "basic_v1" && m.ReplyToMessageID != nil && *m.ReplyToMessageID == target.ID
 		}
 		if m.ID == target.ID && m.ReplyToMessageID != nil {
 			t.Fatal("ordinary message has reply")

@@ -48,6 +48,7 @@ func TestReconciliationRepositoryReturnsAuthorizedForwardBoundedMessages(t *test
 		request := messaging.SendRequest{SenderID: ownerID, ConversationID: conversationID, ClientMessageID: fmt.Sprintf("reconcile-%d", index), Body: fmt.Sprintf("message %d", index), ContentType: "text"}
 		if index == 2 {
 			request.ReplyToMessageID = &targetID
+			request.BodyFormat = "basic_v1"
 			request.Body = "@message 2"
 			request.Mentions = []messaging.Mention{{UserID: peerID, Start: 0, End: 8}}
 		}
@@ -80,7 +81,7 @@ func TestReconciliationRepositoryReturnsAuthorizedForwardBoundedMessages(t *test
 	if result.HighWatermark != 3 || result.OwnReadSequence != 1 || result.PeerReadSequence != 2 || !result.HasMore || result.NextAfterSequence != 2 {
 		t.Fatalf("reconciliation metadata = %+v", result)
 	}
-	if len(result.Messages) != 1 || result.Messages[0].Sequence != 2 || result.Messages[0].Body != "@message 2" {
+	if len(result.Messages) != 1 || result.Messages[0].Sequence != 2 || result.Messages[0].Body != "@message 2" || result.Messages[0].BodyFormat != "basic_v1" {
 		t.Fatalf("reconciliation messages = %+v", result.Messages)
 	}
 	if result.Messages[0].ReplyToMessageID == nil || *result.Messages[0].ReplyToMessageID != targetID {

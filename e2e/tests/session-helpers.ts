@@ -7,7 +7,7 @@ export async function fixtureToken(base: string, email: string, password: string
   try {
     const response = await api.post(`${base}/api/auth/v2/login`, {
       headers: {Origin: base},
-      data: {email, password, device_id: `e2e-${crypto.randomUUID()}`, device_name: deviceName},
+      data: {email, password, device_id: `e2e-${crypto.randomUUID()}`, device_name: deviceName, mode: 'independent'},
     });
     expect(response.status()).toBe(200);
     return await response.json() as {access_token: string; token_type: string};

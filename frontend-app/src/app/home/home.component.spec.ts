@@ -13,7 +13,7 @@ import { HomeModule } from './home.module';
 import { AuthService } from '../auth/auth.service';
 import { ConversationService, GroupProjectionFailureError, InvalidConversationProjectionError, InvalidGroupProjectionError } from './conversation.service';
 import { Conversation, GroupConversation, GroupMember } from './conversation.model';
-import { Message, MessageHistory } from './message.model';
+import { isValidMessageMentions, Message, MessageHistory } from './message.model';
 import { ConnectionState, WEBSOCKET_PROTOCOL_VERSION } from './data-provider.service';
 import { DataProviderService } from './data-provider.service';
 import { CallFacade, CallState } from './call-facade.service';
@@ -48,6 +48,84 @@ describe('HomeComponent', () => {
 
     it('should create', () => {
         expect(component).toBeTruthy();
+    });
+
+    it('renders only marked messages as formatting and keeps code links inert', () => {
+        const base: Message = {id: 'm', conversationId: 'c', senderId: 's', clientMessageId: 'x', sequence: 1, body: '**hello** `https://example.test`', createdAt: '2026-01-01T00:00:00Z'};
+        expect(component.messageDisplaySegments(base).map(segment => segment.text).join('')).toBe(base.body);
+        const formatted = component.messageDisplaySegments({...base, bodyFormat: 'basic_v1'});
+        expect(formatted.find(segment => segment.format === 'bold')?.text).toBe('hello');
+        expect(formatted.find(segment => segment.format === 'code')?.text).toBe('https://example.test');
+        expect(formatted.find(segment => segment.format === 'code')?.href).toBeUndefined();
+    });
+
+    it('reports clipboard failures without exposing the exception', async () => {
+        vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('private clipboard error'));
+        await component.copyCode('secret');
+        expect(component.copyCodeStatus).toBe('Could not copy code. Select and copy it manually.');
+    });
+
+    it('keeps mention offsets relative to the original UTF-16 message', () => {
+        const body = '😀 **@Alice** https://example.test';
+        const message: Message = {id: 'm', conversationId: 'c', senderId: 's', clientMessageId: 'x', sequence: 1, body, bodyFormat: 'basic_v1', mentions: [{userId: 'alice', start: 5, end: 11}], createdAt: '2026-01-01T00:00:00Z'};
+        const parts = component.messageDisplaySegments(message);
+        expect(parts.find(part => part.mentioned)).toMatchObject({text: '@Alice', format: 'bold'});
+        expect(parts.find(part => part.href)?.text).toBe('https://example.test');
+    });
+
+    it('links the full displayed URL across escaped markup without disturbing mentions or emoji', () => {
+        const body = '😀 https://example.test/a\\*b **@Alice**';
+        const start = body.indexOf('@Alice');
+        const message: Message = {id: 'm', conversationId: 'c', senderId: 's', clientMessageId: 'x', sequence: 1, body, bodyFormat: 'basic_v1', mentions: [{userId: 'alice', start, end: start + 6}], createdAt: '2026-01-01T00:00:00Z'};
+        const parts = component.messageDisplaySegments(message);
+        expect(parts.find(part => part.href)).toMatchObject({text: 'https://example.test/a*b', href: 'https://example.test/a*b'});
+        expect(parts.filter(part => part.href)).toHaveLength(1);
+        expect(parts.find(part => part.mentioned)).toMatchObject({text: '@Alice', format: 'bold'});
+        expect(parts.find(part => part.emoji)?.text).toBe('😀');
+    });
+
+    it('renders a single keyboard-focusable anchor when styling splits a displayed URL', async () => {
+        fixture.detectChanges();
+        component.selectedConversation = groupConversation('c');
+        component.messages = [{id: 'm', conversationId: 'c', senderId: 's', clientMessageId: 'x', sequence: 1, body: 'https://example.test/a\\*b **note**', bodyFormat: 'basic_v1', createdAt: '2026-01-01T00:00:00Z'}];
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        const links = fixture.nativeElement.querySelectorAll('.message-bubble a.message-link') as NodeListOf<HTMLAnchorElement>;
+        expect(links.length).toBe(1);
+        expect(links[0].textContent).toBe('https://example.test/a*b');
+        expect(links[0].href).toBe('https://example.test/a*b');
+        links[0].focus();
+        expect(document.activeElement).toBe(links[0]);
+    });
+
+    it('retains enlarged emoji presentation in formatted single-emoji messages', () => {
+        const message: Message = {id: 'm', conversationId: 'c', senderId: 's', clientMessageId: 'x', sequence: 1, body: '**😀**', bodyFormat: 'basic_v1', createdAt: '2026-01-01T00:00:00Z'};
+        expect(component.isSingleEmojiMessage(message)).toBe(true);
+        expect(component.messageDisplaySegments(message)).toContainEqual(expect.objectContaining({text: '😀', emoji: true, format: 'bold'}));
+    });
+
+    it('does not split an emoji grapheme across escaped source fragments', () => {
+        const message: Message = {id: 'm', conversationId: 'c', senderId: 's', clientMessageId: 'x', sequence: 1, body: '\\*️⃣', bodyFormat: 'basic_v1', createdAt: '2026-01-01T00:00:00Z'};
+        expect(component.isSingleEmojiMessage(message)).toBe(true);
+        expect(component.messageDisplaySegments(message)).toContainEqual(expect.objectContaining({text: '*️⃣', emoji: true}));
+    });
+
+    it('keeps links with mention overlap inert even across style and escape boundaries', () => {
+        const body = 'https://example.test/a\\*b/@Alice';
+        const start = body.indexOf('@Alice');
+        const message: Message = {id: 'm', conversationId: 'c', senderId: 's', clientMessageId: 'x', sequence: 1, body, bodyFormat: 'basic_v1', mentions: [{userId: 'alice', start, end: start + 6}], createdAt: '2026-01-01T00:00:00Z'};
+        const parts = component.messageDisplaySegments(message);
+        expect(parts.some(part => part.href)).toBe(false);
+        expect(parts.find(part => part.mentioned)?.text).toBe('@Alice');
+    });
+
+    it('copies inline and fenced code exactly including trailing backslashes', async () => {
+        const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+        const base: Message = {id: 'm', conversationId: 'c', senderId: 's', clientMessageId: 'x', sequence: 1, body: '`inline\\` ```line\nend\\```', bodyFormat: 'basic_v1', createdAt: '2026-01-01T00:00:00Z'};
+        const parts = component.messageDisplaySegments(base).filter(part => part.format === 'code' || part.format === 'code-block');
+        for (const part of parts) await component.copyCode(part.text);
+        expect(write.mock.calls).toEqual([['inline\\'], ['line\nend\\']]);
     });
 
     it('renders people-search failures as actionable shared notices', () => {
@@ -286,6 +364,54 @@ describe('HomeComponent', () => {
         } finally {
             if (width) Object.defineProperty(window, 'innerWidth', width);
         }
+    });
+
+    it('renders only ordinary message URLs as anchors without changing surrounding text or losing focus', async () => {
+        fixture.detectChanges();
+        component.selectedConversation = groupConversation('links');
+        const url = "https://links.example/it's(1)?x=1&y=2!";
+        const bareURL = 'https://links.example/path!';
+        const body = `😊 @Alice (${url}). <b>ftp://links.example</b> ${bareURL}`;
+        const overlap = 'https://links.example/path?user=@Alice';
+        const base = {conversationId: 'links', senderId: 'alice', clientMessageId: 'client-1', sequence: 1, createdAt: '2026-01-01T00:00:00Z'};
+        component.messages = [
+            {...base, id: 'ordinary', body, mentions: [{userId: 'alice', start: 3, end: 9}]},
+            {...base, id: 'system', sequence: 2, kind: 'system', body: url},
+            {...base, id: 'reply', sequence: 3, body: 'Reply', replyToMessageId: 'ordinary'},
+            {...base, id: 'overlapping-mention', sequence: 4, body: overlap, mentions: [{userId: 'alice', start: overlap.indexOf('@'), end: overlap.length}]},
+        ];
+        component.replyQuotes.set('ordinary', {state: 'available', message: component.messages[0]});
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        const root: HTMLElement = fixture.nativeElement;
+        const paragraph = root.querySelector('#message-ordinary p');
+        const link = paragraph?.querySelector('a');
+        expect(paragraph?.textContent).toBe(body);
+        expect(paragraph?.querySelector('.message-mention')?.textContent).toBe('@Alice');
+        expect(paragraph?.querySelector('.message-emoji')?.textContent).toBe('😊');
+        expect(paragraph?.querySelector('b')).toBeNull();
+        expect(root.querySelector('#message-system a')).toBeNull();
+        expect(root.querySelector('#message-reply .reply-quote')?.textContent).toContain(body);
+        expect(root.querySelector('#message-reply a')).toBeNull();
+        const overlapping = root.querySelector('#message-overlapping-mention p');
+        expect(overlapping?.textContent).toBe(overlap);
+        expect(overlapping?.querySelector('.message-mention')?.textContent).toBe('@Alice');
+        expect(overlapping?.querySelector('a')).toBeNull();
+        if (!link) throw new Error('Expected an ordinary message link');
+        expect(paragraph?.querySelectorAll('a')).toHaveLength(2);
+        expect(link.textContent).toBe(url);
+        expect(link.href).toBe(url);
+        expect(paragraph?.querySelectorAll('a')[1]?.textContent).toBe(bareURL);
+        expect(paragraph?.querySelectorAll('a')[1]?.href).toBe(bareURL);
+        expect(link.target).toBe('_blank');
+        expect(link.rel).toBe('noopener noreferrer');
+        link.focus();
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        expect(document.activeElement).toBe(link);
+        expect(paragraph?.querySelector('a')).toBe(link);
     });
 
     it('keeps rendered mention nodes connected across unrelated change detection', async () => {
@@ -885,6 +1011,463 @@ describe('HomeComponent', () => {
         expect(request.payload.mentions).toEqual([{user_id: 'alice-id', start: 3, end: 9}]);
         expect(historyComponent.messages[0].mentions).toEqual([{userId: 'alice-id', start: 3, end: 9}]);
         historyComponent.ngOnDestroy();
+    });
+
+    it('retains the selected mention when additional text is typed after it', () => {
+        const send = vi.fn().mockReturnValue(true);
+        const home = createHomeComponent({} as ConversationService, {} as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {send, close: () => undefined} as unknown as DataProviderService, {close: () => undefined} as CallFacade);
+        home.selectedConversation = conversation('Bob');
+        home.profile = {id: 'user-1'} as Profile;
+        home.socketReady = true;
+        const textarea = document.createElement('textarea');
+        Object.assign(home as unknown as {messageDraft: {nativeElement: HTMLTextAreaElement}}, {messageDraft: {nativeElement: textarea}});
+        home.draft = '@Bo';
+        textarea.value = home.draft;
+        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+        home.onDraftChange(undefined, textarea);
+        home.selectMention();
+        textarea.value = home.draft;
+        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+
+        const beforeInput = new InputEvent('beforeinput', {inputType: 'insertText'});
+        Object.defineProperty(beforeInput, 'target', {value: textarea});
+        home.onDraftBeforeInput(beforeInput);
+        textarea.value += 'hello';
+        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+        const input = new InputEvent('input', {inputType: 'insertText'});
+        Object.defineProperty(input, 'target', {value: textarea});
+        home.onDraftInput(input);
+
+        expect(home.messageSegments({id: 'm', conversationId: 'Bob', senderId: 'user-1', clientMessageId: 'c', sequence: 1, body: home.draft, createdAt: '', mentions: [{userId: 'user-Bob', start: 0, end: 4}]})).toEqual([
+            {text: '@Bob', mentioned: true}, {text: ' hello', mentioned: false},
+        ]);
+        home.sendMessage();
+        const request = send.mock.calls.map(([event]) => event).find(event => event.type === 'message.send');
+        expect(request?.type === 'message.send' ? request.payload.mentions : undefined).toEqual([{user_id: 'user-Bob', start: 0, end: 4}]);
+        home.ngOnDestroy();
+    });
+
+    it('sends selected formatting with its marker and retains it for uncertain retries', () => {
+        const send = vi.fn().mockReturnValue(true);
+        const home = createHomeComponent({} as ConversationService, {} as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {send, close: () => undefined} as unknown as DataProviderService, {close: () => undefined} as CallFacade);
+        home.selectedConversation = conversation('selected');
+        home.profile = {id: 'user-1'} as Profile;
+        home.socketReady = true;
+        home.draft = 'literal *x* hello';
+        home.onDraftChange();
+        const input = document.createElement('textarea');
+        input.value = home.draft;
+        input.setSelectionRange(12, 17);
+        home.applyFormat('bold', input);
+        home.sendMessage();
+        const sent = send.mock.calls.map(([event]) => event).find(event => event.type === 'message.formatted.send');
+        expect(sent?.payload.body).toBe('literal \\*x\\* **hello**');
+        expect(sent?.payload.body_format).toBe('basic_v1');
+        expect(home.messages[0].bodyFormat).toBe('basic_v1');
+        home.messages = home.messages.map(message => ({...message, pending: false, uncertain: true}));
+        (home as unknown as {replayUncertainMessages: () => void}).replayUncertainMessages();
+        const retried = send.mock.calls.map(([event]) => event).filter(event => event.type === 'message.formatted.send');
+        expect(retried).toHaveLength(2);
+        expect(retried[1].payload.client_message_id).toBe(retried[0].payload.client_message_id);
+        expect(retried[1].payload.body_format).toBe('basic_v1');
+        expect(retried[1].request_id).not.toBe(retried[0].request_id);
+        home.ngOnDestroy();
+    });
+
+    it('reports multiline style rejection and rejects backtick edits without changing code', () => {
+        const send = vi.fn().mockReturnValue(true);
+        const home = createHomeComponent({} as ConversationService, {} as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {send, close: () => undefined} as unknown as DataProviderService, {close: () => undefined} as CallFacade);
+        home.selectedConversation = conversation('selected');
+        home.socketReady = true;
+        home.draft = 'one\ntwo';
+        home.onDraftChange();
+        const input = document.createElement('textarea');
+        input.value = home.draft;
+        input.setSelectionRange(0, input.value.length);
+        home.applyFormat('bold', input);
+        expect(home.sendStatus).toContain('cannot span multiple lines');
+        expect(home.draft).toBe('one\ntwo');
+        input.setSelectionRange(0, input.value.length);
+        home.applyFormat('code', input);
+        expect(home.draft).toBe('```one\ntwo```');
+        home.draft = '```one\n`two```';
+        home.onDraftChange();
+        expect(home.draft).toBe('```one\ntwo```');
+        expect(home.sendStatus).toContain('backticks cannot be edited');
+        home.ngOnDestroy();
+    });
+
+    it('rejects newline paste in formatted inline text and sends the unchanged format', () => {
+        const send = vi.fn().mockReturnValue(true);
+        const home = createHomeComponent({} as ConversationService, {} as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {send, close: () => undefined} as unknown as DataProviderService, {close: () => undefined} as CallFacade);
+        home.selectedConversation = conversation('selected');
+        home.socketReady = true;
+        home.profile = {id: 'user-1'} as Profile;
+        home.draft = 'inline';
+        home.onDraftChange();
+        const input = document.createElement('textarea');
+        input.value = home.draft;
+        input.select();
+        home.applyFormat('bold', input);
+        home.draft = '**in\nline**';
+        home.onDraftChange();
+        expect(home.draft).toBe('**inline**');
+        expect(home.sendStatus).toContain('line breaks');
+        home.sendMessage();
+        const sent = send.mock.calls.map(([event]) => event).find(event => event.type === 'message.formatted.send');
+        expect(sent?.payload.body).toBe('**inline**');
+        expect(home.messages[0].bodyFormat).toBe('basic_v1');
+        home.ngOnDestroy();
+    });
+
+    it('uses the pre-input selection for a whole-span paste sharing a delimiter prefix', () => {
+        fixture.detectChanges();
+        component.selectedConversation = groupConversation('selected');
+        component.socketReady = true;
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        const input = fixture.nativeElement.querySelector('textarea[name="message"]') as HTMLTextAreaElement;
+        component.draft = 'ab';
+        component.onDraftChange();
+        input.value = 'ab';
+        input.select();
+        component.applyFormat('italic', input);
+        expect(component.draft).toBe('*ab*');
+        input.setSelectionRange(0, input.value.length);
+        input.dispatchEvent(new InputEvent('beforeinput', {bubbles: true, inputType: 'insertFromPaste', data: '*abc\nx'}));
+        input.value = '*abc\nx';
+        input.setSelectionRange(input.value.length, input.value.length);
+        input.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertFromPaste', data: '*abc\nx'}));
+        expect(component.draft).toBe('\\*abc\nx');
+        expect(component.messageDisplaySegments({id: 'm', conversationId: 'selected', senderId: 's', clientMessageId: 'c', sequence: 1, body: component.draft, bodyFormat: 'basic_v1', createdAt: ''}).map(part => part.text).join('')).toBe('*abc\nx');
+    });
+
+    it('falls back safely when a before-input selection is stale or an undo provides no usable range', () => {
+        fixture.detectChanges();
+        component.selectedConversation = groupConversation('selected');
+        component.socketReady = true;
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        const input = fixture.nativeElement.querySelector('textarea[name="message"]') as HTMLTextAreaElement;
+        component.draft = 'ab';
+        component.onDraftChange();
+        input.value = 'ab';
+        input.select();
+        component.applyFormat('italic', input);
+        input.setSelectionRange(0, input.value.length);
+        input.dispatchEvent(new InputEvent('beforeinput', {bubbles: true, inputType: 'insertFromPaste', data: '*abc\nx'}));
+        input.dispatchEvent(new InputEvent('beforeinput', {bubbles: true, inputType: 'historyUndo'}));
+        input.value = '*abc\nx';
+        input.setSelectionRange(input.value.length, input.value.length);
+        input.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'historyUndo'}));
+        expect(component.draft).toBe('*ab*');
+        expect(input.value).toBe('*ab*');
+    });
+
+    it('does not reuse a selection from a cancelled before-input event', () => {
+        fixture.detectChanges();
+        component.selectedConversation = groupConversation('selected');
+        component.socketReady = true;
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        const input = fixture.nativeElement.querySelector('textarea[name="message"]') as HTMLTextAreaElement;
+        component.draft = 'ab';
+        component.onDraftChange();
+        input.value = 'ab';
+        input.select();
+        component.applyFormat('italic', input);
+        input.setSelectionRange(0, input.value.length);
+        input.addEventListener('beforeinput', event => event.preventDefault(), {once: true});
+        input.dispatchEvent(new InputEvent('beforeinput', {bubbles: true, cancelable: true, inputType: 'insertFromPaste'}));
+        input.value = '*abc\nx';
+        input.setSelectionRange(input.value.length, input.value.length);
+        input.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertFromPaste'}));
+        expect(component.draft).toBe('*ab*');
+        expect(input.value).toBe('*ab*');
+    });
+
+    it('reconciles IME commits conservatively and does not send while composition is pending', async () => {
+        fixture.detectChanges();
+        component.selectedConversation = groupConversation('selected');
+        component.socketReady = true;
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        const input = fixture.nativeElement.querySelector('textarea[name="message"]') as HTMLTextAreaElement;
+        component.draft = 'ab';
+        component.onDraftChange();
+        input.value = 'ab';
+        input.select();
+        component.applyFormat('italic', input);
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        input.dispatchEvent(new CompositionEvent('compositionstart', {bubbles: true}));
+        input.value = '*a\nb*';
+        input.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertCompositionText', isComposing: true}));
+        component.sendMessage();
+        expect(component.sendStatus).toContain('Finish composing');
+        input.dispatchEvent(new CompositionEvent('compositionend', {bubbles: true}));
+        await Promise.resolve();
+        expect(component.draft).toBe('*ab*');
+        expect(input.value).toBe('*ab*');
+        expect(component.sendStatus).toContain('line breaks');
+
+        input.dispatchEvent(new CompositionEvent('compositionstart', {bubbles: true}));
+        input.value = '*a漢b*';
+        input.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertCompositionText', isComposing: true}));
+        input.dispatchEvent(new CompositionEvent('compositionend', {bubbles: true}));
+        await Promise.resolve();
+        expect(component.draft).toBe('*a漢b*');
+    });
+
+    it('fences a pending composition callback when the conversation closes', async () => {
+        fixture.detectChanges();
+        component.selectedConversation = groupConversation('selected');
+        component.socketReady = true;
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        const input = fixture.nativeElement.querySelector('textarea[name="message"]') as HTMLTextAreaElement;
+        input.dispatchEvent(new CompositionEvent('compositionstart', {bubbles: true}));
+        input.value = 'uncommitted';
+        input.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertCompositionText', isComposing: true}));
+        input.dispatchEvent(new CompositionEvent('compositionend', {bubbles: true}));
+        component.closeConversation();
+        await Promise.resolve();
+        expect(component.draft).toBe('');
+        component.sendMessage();
+        expect(component.sendStatus).toContain('Select a conversation');
+    });
+
+    it('safely reconciles a composition input on blur even without a composition-start event', async () => {
+        fixture.detectChanges();
+        component.selectedConversation = groupConversation('selected');
+        component.socketReady = true;
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        const input = fixture.nativeElement.querySelector('textarea[name="message"]') as HTMLTextAreaElement;
+        component.draft = 'ab';
+        component.onDraftChange();
+        input.value = 'ab';
+        input.select();
+        component.applyFormat('italic', input);
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        input.value = '*a\nb*';
+        input.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertCompositionText', isComposing: true}));
+        component.sendMessage();
+        expect(component.sendStatus).toContain('Finish composing');
+        input.dispatchEvent(new FocusEvent('blur'));
+        await Promise.resolve();
+        expect(component.draft).toBe('*ab*');
+        expect(input.value).toBe('*ab*');
+    });
+
+    it('rejects emoji replacement of a code delimiter without corrupting the draft', () => {
+        const send = vi.fn().mockReturnValue(true);
+        const home = createHomeComponent({} as ConversationService, {} as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {send, close: () => undefined} as unknown as DataProviderService, {close: () => undefined} as CallFacade);
+        home.selectedConversation = conversation('selected');
+        home.socketReady = true;
+        home.draft = 'code';
+        home.onDraftChange();
+        const input = document.createElement('textarea');
+        input.value = home.draft;
+        input.select();
+        home.applyFormat('code', input);
+        input.setSelectionRange(0, 1);
+        home.insertEmoji('😊', input);
+        expect(home.draft).toBe('`code`');
+        expect(input.value).toBe('`code`');
+        expect(home.sendStatus).toContain('cannot be edited');
+        home.ngOnDestroy();
+    });
+
+    it('safely escapes an untrusted mention name inside formatted text and preserves UTF-16 metadata', () => {
+        const send = vi.fn().mockReturnValue(true);
+        const home = createHomeComponent({} as ConversationService, {} as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {send, close: () => undefined} as unknown as DataProviderService, {close: () => undefined} as CallFacade);
+        home.selectedConversation = conversation('selected');
+        home.socketReady = true;
+        home.profile = {id: 'user-1'} as Profile;
+        home.draft = 'Hello @Ali';
+        home.onDraftChange();
+        const input = document.createElement('textarea');
+        input.value = home.draft;
+        input.select();
+        home.applyFormat('italic', input);
+        const start = home.draft.indexOf('@');
+        Object.assign(home, {mentionQueryStart: start, mentionQueryEnd: start + 4});
+        home.selectMention({userId: 'alice', displayName: 'Ali*`\\😀'});
+        const sentMention = (home as unknown as {draftMentions: {userId: string; start: number; end: number}[]}).draftMentions;
+        expect(home.draft).toBe('*Hello @Ali\\*\\`\\\\😀 *');
+        expect(isValidMessageMentions(sentMention, home.draft)).toBe(true);
+        expect(home.draft.slice(sentMention[0].start, sentMention[0].end)).toBe('@Ali\\*\\`\\\\😀');
+        const message: Message = {id: 'm', conversationId: 'selected', senderId: 's', clientMessageId: 'x', sequence: 1, body: home.draft, bodyFormat: 'basic_v1', mentions: sentMention, createdAt: '2026-01-01T00:00:00Z'};
+        expect(home.messageDisplaySegments(message).filter(part => part.mentioned).map(part => part.text).join('')).toBe('@Ali*`\\😀');
+        const expectedMention = {...sentMention[0]};
+        home.sendMessage();
+        const command = send.mock.calls.map(([event]) => event).find(event => event.type === 'message.formatted.send');
+        expect(command.payload.mentions).toEqual([{user_id: expectedMention.userId, start: expectedMention.start, end: expectedMention.end}]);
+        home.ngOnDestroy();
+    });
+
+    it('rejects a mention containing backticks in code without changing draft or mention offsets', () => {
+        const home = createHomeComponent({} as ConversationService, {} as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {send: vi.fn().mockReturnValue(true), close: () => undefined} as unknown as DataProviderService, {close: () => undefined} as CallFacade);
+        home.selectedConversation = conversation('selected');
+        home.socketReady = true;
+        home.draft = 'Hello @Ali';
+        home.onDraftChange();
+        const input = document.createElement('textarea');
+        input.value = home.draft;
+        input.select();
+        home.applyFormat('code', input);
+        const original = home.draft;
+        const start = original.indexOf('@');
+        Object.assign(home, {mentionQueryStart: start, mentionQueryEnd: start + 4});
+        home.selectMention({userId: 'alice', displayName: 'Ali`bad'});
+        expect(home.draft).toBe(original);
+        expect((home as unknown as {draftMentions: unknown[]}).draftMentions).toEqual([]);
+        expect(home.sendStatus).toContain('cannot be edited');
+        home.ngOnDestroy();
+    });
+
+    it('allows a literal asterisk and surrogate pair in a code mention', () => {
+        const home = createHomeComponent({} as ConversationService, {} as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {send: vi.fn().mockReturnValue(true), close: () => undefined} as unknown as DataProviderService, {close: () => undefined} as CallFacade);
+        home.selectedConversation = conversation('selected');
+        home.socketReady = true;
+        home.draft = 'Hello @Ali';
+        home.onDraftChange();
+        const input = document.createElement('textarea');
+        input.value = home.draft;
+        input.select();
+        home.applyFormat('code', input);
+        const start = home.draft.indexOf('@');
+        Object.assign(home, {mentionQueryStart: start, mentionQueryEnd: start + 4});
+        home.selectMention({userId: 'alice', displayName: 'Ali*😀'});
+        const mentions = (home as unknown as {draftMentions: {userId: string; start: number; end: number}[]}).draftMentions;
+        expect(home.draft).toBe('`Hello @Ali*😀 `');
+        expect(isValidMessageMentions(mentions, home.draft)).toBe(true);
+        expect(home.draft.slice(mentions[0].start, mentions[0].end)).toBe('@Ali*😀');
+        home.ngOnDestroy();
+    });
+
+    it('shifts a following mention after inserting escaped UTF-16 mention text', () => {
+        const home = createHomeComponent({} as ConversationService, {} as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {send: vi.fn().mockReturnValue(true), close: () => undefined} as unknown as DataProviderService, {close: () => undefined} as CallFacade);
+        home.selectedConversation = conversation('selected');
+        home.socketReady = true;
+        home.draft = 'hi @Ali @Bob';
+        home.onDraftChange();
+        const input = document.createElement('textarea');
+        input.value = home.draft;
+        input.select();
+        home.applyFormat('bold', input);
+        const mentions = (home as unknown as {draftMentions: {userId: string; start: number; end: number}[]}).draftMentions;
+        const bob = home.draft.indexOf('@Bob');
+        mentions.push({userId: 'bob', start: bob, end: bob + 4});
+        const start = home.draft.indexOf('@Ali');
+        Object.assign(home, {mentionQueryStart: start, mentionQueryEnd: start + 4});
+        home.selectMention({userId: 'alice', displayName: 'Ali*😀'});
+        expect(isValidMessageMentions(mentions, home.draft)).toBe(true);
+        expect(mentions.map(item => home.draft.slice(item.start, item.end))).toEqual(['@Ali\\*😀', '@Bob']);
+        home.ngOnDestroy();
+    });
+
+    it('rejects replacing an italic escape with emoji, while allowing whole-span multiline replacement', () => {
+        const home = createHomeComponent({} as ConversationService, {} as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {send: vi.fn().mockReturnValue(true), close: () => undefined} as unknown as DataProviderService, {close: () => undefined} as CallFacade);
+        home.selectedConversation = conversation('selected');
+        home.socketReady = true;
+        home.draft = 'a*b';
+        home.onDraftChange();
+        const input = document.createElement('textarea');
+        input.value = home.draft;
+        input.select();
+        home.applyFormat('italic', input);
+        expect(home.draft).toBe('*a\\*b*');
+        input.setSelectionRange(2, 3);
+        home.insertEmoji('😊', input);
+        expect(home.draft).toBe('*a\\*b*');
+        expect(home.sendStatus).toContain('cannot be edited');
+        home.draft = 'first\nsecond';
+        home.onDraftChange();
+        expect(home.draft).toBe('first\nsecond');
+        home.ngOnDestroy();
+    });
+
+    it.each([
+        {style: 'bold' as const, text: 'a*b', delimiter: '**'},
+        {style: 'italic' as const, text: 'a*b', delimiter: '*'},
+        {style: 'code' as const, text: 'inline', delimiter: '`'},
+        {style: 'code' as const, text: 'line\nblock', delimiter: '```'},
+    ])('protects both $style delimiters against emoji replacement', ({style, text, delimiter}) => {
+        for (const end of [false, true]) {
+            const home = createHomeComponent({} as ConversationService, {} as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {send: vi.fn().mockReturnValue(true), close: () => undefined} as unknown as DataProviderService, {close: () => undefined} as CallFacade);
+            home.selectedConversation = conversation('selected');
+            home.socketReady = true;
+            home.draft = text;
+            home.onDraftChange();
+            const input = document.createElement('textarea');
+            input.value = text;
+            input.select();
+            home.applyFormat(style, input);
+            const original = home.draft;
+            const index = end ? original.length - delimiter.length : 0;
+            input.setSelectionRange(index, index + 1);
+            home.insertEmoji('😊', input);
+            expect(home.draft).toBe(original);
+            expect(input.value).toBe(original);
+            expect(home.sendStatus).toContain('cannot be edited');
+            home.ngOnDestroy();
+        }
+    });
+
+    it.each([
+        {style: 'bold' as const, text: 'a*b', delimiterLength: 2},
+        {style: 'italic' as const, text: 'a*b', delimiterLength: 1},
+        {style: 'code' as const, text: 'inline', delimiterLength: 1},
+        {style: 'code' as const, text: 'line\nblock', delimiterLength: 3},
+    ])('allows emoji insertion into $style content', ({style, text, delimiterLength}) => {
+        const home = createHomeComponent({} as ConversationService, {} as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {send: vi.fn().mockReturnValue(true), close: () => undefined} as unknown as DataProviderService, {close: () => undefined} as CallFacade);
+        home.selectedConversation = conversation('selected');
+        home.socketReady = true;
+        home.draft = text;
+        home.onDraftChange();
+        const input = document.createElement('textarea');
+        input.value = text;
+        input.select();
+        home.applyFormat(style, input);
+        const original = home.draft;
+        input.setSelectionRange(delimiterLength + 1, delimiterLength + 1);
+        home.insertEmoji('😊', input);
+        expect(home.draft).toBe(original.slice(0, delimiterLength + 1) + '😊' + original.slice(delimiterLength + 1));
+        expect(home.sendStatus).toBe('');
+        home.ngOnDestroy();
+    });
+
+    it('correlates out-of-order formatted and ordinary acknowledgements independently', () => {
+        const send = vi.fn().mockReturnValue(true);
+        const home = createHomeComponent({} as ConversationService, {} as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {send, close: () => undefined} as unknown as DataProviderService, {close: () => undefined} as CallFacade);
+        home.selectedConversation = conversation('selected');
+        home.profile = {id: 'user-1'} as Profile;
+        home.socketReady = true;
+        home.draft = 'first';
+        home.onDraftChange();
+        const input = document.createElement('textarea');
+        input.value = home.draft;
+        input.select();
+        home.applyFormat('bold', input);
+        home.sendMessage();
+        home.draft = 'second';
+        home.onDraftChange();
+        home.sendMessage();
+        const commands = send.mock.calls.map(([event]) => event).filter(event => event.type === 'message.formatted.send' || event.type === 'message.send');
+        expect(commands).toHaveLength(2);
+        const [first, second] = commands;
+        home.handleSocketEvent({version: WEBSOCKET_PROTOCOL_VERSION, type: 'message.accepted', request_id: second.request_id, payload: socketMessage('second', second.payload.client_message_id, 'second')});
+        expect(home.messages.find(message => message.clientMessageId === first.payload.client_message_id)?.pending).toBe(true);
+        home.handleSocketEvent({version: WEBSOCKET_PROTOCOL_VERSION, type: 'message.accepted', request_id: first.request_id, payload: {...socketMessage('first', first.payload.client_message_id, '**first**'), body_format: 'basic_v1'}});
+        expect(home.messages.find(message => message.id === 'first')).toMatchObject({body: '**first**', bodyFormat: 'basic_v1'});
+        expect(home.messages.find(message => message.id === 'second')).toMatchObject({body: 'second'});
+        expect(home.messages.some(message => message.pending)).toBe(false);
+        home.ngOnDestroy();
     });
 
     it('rejects a UTF-16-valid draft above the server UTF-8 byte limit without consuming draft state', () => {
@@ -4411,7 +4994,45 @@ describe('HomeComponent', () => {
         expect(home.selectedConversation?.id).toBe(group.id);
     });
 
-    it('lets any group member open the online members panel sorted with online members first', () => {
+    it('dismisses group settings and members only on an outside click or their own control', () => {
+        fixture.detectChanges();
+        component.profile = {id: 'user-a', email: 'alice@example.test', display_name: 'Alice', retention_period: '30d', auto_load_approved_media: false, alert_mode: 'off'};
+        const group: GroupConversation = {...groupConversation('group-dismissal'), members: [{...groupMember('user-a', 1), role: 'owner'}]};
+        component.conversations.next([group]);
+        component.selectedConversation = group;
+        component.socketReady = true;
+        fixture.detectChanges();
+
+        const host = fixture.nativeElement as HTMLElement;
+        const settings = host.querySelector<HTMLButtonElement>('.group-manage-trigger')!;
+        const members = host.querySelector<HTMLButtonElement>('.group-presence-trigger')!;
+        const composer = host.querySelector<HTMLTextAreaElement>('.composer textarea')!;
+
+        for (const [trigger, panel] of [[settings, '.group-manager'], [members, '.group-presence-panel']] as const) {
+            trigger.click();
+            fixture.detectChanges();
+            expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+            host.querySelector<HTMLElement>(`${panel} strong`)!.click();
+            fixture.detectChanges();
+            expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+            composer.focus();
+            composer.click();
+            fixture.detectChanges();
+            expect(host.querySelector(panel)).toBeNull();
+            expect(trigger.getAttribute('aria-expanded')).toBe('false');
+            expect(document.activeElement).toBe(composer);
+
+            trigger.click();
+            fixture.detectChanges();
+            trigger.click();
+            fixture.detectChanges();
+            expect(host.querySelector(panel)).toBeNull();
+        }
+    });
+
+    it('counts everyone marked online in the group panel, including the signed-in member', () => {
         const group: GroupConversation = {
             ...groupConversation('group-presence'),
             members: [
@@ -4432,14 +5053,25 @@ describe('HomeComponent', () => {
         fixture.detectChanges();
 
         const trigger = fixture.nativeElement.querySelector('.group-presence-trigger') as HTMLButtonElement | null;
-        expect(trigger?.textContent?.trim()).toBe('1 members online');
+        expect(trigger?.textContent?.trim()).toBe('2 members online');
         trigger?.click();
         fixture.detectChanges();
 
         expect(component.showGroupPresence).toBe(true);
+        const summary = fixture.nativeElement.querySelector('.group-presence-heading small') as HTMLElement | null;
+        expect(summary?.textContent?.trim()).toBe('2 members online');
         const rows = Array.from(fixture.nativeElement.querySelectorAll('.group-presence-list li')) as HTMLLIElement[];
         expect(rows.map(row => row.querySelector('.group-presence-name')?.textContent?.trim())).toEqual(['Bob', 'Zoe', 'Alice']);
         expect(rows.map(row => row.querySelector('.group-presence-state')?.textContent?.trim())).toEqual(['Online', 'Online', 'Offline']);
+
+        component.handleSocketEvent({version: WEBSOCKET_PROTOCOL_VERSION, type: 'presence.changed', payload: {user_id: 'user-z', online: false}});
+        fixture.detectChanges();
+
+        expect(trigger?.textContent?.trim()).toBe('1 member online');
+        expect(trigger?.classList.contains('offline')).toBe(false);
+        expect(summary?.textContent?.trim()).toBe('1 member online');
+        const updatedRows = Array.from(fixture.nativeElement.querySelectorAll('.group-presence-list .group-presence-state')) as HTMLElement[];
+        expect(updatedRows.map(row => row.textContent?.trim())).toEqual(['Online', 'Offline', 'Offline']);
     });
 });
 

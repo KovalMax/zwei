@@ -70,6 +70,7 @@ export class HeaderComponent implements OnInit, OnDestroy {
                 await this.router.navigate(['login']);
             },
             error: (error: unknown) => {
+                if (this.authService.browserV3Selected && this.authService.pendingLogout) void this.router.navigate(['login']);
                 this.logoutError = true;
                 this.logoutCookieUncleared = error instanceof LogoutCookieUnclearedError;
                 this.logoutLockUnavailable = error instanceof AuthCookieLockUnavailableError;
@@ -78,6 +79,8 @@ export class HeaderComponent implements OnInit, OnDestroy {
             },
         });
     }
+
+    public get logoutLabel(): string { return this.authService.browserV3Selected ? 'Sign out all sessions' : 'Sign out'; }
 
     public toggleTheme(): void {
         this.isDarkTheme = !this.isDarkTheme;

@@ -12,6 +12,11 @@ on:
         required: false
         default: false
         type: boolean
+      frontend_configuration:
+        description: Validated frontend build configuration selected for the release
+        required: false
+        default: production
+        type: string
   push:
     branches:
       - main
@@ -150,7 +155,21 @@ jobs:
         run: npm test -- --coverage
 
       - name: Build Angular application
-        run: npm run build -- --configuration production
+        env:
+          FRONTEND_BUILD_CONFIGURATION: ${{ inputs.frontend_configuration || 'production' }}
+        run: |
+          case "$FRONTEND_BUILD_CONFIGURATION" in production|production,auth-v3) ;; *) exit 1 ;; esac
+          npm run build -- --configuration "$FRONTEND_BUILD_CONFIGURATION"
+
+      - name: Verify the selected v3 production browser artifact
+        if: inputs.frontend_configuration == 'production,auth-v3'
+        working-directory: e2e
+        env:
+          E2E_V3_PRODUCTION_APP: ${{ github.workspace }}/frontend-app/dist/messenger/browser
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npm test -- tests/auth-v3-release-artifact.spec.ts
 
       - name: Upload Angular coverage
         if: always()
@@ -181,7 +200,7 @@ jobs:
 
       - name: Start application stack
         run: >-
-          docker compose -p messenger
+          docker compose -p zwei
           --env-file infrastructure/.env
           -f infrastructure/docker-compose.yml
           -f infrastructure/docker-compose.override.yml
@@ -214,7 +233,7 @@ jobs:
 
       - name: Stop application stack
         if: always()
-        run: docker compose -p messenger -f infrastructure/docker-compose.yml -f infrastructure/docker-compose.override.yml down -v
+        run: docker compose -p zwei -f infrastructure/docker-compose.yml -f infrastructure/docker-compose.override.yml down -v
 
   workflow-contracts:
     name: Release and security contract tests
@@ -230,3 +249,6 @@ jobs:
           sh infrastructure/scripts/release-deploy-test.sh
           sh infrastructure/scripts/release-image-manifest-test.sh
           sh infrastructure/scripts/coturn-config-test.sh
+
+      - name: Verify parallel E2E Compose isolation
+        run: make -C infrastructure e2e-parallel-config-test

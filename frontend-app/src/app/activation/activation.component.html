@@ -6,7 +6,9 @@
             <p *ngIf="setupMode && !passwordSet && !error">Choose a password to finish activating your account.</p>
             <app-notice *ngIf="sessionAcceptanceFailed" kind="warning" message="Your password is set, but we could not sign you in automatically. Please sign in with your new password."></app-notice>
             <app-notice *ngIf="setupMode && error && lockUnavailable" kind="error" message="This browser cannot safely manage sign-in cookies. Use an up-to-date browser with Web Locks enabled, then try the setup link again."></app-notice>
-            <app-notice *ngIf="setupMode && error && !lockUnavailable" kind="error" message="We could not set your password. This link may be invalid, expired, or already used. Request a new setup link from an administrator."></app-notice>
+            <app-notice *ngIf="setupMode && error && setupHostUnavailable" kind="error" message="Open the original password setup link from your email on the chat site, not the admin site."></app-notice>
+            <app-notice *ngIf="setupMode && error && setupRetryMessage" kind="error" [message]="setupRetryMessage"></app-notice>
+            <app-notice *ngIf="setupMode && error && !lockUnavailable && !setupHostUnavailable && !setupRetryMessage" kind="error" message="We could not set your password. This link may be invalid, expired, or already used. Request a new setup link from an administrator."></app-notice>
             <p *ngIf="!setupMode && isLoading">Please wait while we confirm your activation link.</p>
             <app-notice *ngIf="!setupMode && activated" kind="success" message="Your email is confirmed and your account is ready. You can now sign in."></app-notice>
             <app-notice *ngIf="!setupMode && error" kind="error" message="This link is invalid or expired. Please contact an administrator for a new activation email."></app-notice>
@@ -28,5 +30,6 @@
         <div *ngIf="isLoading && setupMode" class="auth-loading" role="status" aria-live="polite">Saving your password…</div>
         <button *ngIf="!setupMode && activated" class="submit-button" mat-flat-button color="primary" type="button" (click)="goToLogin()">Continue to sign in</button>
         <button *ngIf="sessionAcceptanceFailed" class="submit-button" mat-flat-button color="primary" type="button" (click)="goToLogin()">Continue to sign in</button>
+        <button *ngIf="setupMode && error && setupRetryMessage" class="submit-button" mat-flat-button color="primary" type="button" (click)="retrySetup()">Try again</button>
     </section>
 </main>

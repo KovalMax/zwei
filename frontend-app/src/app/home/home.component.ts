@@ -6,6 +6,10 @@ import {compareConversationActivityDescending} from './conversation-activity';
 import {ConversationService, GroupProjectionNotFoundError} from './conversation.service';
 import {HomeGroupAccessContext, HomeGroupAccessFacade, HomeGroupAccessOutcome} from './home-group-access-facade.service';
 import {Message, messageDateLabel, messageDateTimeLabel, messageTextSegments, MessageMention, updateMentionRanges} from './message.model';
+import {messageLinkRanges} from './message-links';
+import {FormattedSegment, FormattedSegmentKind, parseMessageFormat} from './message-format';
+import {applyComposerFormat, ComposerFormat, escapeInsertedMarkup, hasUnsafeInlineLineBreak, isUnsafeFormatEdit} from './format-composer';
+import {DraftEditRange} from './draft-edit';
 import {UserSearchResult} from './user.model';
 import {ConnectionState, DataProviderService, MessageSocketEvent} from './data-provider.service';
 import {createRandomID} from '../login/login';
@@ -29,6 +33,15 @@ import {HttpErrorResponse} from '@angular/common/http';
 
 const GIPHY_SEARCH_COOLDOWN_MS = 750;
 const REPLY_JUMP_PAGE_LIMIT = 10;
+
+interface MessageDisplaySegment {
+    text: string;
+    mentioned: boolean;
+    emoji: boolean;
+    href?: string;
+    format?: FormattedSegmentKind;
+    fragments?: MessageDisplaySegment[];
+}
 
 export const COMPOSER_EMOJIS = [
     {label: 'Smiling face', glyph: '😊'}, {label: 'Laughing face', glyph: '😂'},
@@ -74,6 +87,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     public pullRefreshing = false;
     public pullRefreshError = false;
     public draft = '';
+    public draftFormatted = false;
     public replyTarget?: Message;
     public replyQuotes = new Map<string, {state: 'loading' | 'available' | 'unavailable' | 'error'; message?: Message}>();
     private replyRequests = new Subscription();
@@ -102,6 +116,9 @@ export class HomeComponent implements OnInit, OnDestroy {
     public mentionSuggestions: {userId: string; displayName: string}[] = [];
     public activeMentionIndex = 0;
     private draftSnapshot = '';
+    private pendingDraftEdit?: {snapshot: string; inputType: string; range: DraftEditRange; event: InputEvent};
+    private draftComposing = false;
+    private draftCompositionGeneration = 0;
     private mentionQueryStart = -1;
     private mentionQueryEnd = -1;
     private readonly draftMentions: MessageMention[] = [];
@@ -280,6 +297,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public ngOnDestroy(): void {
+        this.cancelDraftComposition();
         this.resetReplyLookups();
         this.clearGiphyPicker();
         window.clearTimeout(this.giphySearchCooldownTimer);
@@ -760,21 +778,128 @@ export class HomeComponent implements OnInit, OnDestroy {
     public get visibleMessages(): Message[] { return this.messages.filter(message => message.contentType !== 'sticker'); }
     public get onlyLegacyStickersHidden(): boolean { return this.messages.length > 0 && this.visibleMessages.length === 0; }
     public messageSegments(message: Message) { return messageTextSegments(message.body, message.mentions); }
-    public messageDisplaySegments(message: Message): {text: string; mentioned: boolean; emoji: boolean}[] {
-        const output: {text: string; mentioned: boolean; emoji: boolean}[] = [];
-        for (const segment of this.messageSegments(message)) {
-            for (const {segment: grapheme} of new Intl.Segmenter(undefined, {granularity: 'grapheme'}).segment(segment.text)) {
+    public messageDisplaySegments(message: Message): MessageDisplaySegment[] {
+        if (message.bodyFormat === 'basic_v1' && message.kind !== 'system') return this.formattedMessageSegments(message);
+        const output: MessageDisplaySegment[] = [];
+        const links = message.kind !== 'system' && message.contentType !== 'sticker' ? messageLinkRanges(message.body) : [];
+        const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
+        const appendText = (text: string, mentioned: boolean) => {
+            for (const {segment: grapheme} of graphemes.segment(text)) {
                 const emoji = this.isEmojiGrapheme(grapheme);
-                const previous = output[output.length - 1];
-                if (previous?.mentioned === segment.mentioned && previous.emoji === emoji) previous.text += grapheme;
-                else output.push({text: grapheme, mentioned: segment.mentioned, emoji});
+                const previous = output.at(-1);
+                if (previous && !previous.href && previous.mentioned === mentioned && previous.emoji === emoji) previous.text += grapheme;
+                else output.push({text: grapheme, mentioned, emoji});
             }
+        };
+        let offset = 0;
+        let linkIndex = 0;
+        for (const segment of this.messageSegments(message)) {
+            let cursor = offset;
+            const end = offset + segment.text.length;
+            while (linkIndex < links.length && links[linkIndex].start < end) {
+                const link = links[linkIndex++];
+                // A verified mention takes precedence over any intersecting URL.
+                if (segment.mentioned || link.end > end) continue;
+                appendText(message.body.slice(cursor, link.start), false);
+                output.push({text: message.body.slice(link.start, link.end), mentioned: false, emoji: false, href: link.href});
+                cursor = link.end;
+            }
+            appendText(message.body.slice(cursor, end), segment.mentioned);
+            offset = end;
         }
         return output;
     }
+    private formattedMessageSegments(message: Message): MessageDisplaySegment[] {
+        const output: MessageDisplaySegment[] = [];
+        const group: {part: FormattedSegment; start: number}[] = [];
+        let text = '';
+        const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
+        const flush = () => {
+            if (!group.length) return;
+            const fragments = (start: number, end: number): MessageDisplaySegment[] => {
+                const result: MessageDisplaySegment[] = [];
+                let groupIndex = 0;
+                for (const item of graphemes.segment(text.slice(start, end))) {
+                    const itemStart = start + item.index;
+                    const itemEnd = itemStart + item.segment.length;
+                    while (groupIndex < group.length && group[groupIndex].start + group[groupIndex].part.text.length <= itemStart) groupIndex++;
+                    let mentioned = false;
+                    for (let index = groupIndex; index < group.length && group[index].start < itemEnd; index++) {
+                        const entry = group[index];
+                        const sourceStart = entry.part.start + Math.max(itemStart - entry.start, 0);
+                        const sourceEnd = entry.part.start + Math.min(itemEnd - entry.start, entry.part.text.length);
+                        if ((message.mentions ?? []).some(mention => mention.start < sourceEnd && mention.end > sourceStart)) mentioned = true;
+                    }
+                    const format = group[groupIndex]?.part.kind;
+                    const emoji = this.isEmojiGrapheme(item.segment);
+                    const previous = result.at(-1);
+                    if (previous && previous.mentioned === mentioned && previous.emoji === emoji && previous.format === format) previous.text += item.segment;
+                    else result.push({text: item.segment, mentioned, emoji, format});
+                }
+                return result;
+            };
+            let cursor = 0;
+            // Linkify the displayed text once, not each parser fragment: escaped
+            // punctuation may split one URL into several source ranges.
+            for (const link of messageLinkRanges(text)) {
+                const children = fragments(link.start, link.end);
+                if (children.some(child => child.mentioned)) continue;
+                output.push(...fragments(cursor, link.start));
+                output.push({text: text.slice(link.start, link.end), mentioned: false, emoji: false, href: link.href, fragments: children});
+                cursor = link.end;
+            }
+            output.push(...fragments(cursor, text.length));
+            group.length = 0;
+            text = '';
+        };
+        for (const part of parseMessageFormat(message.body, message.bodyFormat)) {
+            if (part.kind === 'code' || part.kind === 'code-block') {
+                flush();
+                output.push({text: part.text, mentioned: false, emoji: false, format: part.kind});
+            } else {
+                group.push({part, start: text.length});
+                text += part.text;
+            }
+        }
+        flush();
+        return output;
+    }
+    public copyCodeStatus = '';
+    public applyFormat(format: ComposerFormat, textarea = this.messageDraft?.nativeElement): void {
+        if (!textarea || !this.selectedConversation || !this.socketReady) return;
+        const result = applyComposerFormat(this.draft, this.draftMentions, textarea.selectionStart, textarea.selectionEnd, format, this.draftFormatted);
+        if (!result || result.body.length > 4096) {
+            this.sendStatus = format !== 'code' && /[\r\n]/u.test(this.draft.slice(textarea.selectionStart, textarea.selectionEnd))
+                ? 'Bold and italic cannot span multiple lines. Select text on one line.'
+                : 'Select text without partial mentions, backticks, or existing formatting to apply this style.';
+            return;
+        }
+        this.draft = result.body;
+        this.draftSnapshot = result.body;
+        this.draftMentions.splice(0, this.draftMentions.length, ...result.mentions);
+        this.draftFormatted = true;
+        this.sendStatus = '';
+        textarea.value = this.draft;
+        textarea.focus();
+        textarea.setSelectionRange(result.start, result.end);
+        this.updateMentionSuggestions();
+    }
+    public async copyCode(text: string): Promise<void> {
+        try {
+            if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+            await navigator.clipboard.writeText(text);
+            this.copyCodeStatus = 'Code copied.';
+        } catch {
+            this.copyCodeStatus = 'Could not copy code. Select and copy it manually.';
+        }
+        this.changeDetector.markForCheck();
+    }
     public isGiphyMessage(message: Message): boolean { return parseGiphyMedia(message.body) !== null; }
     public isSingleEmojiMessage(message: Message): boolean {
-        const glyphs = Array.from(new Intl.Segmenter(undefined, {granularity: 'grapheme'}).segment(message.body.trim()), item => item.segment);
+        const parts = parseMessageFormat(message.body, message.bodyFormat);
+        if (parts.some(part => part.kind === 'code' || part.kind === 'code-block')) return false;
+        const text = parts.map(part => part.text).join('');
+        const glyphs = Array.from(new Intl.Segmenter(undefined, {granularity: 'grapheme'}).segment(text.trim()), item => item.segment);
         return glyphs.length === 1 && this.isEmojiGrapheme(glyphs[0]);
     }
     private isEmojiGrapheme(value: string): boolean {
@@ -798,10 +923,10 @@ export class HomeComponent implements OnInit, OnDestroy {
         const end = textarea.selectionEnd;
         const previous = this.draft;
         this.draft = `${previous.slice(0, start)}${glyph}${previous.slice(end)}`;
-        this.draftMentions.splice(0, this.draftMentions.length, ...updateMentionRanges(previous, this.draft, this.draftMentions));
-        this.draftSnapshot = this.draft;
-        this.onDraftChange();
-        queueMicrotask(() => { textarea.focus(); const cursor = start + glyph.length; textarea.setSelectionRange(cursor, cursor); });
+        this.onDraftChange({start, oldEnd: end});
+        const cursor = this.draft === previous ? start : start + glyph.length;
+        textarea.value = this.draft;
+        queueMicrotask(() => { textarea.focus(); textarea.setSelectionRange(cursor, cursor); });
     }
 
     public toggleGiphyPicker(): void {
@@ -812,12 +937,19 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     @ViewChild('emojiPickerWrap') private emojiPickerWrap?: ElementRef<HTMLElement>;
     @ViewChild('giphyPickerWrap') private giphyPickerWrap?: ElementRef<HTMLElement>;
+    @ViewChild('groupManagerTrigger') private groupManagerTrigger?: ElementRef<HTMLButtonElement>;
+    @ViewChild('groupManagerPanel') private groupManagerPanel?: ElementRef<HTMLElement>;
+    @ViewChild('groupPresenceTrigger') private groupPresenceTrigger?: ElementRef<HTMLButtonElement>;
+    @ViewChild('groupPresencePanel') private groupPresencePanel?: ElementRef<HTMLElement>;
 
     @HostListener('document:click', ['$event'])
-    public dismissPickersOnOutsideClick(event: MouseEvent): void {
+    public dismissTransientPanelsOnOutsideClick(event: MouseEvent): void {
         const path = event.composedPath();
-        if (!this.emojiPickerWrap || !path.includes(this.emojiPickerWrap.nativeElement)) this.emojiPickerOpen = false;
-        if (this.giphyPickerOpen && (!this.giphyPickerWrap || !path.includes(this.giphyPickerWrap.nativeElement))) this.closeGiphyPicker(false);
+        const includes = (ref?: ElementRef<HTMLElement>) => !!ref && path.includes(ref.nativeElement);
+        if (!includes(this.emojiPickerWrap)) this.emojiPickerOpen = false;
+        if (this.giphyPickerOpen && !includes(this.giphyPickerWrap)) this.closeGiphyPicker(false);
+        if (this.showGroupManager && !includes(this.groupManagerPanel) && !includes(this.groupManagerTrigger)) this.showGroupManager = false;
+        if (this.showGroupPresence && !includes(this.groupPresencePanel) && !includes(this.groupPresenceTrigger)) this.showGroupPresence = false;
     }
 
     public closeGiphyPicker(restoreFocus = true): void {
@@ -903,13 +1035,16 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (!this.giphyEnabled || !this.selectedGiphy || !this.selectedConversation || !this.socketReady) return;
         const previousCount = this.messages.length;
         const composerDraft = this.draft;
+        const composerFormatted = this.draftFormatted;
         const composerMentions = this.draftMentions.map(mention => ({...mention}));
         this.draft = this.selectedGiphy.url;
+        this.draftFormatted = false;
         this.draftMentions.splice(0);
         this.draftSnapshot = this.draft;
         this.sendMessage();
         const sent = this.messages.length > previousCount;
         this.draft = composerDraft;
+        this.draftFormatted = composerFormatted;
         this.draftSnapshot = composerDraft;
         this.draftMentions.splice(0, this.draftMentions.length, ...composerMentions);
         this.updateMentionSuggestions();
@@ -924,14 +1059,100 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.giphyPageLoading = false; this.giphyPageError = false; this.giphyHasMore = false; this.giphyNextOffset = 0; this.giphyActiveQuery = '';
     }
 
-    public onDraftChange(): void {
+    public onDraftBeforeInput(event: Event): void {
+        this.pendingDraftEdit = undefined;
+        if (!(event instanceof InputEvent) || !(event.target instanceof HTMLTextAreaElement) || this.draftComposing || event.isComposing ||
+            !event.inputType || event.inputType.startsWith('history') || event.inputType.toLowerCase().includes('composition')) return;
+        const textarea = event.target;
+        const start = textarea.selectionStart;
+        const oldEnd = textarea.selectionEnd;
+        if (textarea.value !== this.draftSnapshot || (event.inputType.startsWith('delete') && start === oldEnd)) return;
+        this.pendingDraftEdit = {snapshot: this.draftSnapshot, inputType: event.inputType, range: {start, oldEnd}, event};
+    }
+
+    public onDraftInput(event: Event): void {
+        const pending = this.pendingDraftEdit;
+        this.pendingDraftEdit = undefined;
+        if (!(event.target instanceof HTMLTextAreaElement)) return;
+        if (event instanceof InputEvent && (event.isComposing || event.inputType.toLowerCase().includes('composition'))) {
+            this.draftComposing = true;
+            return;
+        }
+        if (this.draftComposing) return;
+        const inputType = event instanceof InputEvent ? event.inputType : '';
+        const edit = pending && !pending.event.defaultPrevented && pending.snapshot === this.draftSnapshot && pending.inputType === inputType ? pending.range : undefined;
+        this.draft = event.target.value;
+        this.onDraftChange(edit, event.target);
+    }
+
+    public onDraftCompositionStart(): void {
+        this.pendingDraftEdit = undefined;
+        this.draftComposing = true;
+        this.draftCompositionGeneration++;
+    }
+
+    public onDraftCompositionEnd(event: Event): void {
+        this.pendingDraftEdit = undefined;
+        if (!(event.target instanceof HTMLTextAreaElement)) { this.draftComposing = false; return; }
+        const textarea = event.target;
+        const snapshot = this.draftSnapshot;
+        const generation = ++this.draftCompositionGeneration;
+        // Angular buffers IME updates until compositionend. Reconcile only the
+        // committed value and infer conservatively rather than using a stale selection.
+        queueMicrotask(() => {
+            if (generation !== this.draftCompositionGeneration) return;
+            this.draftComposing = false;
+            if (snapshot !== this.draftSnapshot || (this.messageDraft && this.messageDraft.nativeElement !== textarea)) return;
+            this.draft = textarea.value;
+            this.onDraftChange(undefined, textarea);
+            this.changeDetector.markForCheck();
+        });
+    }
+
+    public onDraftBlur(event: Event): void {
+        if (this.draftComposing) this.onDraftCompositionEnd(event);
+    }
+
+    private cancelDraftComposition(): void {
+        this.pendingDraftEdit = undefined;
+        this.draftCompositionGeneration++;
+        if (this.draftComposing) {
+            this.draft = this.draftSnapshot;
+            if (this.messageDraft) this.messageDraft.nativeElement.value = this.draftSnapshot;
+        }
+        this.draftComposing = false;
+    }
+
+    public onDraftChange(edit?: DraftEditRange, textarea = this.messageDraft?.nativeElement): void {
+        this.pendingDraftEdit = undefined;
         const previous = this.draftSnapshot;
-        const next = this.draft;
-        if (previous !== next) {
-            const preserved = updateMentionRanges(previous, next, this.draftMentions);
+        const inlineLineBreak = this.draftFormatted && hasUnsafeInlineLineBreak(previous, this.draft, edit);
+        if (inlineLineBreak || (this.draftFormatted && isUnsafeFormatEdit(previous, this.draft, edit))) {
+            const cursor = Math.min(textarea?.selectionStart ?? previous.length, previous.length);
+            this.draft = previous;
+            if (textarea) { textarea.value = previous; textarea.setSelectionRange(cursor, cursor); }
+            this.sendStatus = inlineLineBreak
+                ? 'Inline formatting cannot contain line breaks. Use code formatting for multiple lines.'
+                : 'Formatting delimiters, required escapes, and code backticks cannot be edited. Clear the draft to start over.';
+            return;
+        }
+        const next = this.draftFormatted ? escapeInsertedMarkup(previous, this.draft, edit) : this.draft;
+        if (next !== this.draft) {
+            const selectionStart = textarea?.selectionStart ?? this.draft.length;
+            const selectionEnd = textarea?.selectionEnd ?? selectionStart;
+            const delta = next.length - this.draft.length;
+            this.draft = next;
+            if (textarea) {
+                textarea.value = next;
+                textarea.setSelectionRange(selectionStart + delta, selectionEnd + delta);
+            }
+        }
+        if (previous !== next || (edit && edit.start < edit.oldEnd)) {
+            const preserved = updateMentionRanges(previous, next, this.draftMentions, edit);
             this.draftMentions.splice(0, this.draftMentions.length, ...preserved);
             this.draftSnapshot = next;
         }
+        if (!this.draft) this.draftFormatted = false;
         this.updateMentionSuggestions();
         if (!this.selectedConversation || !this.socketReady) return;
         if (!this.draft.trim()) { this.stopTyping(); return; }
@@ -961,6 +1182,7 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     public onComposerEnter(event: Event): void {
         if (!(event instanceof KeyboardEvent)) return;
+        if (event.isComposing || this.draftComposing) return;
         if (this.mentionSuggestions.length && !event.shiftKey) {
             event.preventDefault();
             this.selectMention(this.mentionSuggestions[this.activeMentionIndex]);
@@ -973,18 +1195,20 @@ export class HomeComponent implements OnInit, OnDestroy {
         const start = this.mentionQueryStart;
         const replacement = `@${candidate.displayName}`;
         const oldDraft = this.draft;
-        this.draft = `${oldDraft.slice(0, start)}${replacement} ${oldDraft.slice(this.mentionQueryEnd)}`;
-        const range = {userId: candidate.userId, start, end: start + replacement.length};
-        const preserved = updateMentionRanges(oldDraft, this.draft, this.draftMentions);
-        this.draftMentions.splice(0, this.draftMentions.length, ...preserved, range);
+        const oldEnd = this.mentionQueryEnd;
+        const suffix = oldDraft.slice(oldEnd);
+        this.draft = `${oldDraft.slice(0, start)}${replacement} ${suffix}`;
+        this.onDraftChange({start, oldEnd});
+        if (this.draft === oldDraft) { this.changeDetector.markForCheck(); return; }
+        const range = {userId: candidate.userId, start, end: this.draft.length - suffix.length - 1};
+        this.draftMentions.push(range);
         this.draftMentions.sort((first, second) => first.start - second.start);
-        this.draftSnapshot = this.draft;
         this.mentionSuggestions = [];
         this.mentionQueryStart = -1;
         this.changeDetector.markForCheck();
         queueMicrotask(() => {
             const textarea = this.messageDraft?.nativeElement;
-            const cursor = start + replacement.length + 1;
+            const cursor = range.end + 1;
             textarea?.focus();
             textarea?.setSelectionRange(cursor, cursor);
         });
@@ -1015,7 +1239,10 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (this.selectedConversation.kind === 'group' && this.selectedConversation.accessNeedsVerification) return 'Group access needs verification';
         if (!this.socketReady) return 'Connection unavailable';
         if (!this.presenceReady) return 'Checking presence…';
-        if (this.selectedConversation.kind === 'group') return `${this.selectedConversation.members.filter(member => this.onlineUserIDs.has(member.userId)).length} members online`;
+        if (this.selectedConversation.kind === 'group') {
+            const count = this.selectedConversation.members.filter(member => this.isGroupMemberOnline(member)).length;
+            return `${count} ${count === 1 ? 'member' : 'members'} online`;
+        }
         return this.onlineUserIDs.has(this.selectedConversation.otherUserId) ? 'Online' : 'Offline';
     }
 
@@ -1026,7 +1253,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     public isSelectedPresenceNeutral(): boolean {
         if (!this.selectedConversation || !this.presenceReady) return false;
         if (this.selectedConversation.kind === 'direct') return this.isSelectedUserOffline();
-        if (this.selectedConversation.kind === 'group') return !this.selectedConversation.members.some(member => this.onlineUserIDs.has(member.userId));
+        if (this.selectedConversation.kind === 'group') return !this.selectedConversation.members.some(member => this.isGroupMemberOnline(member));
         return false;
     }
 
@@ -1247,6 +1474,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     private selectConversationInternal(conversation: Conversation, preserveCallSurface: boolean): void {
+        if (this.selectedConversation?.id !== conversation.id) this.cancelDraftComposition();
         this.groupCall?.cancelDeferredIntentForConversation(conversation.id);
         this.stopTyping();
         this.clearRemoteTypingState();
@@ -1288,6 +1516,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public closeConversation(trackNavigationIntent = true): void {
+        this.cancelDraftComposition();
         if (this.groupCall?.isOngoing) this.minimizeGroupCall();
         if (this.isOngoingCall()) this.minimizeCall();
         this.clearReplies();
@@ -1315,6 +1544,7 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     public sendMessage(event?: Event): void {
         event?.preventDefault();
+        if (this.draftComposing) { this.sendStatus = 'Finish composing text before sending.'; return; }
         const originalDraft = this.draft;
         const body = originalDraft.trim();
         if (!this.selectedConversation) {
@@ -1339,7 +1569,8 @@ export class HomeComponent implements OnInit, OnDestroy {
         const trimOffset = /^\s*/u.exec(originalDraft)?.[0].length || 0;
         const mentions = this.draftMentions.filter(mention => mention.start >= trimOffset && mention.end <= trimOffset + body.length).map(mention => ({...mention, start: mention.start - trimOffset, end: mention.end - trimOffset}));
         const targetID = this.replyTarget?.id;
-        const sent = this.dataProvider.send(toMessageSendEvent(requestID, this.selectedConversation.id, clientMessageId, body, mentions, targetID));
+        const bodyFormat = this.draftFormatted ? 'basic_v1' as const : undefined;
+        const sent = this.dataProvider.send(toMessageSendEvent(requestID, this.selectedConversation.id, clientMessageId, body, mentions, targetID, bodyFormat));
         if (!sent) {
             this.socketReady = false;
             this.sendStatus = 'Secure connection was lost. Refresh to reconnect.';
@@ -1347,11 +1578,12 @@ export class HomeComponent implements OnInit, OnDestroy {
             return;
         }
         const optimisticMentions = mentions;
-        this.messages = [...this.messages, {id: `pending:${clientMessageId}`, conversationId: this.selectedConversation.id, senderId: this.profile?.id || '', clientMessageId, sequence: 0, body, contentType: 'text', ...(targetID ? {replyToMessageId: targetID} : {}), ...(optimisticMentions.length ? {mentions: optimisticMentions} : {}), createdAt: new Date().toISOString(), pending: true}];
+        this.messages = [...this.messages, {id: `pending:${clientMessageId}`, conversationId: this.selectedConversation.id, senderId: this.profile?.id || '', clientMessageId, sequence: 0, body, contentType: 'text', ...(bodyFormat ? {bodyFormat} : {}), ...(targetID ? {replyToMessageId: targetID} : {}), ...(optimisticMentions.length ? {mentions: optimisticMentions} : {}), createdAt: new Date().toISOString(), pending: true}];
         this.replyTarget = undefined;
         this.loadReplyQuotes();
         this.sendStatus = '';
         this.draft = '';
+        this.draftFormatted = false;
         this.draftSnapshot = '';
         this.draftMentions.splice(0);
         this.mentionSuggestions = [];
@@ -2291,6 +2523,8 @@ export class HomeComponent implements OnInit, OnDestroy {
             this.showGroupManager = false;
             this.stopTyping();
             this.draft = '';
+            this.draftSnapshot = '';
+            this.draftFormatted = false;
             this.closeConversation(false);
             this.groupError = '';
         }
@@ -2698,7 +2932,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     private replayUncertainMessages(): void {
         for (const message of this.messages.filter(item => item.uncertain && !item.pending && item.senderId === this.profile?.id)) {
             const requestID = createRandomID();
-            if (!this.dataProvider.send(toMessageSendEvent(requestID, message.conversationId, message.clientMessageId, message.body, message.mentions || [], message.replyToMessageId))) continue;
+            if (!this.dataProvider.send(toMessageSendEvent(requestID, message.conversationId, message.clientMessageId, message.body, message.mentions || [], message.replyToMessageId, message.bodyFormat))) continue;
             const timeout = window.setTimeout(() => this.markMessageUncertain(requestID), 10_000);
             this.pendingRequests.set(requestID, {clientMessageID: message.clientMessageId, timeout});
             this.messages = this.messages.map(item => item.clientMessageId === message.clientMessageId ? {...item, pending: true} : item);

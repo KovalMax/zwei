@@ -64,11 +64,50 @@ describe('RegistrationComponent', () => {
         expect(navigate).toHaveBeenCalledWith(['home']);
     });
 
+    it('navigates after a service-owned independent invitation session without accepting it twice', () => {
+        const service = TestBed.inject(RegistrationService);
+        const auth = TestBed.inject(AuthService);
+        const accept = vi.spyOn(auth, 'acceptToken');
+        vi.spyOn(auth, 'defaultAuthenticatedRoute').mockReturnValue('home');
+        const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+        vi.spyOn(service, 'registration').mockReturnValue(of({status: 'session-accepted'}));
+        component.registrationForm.setValue({email: 'user@example.test', password: 'password123', confirmPassword: 'password123', firstName: 'First', lastName: 'Last', nickName: 'User'});
+        component.onSubmit();
+        expect(accept).not.toHaveBeenCalled();
+        expect(navigate).toHaveBeenCalledWith(['home']);
+    });
+
+    it('does not navigate on a late registration response after component destruction', () => {
+        const service = TestBed.inject(RegistrationService);
+        const request = new Subject<{status: 'session-accepted'}>();
+        vi.spyOn(service, 'registration').mockReturnValue(request);
+        const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+        component.registrationForm.setValue({email: 'user@example.test', password: 'password123', confirmPassword: 'password123', firstName: 'First', lastName: 'Last', nickName: 'User'});
+        component.onSubmit();
+        component.ngOnDestroy();
+        request.next({status: 'session-accepted'});
+        request.complete();
+        expect(navigate).not.toHaveBeenCalled();
+    });
+
     it('keeps registration failures visible as an accessible persistent notice', () => {
         component.errorMessage = 'An account with this email already exists. Try signing in instead.';
         fixture.detectChanges();
         const notice = fixture.nativeElement.querySelector('app-notice [role="alert"]') as HTMLElement;
         expect(notice.textContent).toContain('Try signing in instead.');
+    });
+
+    it.each([
+        {status: 409, reason: 'client_upgrade_required', expected: 'update'},
+        {status: 409, reason: 'browser_cookie_ledger_capacity', expected: 'clearing cookies or using another browser will not resolve it'},
+        {status: 431, reason: 'browser_cookie_capacity', expected: 'sign-in cookie limit'},
+    ])('shows actionable $status registration failures instead of duplicate-account errors', ({status, reason, expected}) => {
+        vi.spyOn(TestBed.inject(RegistrationService), 'registration').mockReturnValue(throwError(() => ({status, invalidParams: [], error: {error: '', reason}})));
+        component.registrationForm.setValue({email: 'user@example.test', password: 'password123', confirmPassword: 'password123', firstName: 'First', lastName: 'Last', nickName: 'User'});
+        component.onSubmit();
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('app-notice [role="alert"]')?.textContent?.toLowerCase()).toContain(expected);
+        expect(component.errorMessage).not.toContain('already exists');
     });
 
     it('clears loading and reports duplicate and invitation errors from failed submissions', () => {

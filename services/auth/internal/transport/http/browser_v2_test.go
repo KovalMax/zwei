@@ -132,10 +132,10 @@ func v2Result() application.BrowserSessionResult {
 	return application.BrowserSessionResult{BrowserID: uuid.New(), Generation: uuid.New(), Tokens: application.Tokens{AccessToken: "access", RefreshToken: "secret"}}
 }
 
-func TestV2LoginRecoversNoLiveHead(t *testing.T) {
+func TestV2IndependentLoginLeavesUnmatchedCookies(t *testing.T) {
 	s := &v2SessionsFake{}
 	h := NewBrowserV2Handler(NewHandler(nil, nil, nil, nil, map[string]struct{}{"https://chat.localhost": {}}, ""), v2LoginFake{}, &discoveryRepository{err: application.ErrNoLiveBrowserHead}, s, nil)
-	r := newAllowedAuthRequest(http.MethodPost, "/", strings.NewReader(`{"email":"a","password":"b"}`))
+	r := newAllowedAuthRequest(http.MethodPost, "/", strings.NewReader(`{"email":"a","password":"b","mode":"independent"}`))
 	r.Header.Set("Origin", "https://chat.localhost")
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Cookie", ""+uniqueRefreshCookieName("unknown")+"=unknown; "+uniqueRefreshCookieName("obsolete")+"=obsolete")
@@ -145,7 +145,7 @@ func TestV2LoginRecoversNoLiveHead(t *testing.T) {
 		t.Fatalf("status %d creates %d replaces %d", w.Code, s.creates, s.replaces)
 	}
 	cookies := w.Result().Cookies()
-	if len(cookies) != 3 || cookies[0].Name != uniqueRefreshCookieName("unknown") || cookies[0].MaxAge >= 0 || cookies[1].Name != uniqueRefreshCookieName("obsolete") || cookies[1].MaxAge >= 0 || cookies[2].Name != uniqueRefreshCookieName("secret") {
+	if len(cookies) != 1 || cookies[0].Name != uniqueRefreshCookieName("secret") {
 		t.Fatalf("unexpected cookies: %v", cookies)
 	}
 }
@@ -159,8 +159,53 @@ func TestV2LoginAmbiguousProofFailsClosed(t *testing.T) {
 	r.Header.Set("Cookie", ""+uniqueRefreshCookieName("unknown")+"=unknown")
 	w := httptest.NewRecorder()
 	h.Login(w, r)
-	if w.Code != http.StatusUnauthorized || s.creates != 0 || s.replaces != 0 || len(w.Result().Cookies()) != 0 {
+	if w.Code != http.StatusConflict || s.creates != 0 || s.replaces != 0 || len(w.Result().Cookies()) != 0 {
 		t.Fatalf("status %d creates %d replaces %d", w.Code, s.creates, s.replaces)
+	}
+}
+
+func TestV2PasswordLoginExplicitIndependentHead(t *testing.T) {
+	for _, tc := range []struct {
+		mode     string
+		loginErr error
+		want     int
+		creates  int
+	}{
+		{"independent", nil, 200, 1},
+		{"replace", nil, 400, 0},
+		{"independent", application.ErrCredentials, 401, 0},
+	} {
+		s := &v2SessionsFake{}
+		h := NewBrowserV2Handler(NewHandler(nil, nil, nil, nil, map[string]struct{}{"https://chat.localhost": {}}, ""), v2LoginFake{err: tc.loginErr}, &discoveryRepository{err: application.ErrRefreshToken}, s, nil)
+		r := newAllowedAuthRequest("POST", "/", strings.NewReader(`{"email":"a","password":"b","mode":"`+tc.mode+`"}`))
+		r.Header.Set("Origin", "https://chat.localhost")
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Cookie", uniqueRefreshCookieName("live")+"=live; "+uniqueRefreshCookieName("other")+"=other")
+		w := httptest.NewRecorder()
+		h.Login(w, r)
+		if w.Code != tc.want || s.creates != tc.creates || s.replaces != 0 {
+			t.Fatalf("mode=%s status=%d creates=%d", tc.mode, w.Code, s.creates)
+		}
+		if tc.want == 200 {
+			cookies := w.Result().Cookies()
+			if len(cookies) != 1 || cookies[0].Name != uniqueRefreshCookieName("secret") || !cookies[0].HttpOnly || !cookies[0].Secure {
+				t.Fatal("independent login must not clear ambient cookies")
+			}
+		}
+	}
+}
+
+func TestV2LegacyPasswordLoginRequiresUpgradeWithoutCookieMutation(t *testing.T) {
+	s := &v2SessionsFake{}
+	h := NewBrowserV2Handler(NewHandler(nil, nil, nil, nil, map[string]struct{}{"https://chat.localhost": {}}, ""), v2LoginFake{}, &discoveryRepository{err: application.ErrRefreshToken}, s, nil)
+	r := newAllowedAuthRequest("POST", "/", strings.NewReader(`{"email":"a","password":"b"}`))
+	r.Header.Set("Origin", "https://chat.localhost")
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Cookie", uniqueRefreshCookieName("live")+"=live")
+	w := httptest.NewRecorder()
+	h.Login(w, r)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "client_upgrade_required") || s.creates != 0 || s.replaces != 0 || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("legacy password login status=%d", w.Code)
 	}
 }
 
@@ -170,7 +215,7 @@ func TestV2LoginIgnoresFixedNameRefreshCookie(t *testing.T) {
 	s := &v2SessionsFake{}
 	repo := &discoveryRepository{head: application.BrowserHead{BrowserID: uuid.New(), Generation: uuid.New(), RefreshHash: hash[:]}}
 	h := NewBrowserV2Handler(NewHandler(nil, nil, nil, nil, map[string]struct{}{"https://chat.localhost": {}}, ""), v2LoginFake{}, repo, s, nil)
-	r := newAllowedAuthRequest(http.MethodPost, "/", strings.NewReader(`{"email":"a","password":"b"}`))
+	r := newAllowedAuthRequest(http.MethodPost, "/", strings.NewReader(`{"email":"a","password":"b","mode":"independent"}`))
 	r.Header.Set("Origin", "https://chat.localhost")
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Cookie", "zwei_refresh="+proof)
@@ -182,26 +227,26 @@ func TestV2LoginIgnoresFixedNameRefreshCookie(t *testing.T) {
 	}
 }
 
-func TestV2LoginRecoveryFailsWithoutAuthenticationOrDiscovery(t *testing.T) {
+func TestV2IndependentLoginDoesNotDependOnDiscovery(t *testing.T) {
 	for _, tc := range []struct {
-		name                   string
-		loginErr, discoveryErr error
-		status                 int
+		name                     string
+		loginErr, discoveryErr   error
+		status, creates, cookies int
 	}{
-		{"bad credentials", application.ErrCredentials, application.ErrNoLiveBrowserHead, 401},
-		{"discovery unavailable", nil, errors.New("database failure"), 500},
+		{"bad credentials", application.ErrCredentials, application.ErrNoLiveBrowserHead, 401, 0, 0},
+		{"discovery unavailable", nil, errors.New("database failure"), 200, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &v2SessionsFake{}
 			repo := &discoveryRepository{err: tc.discoveryErr}
 			h := NewBrowserV2Handler(NewHandler(nil, nil, nil, nil, map[string]struct{}{"https://chat.localhost": {}}, ""), v2LoginFake{err: tc.loginErr}, repo, s, nil)
-			r := newAllowedAuthRequest(http.MethodPost, "/", strings.NewReader(`{"email":"a","password":"b"}`))
+			r := newAllowedAuthRequest(http.MethodPost, "/", strings.NewReader(`{"email":"a","password":"b","mode":"independent"}`))
 			r.Header.Set("Origin", "https://chat.localhost")
 			r.Header.Set("Content-Type", "application/json")
 			r.Header.Set("Cookie", uniqueRefreshCookieName("obsolete")+"=obsolete")
 			w := httptest.NewRecorder()
 			h.Login(w, r)
-			if w.Code != tc.status || s.creates != 0 || s.replaces != 0 || len(w.Result().Cookies()) != 0 || (tc.loginErr != nil && repo.calls != 0) {
+			if w.Code != tc.status || s.creates != tc.creates || s.replaces != 0 || len(w.Result().Cookies()) != tc.cookies || repo.calls != 0 {
 				t.Fatalf("status %d creates %d replaces %d discovery %d", w.Code, s.creates, s.replaces, repo.calls)
 			}
 		})
@@ -216,7 +261,7 @@ func TestV2LoginCreateAndBoundary(t *testing.T) {
 		name, origin, body string
 		status             int
 	}{
-		{"create", "https://chat.localhost", `{"email":"a","password":"b"}`, 200},
+		{"create", "https://chat.localhost", `{"email":"a","password":"b","mode":"independent"}`, 200},
 		{"foreign", "https://evil.example", `{"email":"a"}`, 403},
 		{"trailing", "https://chat.localhost", `{} {}`, 400},
 		{"unknown field", "https://chat.localhost", `{"refresh_token":"secret"}`, 400},

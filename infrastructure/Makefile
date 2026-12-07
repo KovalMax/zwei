@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-APP_NAME ?= messenger
+APP_NAME ?= zwei
 export APP_NAME
 
 ifeq (exec,$(firstword $(MAKECMDGOALS)))
@@ -32,7 +32,7 @@ exec: ## - Exec some docker container e.g. make exec auth sh
 .PHONY: support-export
 support-export: ## - Export bounded realtime logs for one support UUID (SUPPORT_REF=... WINDOW=30m)
 	@test -n "$$SUPPORT_REF" || { echo 'Set SUPPORT_REF to the support UUID' >&2; exit 2; }
-	@python3 production/export-realtime-logs.py "$$SUPPORT_REF" --window "$${WINDOW:-30m}" --project-name messenger --compose-file docker-compose.yml --compose-file docker-compose.override.yml
+	@python3 production/export-realtime-logs.py "$$SUPPORT_REF" --window "$${WINDOW:-30m}" --project-name "$(APP_NAME)" --compose-file docker-compose.yml --compose-file docker-compose.override.yml
 
 .PHONY: check_dist_files
 check_dist_files:
@@ -55,6 +55,15 @@ e2e: check_dist_files ## - Run Playwright tests against an isolated PostgreSQL s
 .PHONY: e2e-parallel
 e2e-parallel: check_dist_files ## - Run two isolated Playwright groups concurrently (local)
 	@bash scripts/e2e-parallel.sh $(APP_NAME)
+
+.PHONY: e2e-v3-artifact
+e2e-v3-artifact: check_dist_files ## - Run isolated v3 cutover and selected production artifact acceptance (E2E_V3_PRODUCTION_APP=...)
+	@bash scripts/e2e-v3-artifact.sh
+
+.PHONY: e2e-parallel-config-test
+e2e-parallel-config-test: ## - Verify isolated E2E and bootstrap edge limiter configuration
+	@python3 scripts/test-e2e-parallel-config.py
+	@python3 scripts/bootstrap-rate-limit-test.py
 
 .PHONY: e2e-turn
 e2e-turn: check_dist_files ## - Run isolated actual TURN relay credential renewal acceptance

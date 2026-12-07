@@ -9,17 +9,17 @@ describe('PendingComponent', () => {
         }).compileComponents();
     });
 
-    it('explains automatic activation and sign-in after password setup', () => {
+    it('confirms registration without revealing whether the address already exists', () => {
         const fixture = TestBed.createComponent(PendingComponent);
         fixture.detectChanges();
 
         const page = fixture.nativeElement as HTMLElement;
         const copy = page.querySelector('.auth-intro p')?.textContent ?? '';
 
-        expect(copy).toContain('single-use password setup link');
-        expect(copy).toContain('account will activate and sign you in automatically');
-        expect(copy).not.toContain('administrator approves');
-        expect(page.querySelector('a[routerLink="/login"]')).toBeNull();
+        expect(copy).toContain('If this email address can be used to set up a Zwei account');
+        expect(copy).toContain('If you already have an account, you can sign in instead.');
+        expect(copy).not.toContain('single-use password setup link');
+        expect(page.querySelector('a[routerLink="/login"]')?.textContent).toContain('Sign in');
         fixture.destroy();
     });
 });

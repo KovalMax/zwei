@@ -1,7 +1,7 @@
 export interface RegistrationErrorResponse {
     status: number;
     invalidParams: InvalidParam[];
-    error?: {error?: string};
+    error?: {error?: string; reason?: string};
 }
 
 export interface InvalidParam {

@@ -15,7 +15,7 @@ the new key configured in the Auth environment; the command does not print the
 key or its identity:
 
 ```sh
-docker compose -p messenger \
+docker compose -p zwei \
   -f infrastructure/docker-compose.yml \
   -f infrastructure/docker-compose.override.yml \
   run --rm --no-deps auth /usr/bin/service admin rekey-push-fingerprint-key \

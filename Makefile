@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-APP_NAME ?= messenger
+APP_NAME ?= zwei
 export SPEC TEST
 
 ifeq (exec,$(firstword $(MAKECMDGOALS)))
@@ -31,7 +31,7 @@ exec: ## - Exec a service command, for example make exec auth sh
 
 .PHONY: logs
 logs: ## - Follow logs for all services
-	docker compose -p messenger -f infrastructure/docker-compose.yml -f infrastructure/docker-compose.override.yml logs -f
+	docker compose -p $(APP_NAME) -f infrastructure/docker-compose.yml -f infrastructure/docker-compose.override.yml logs -f
 
 .PHONY: support-export
 support-export: ## - Export bounded realtime logs for one support UUID (SUPPORT_REF=... WINDOW=30m)
@@ -64,6 +64,10 @@ e2e: ## - Run Playwright browser E2E tests in Docker
 .PHONY: e2e-parallel
 e2e-parallel: ## - Run two isolated Playwright groups concurrently in Docker
 	make -C infrastructure e2e-parallel
+
+.PHONY: e2e-v3-artifact
+e2e-v3-artifact: ## - Run isolated v3 cutover and selected production artifact acceptance
+	$(MAKE) -C infrastructure e2e-v3-artifact
 
 .PHONY: e2e-turn
 e2e-turn: ## - Run isolated actual TURN relay credential renewal acceptance

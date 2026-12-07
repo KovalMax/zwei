@@ -1,5 +1,5 @@
 import {Injectable} from '@angular/core';
-import {HttpContextToken, HttpEvent, HttpHandler, HttpInterceptor, HttpRequest, HttpResponse} from '@angular/common/http';
+import {HttpEvent, HttpHandler, HttpInterceptor, HttpRequest, HttpResponse} from '@angular/common/http';
 import {catchError, exhaustMap, switchMap, take, tap} from 'rxjs/operators';
 import {HttpErrorResponse} from '@angular/common/http';
 import {PRIMARY_OUTLET, Router} from '@angular/router';
@@ -8,8 +8,9 @@ import {Observable, of, throwError} from 'rxjs';
 import {AuthService} from './auth.service';
 import {PwaService} from '../pwa/pwa.service';
 import {HostService} from './host.service';
+import {SKIP_AUTH_INTERCEPTOR} from './auth-http-context';
 
-export const SKIP_AUTH_INTERCEPTOR = new HttpContextToken<boolean>(() => false);
+export {SKIP_AUTH_INTERCEPTOR} from './auth-http-context';
 
 @Injectable()
 export class AuthInterceptorService implements HttpInterceptor {
@@ -26,7 +27,7 @@ export class AuthInterceptorService implements HttpInterceptor {
         // Rotation and logout must never recursively attempt rotation. Logout may
         // already carry the token issued by a pending refresh.
         if (this.isRefreshRequest(req.url) || req.url === this.host.authEndpoint('logout') ||
-            (['login', 'refresh', 'logout', 'logout/retry'] as const).some(kind => req.url === this.host.browserSessionEndpoint(kind))) return next.handle(req);
+            (['login', 'login/code/availability', 'login/code/request', 'login/code/verify', 'login/code/fence', 'login/code/restart', 'refresh', 'logout', 'logout/retry'] as const).some(kind => req.url === this.host.browserSessionEndpoint(kind))) return next.handle(req);
         if (req.url === this.host.authEndpoint('login') || req.url.includes('/register')) return next.handle(req);
         let sentAccessToken: string | undefined;
         return this.authService.token.pipe(

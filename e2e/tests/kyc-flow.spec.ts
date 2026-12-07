@@ -76,6 +76,7 @@ async function registerFromInvitationLink(page: Page, email: string, link: strin
 
 async function login(page: Page, email: string): Promise<void> {
   await page.goto(`${process.env.BASE_URL ?? 'https://chat.localhost'}/login`);
+  await page.getByRole('button', {name: 'Use password'}).click();
   await page.locator('[formControlName="email"]').fill(email);
   await page.locator('[formControlName="password"]').fill(password);
   await page.getByRole('button', {name: 'Sign in'}).click();
@@ -478,7 +479,9 @@ test('pending registration, admin approval, activation email, and blocked login'
   await expect(user).toHaveURL(/\/pending$/);
   await expect(user.locator('.auth-card')).toBeVisible();
   await expect(user.locator('[formControlName="password"]')).toHaveCount(0);
-  await expect(user.getByText(/password setup link/i)).toBeVisible();
+  await expect(user.getByRole('heading', {name: 'Check your email'})).toBeVisible();
+  await expect(user.getByText(/if this email address can be used to set up a Zwei account/i)).toBeVisible();
+  await expect(user.getByRole('link', {name: 'Sign in'})).toBeVisible();
   await user.setViewportSize({width: 1440, height: 900});
   const pendingCardWidth = await user.locator('.auth-card').evaluate(element => element.getBoundingClientRect().width);
   expect(pendingCardWidth).toBeLessThanOrEqual(440);

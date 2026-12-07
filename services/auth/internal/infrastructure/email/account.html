@@ -37,6 +37,9 @@
               <h1 class="mail-ink" style="margin:24px 0 12px;color:#183128;font-size:28px;line-height:34px;letter-spacing:-0.4px;overflow-wrap:anywhere;">{{.Heading}}</h1>
               <p class="mail-copy" style="margin:0 0 10px;color:#415b50;font-size:16px;line-height:24px;overflow-wrap:anywhere;">{{.Greeting}}</p>
               <p class="mail-copy" style="margin:0 0 22px;color:#415b50;font-size:16px;line-height:24px;">{{.Purpose}}</p>
+              {{if .Code}}
+              <p class="mail-ink" style="color:#183128;font-size:28px;line-height:36px;font-weight:bold;letter-spacing:4px;">{{.Code}}</p>
+              {{else}}
               <table role="presentation" cellspacing="0" cellpadding="0" border="0">
                 <tr>
                   <td class="mail-action" bgcolor="#195640" style="background-color:#195640;border-radius:9px;mso-padding-alt:12px 18px;">
@@ -44,6 +47,7 @@
                   </td>
                 </tr>
               </table>
+              {{end}}
               {{if .Detail}}<p class="mail-copy" style="margin:18px 0 0;color:#415b50;font-size:16px;line-height:24px;">{{.Detail}}</p>{{end}}
               <p class="mail-note" style="margin:22px 0 0;padding:10px 12px;border-radius:8px;background-color:#fff4da;color:#664808;font-size:14px;line-height:21px;">{{.Expiry}}</p>
             </td>

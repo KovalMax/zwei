@@ -32,6 +32,16 @@ export interface MessageReplySendEvent {
     request_id: string;
     payload: MessageSendEvent['payload'] & {reply_to_message_id: string};
 }
+export interface FormattedMessageSendEvent {
+    type: 'message.formatted.send';
+    request_id: string;
+    payload: MessageSendEvent['payload'] & {body_format: 'basic_v1'};
+}
+export interface FormattedMessageReplySendEvent {
+    type: 'message.formatted.reply.send';
+    request_id: string;
+    payload: FormattedMessageSendEvent['payload'] & {reply_to_message_id: string};
+}
 
 export interface TypingClientEvent {
     type: 'typing.start' | 'typing.stop';
@@ -92,7 +102,7 @@ export type CallSignal =
     | { type: 'screen-share-started' | 'screen-share-stopped' };
 export type GroupCallSignal = Exclude<CallSignal, {type: 'offer' | 'answer' | 'candidate'}> | {type: 'candidate'; candidate: GroupIceCandidate} | {type: 'offer' | 'answer'; sdp: string; negotiation_id: string};
 
-export type ClientSocketEvent = MessageSendEvent | MessageReplySendEvent | TypingClientEvent | PresenceRefreshEvent | ConversationReadEvent | ConversationReconcileEvent | CallStartEvent | CallControlEvent | CallSignalEvent | CallRecoverEvent | GroupCallDiscoverEvent | GroupCallPrepareStartEvent | GroupCallCancelStartEvent | GroupCallStartEvent | GroupCallJoinEvent | GroupCallSyncEvent | GroupCallCredentialsEvent | GroupCallControlEvent | GroupCallSignalEvent;
+export type ClientSocketEvent = MessageSendEvent | MessageReplySendEvent | FormattedMessageSendEvent | FormattedMessageReplySendEvent | TypingClientEvent | PresenceRefreshEvent | ConversationReadEvent | ConversationReconcileEvent | CallStartEvent | CallControlEvent | CallSignalEvent | CallRecoverEvent | GroupCallDiscoverEvent | GroupCallPrepareStartEvent | GroupCallCancelStartEvent | GroupCallStartEvent | GroupCallJoinEvent | GroupCallSyncEvent | GroupCallCredentialsEvent | GroupCallControlEvent | GroupCallSignalEvent;
 
 export interface MessagePayload {
     id: string;
@@ -102,6 +112,7 @@ export interface MessagePayload {
     sequence: number;
     body: string;
     content_type?: 'text' | 'sticker';
+    body_format?: 'basic_v1';
     mentions?: {user_id: string; start: number; end: number}[];
     reply_to_message_id?: string | null;
     created_at: string;
@@ -523,10 +534,12 @@ export class DataProviderService {
     }
 
     public send(event: ClientSocketEvent): boolean {
-        if ((event.type === 'message.send' || event.type === 'message.reply.send') && (!isRecord(event.payload) || typeof event.payload.body !== 'string' || event.payload.content_type !== 'text' ||
+        if ((event.type === 'message.send' || event.type === 'message.reply.send' || event.type === 'message.formatted.send' || event.type === 'message.formatted.reply.send') && (!isRecord(event.payload) || typeof event.payload.body !== 'string' || event.payload.content_type !== 'text' ||
             (event.payload.mentions !== undefined && !isValidMessageMentionWire(event.payload.mentions, event.payload.body)))) return false;
-        if (event.type === 'message.send' && 'reply_to_message_id' in event.payload) return false;
-        if (event.type === 'message.reply.send' && !isUUID(event.payload.reply_to_message_id)) return false;
+        if ((event.type === 'message.send' || event.type === 'message.formatted.send') && 'reply_to_message_id' in event.payload) return false;
+        if ((event.type === 'message.reply.send' || event.type === 'message.formatted.reply.send') && !isUUID(event.payload.reply_to_message_id)) return false;
+        if ((event.type === 'message.formatted.send' || event.type === 'message.formatted.reply.send') && event.payload.body_format !== 'basic_v1') return false;
+        if ((event.type === 'message.send' || event.type === 'message.reply.send') && 'body_format' in event.payload) return false;
         if (event.type === 'call.signal' && (!isRecord(event.payload) || !isIdentifier(event.payload.call_id) || !isValidCallSignal(event.payload.signal))) return false;
         if (event.type === 'call.recover' && (!exactKeys(event, ['type', 'request_id', 'payload']) || !isUUID(event.request_id) || !isRecord(event.payload) || !exactKeys(event.payload, ['call_id']) || !isUUID(event.payload.call_id))) return false;
         if (isGroupCallClientType(event.type) && !isValidGroupCallClientEvent(event)) return false;

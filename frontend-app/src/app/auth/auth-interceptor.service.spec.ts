@@ -18,7 +18,7 @@ describe('AuthInterceptorService connectivity confirmation', () => {
         navigate: vi.fn().mockResolvedValue(true),
         parseUrl: (url: string) => urlSerializer.parse(url),
     };
-    const host = {authEndpoint: vi.fn(() => 'https://chat.localhost/api/auth/refresh'), browserSessionEndpoint: (kind: string) => `https://chat.localhost/api/auth/v2/${kind}`};
+    const host = {authEndpoint: vi.fn(() => 'https://chat.localhost/api/auth/refresh'), browserSessionEndpoint: (kind: string) => `https://chat.localhost/api/auth/v2/${kind}`, isAdminHost: () => false};
     let interceptor: AuthInterceptorService;
 
     beforeEach(() => {
@@ -81,6 +81,33 @@ describe('AuthInterceptorService connectivity confirmation', () => {
         expect(auth.logout).not.toHaveBeenCalled();
         expect(router.navigate).not.toHaveBeenCalled();
         expect(receivedError).toBe(unauthorized);
+    });
+
+    it('passes code endpoints through without session renewal or logout on invalid codes', () => {
+        const token = new BehaviorSubject({token_type: 'Bearer', access_token: 'old', expires_in: 1});
+        const logout = vi.fn();
+        const restore = vi.fn();
+        const instance = new AuthInterceptorService({token, restore, logout} as never, router as never, pwa as never, host as never);
+        for (const kind of ['login/code/availability', 'login/code/request', 'login/code/verify', 'login/code/fence', 'login/code/restart']) {
+            const request = new HttpRequest('POST', `https://chat.localhost/api/auth/v2/${kind}`, {});
+            const handler = {handle: vi.fn().mockReturnValue(throwError(() => new HttpErrorResponse({status: 401})))};
+            instance.intercept(request, handler).subscribe({error: () => {}});
+            expect(handler.handle).toHaveBeenCalledWith(request);
+        }
+        expect(restore).not.toHaveBeenCalled();
+        expect(logout).not.toHaveBeenCalled();
+    });
+
+    it('does not attach or renew a session for the public availability GET', () => {
+        const token = new BehaviorSubject({token_type: 'Bearer', access_token: 'old', expires_in: 1});
+        const restore = vi.fn();
+        const instance = new AuthInterceptorService({token, restore, logout: vi.fn()} as never, router as never, pwa as never, host as never);
+        const request = new HttpRequest('GET', 'https://chat.localhost/api/auth/v2/login/code/availability', {withCredentials: true});
+        const handler = {handle: vi.fn().mockReturnValue(of(new HttpResponse({status: 200})))};
+        instance.intercept(request, handler).subscribe();
+        expect(handler.handle).toHaveBeenCalledWith(request);
+        expect(request.headers.has('Authorization')).toBe(false);
+        expect(restore).not.toHaveBeenCalled();
     });
 
     it('renews before sending an expired-token mutation without replaying it', () => {

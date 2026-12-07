@@ -18,9 +18,46 @@ import (
 )
 
 type Repository struct {
-	db         *pgxpool.Pool
-	codec      *pushcrypto.Codec
-	vapidKeyID string
+	db                       *pgxpool.Pool
+	codec                    *pushcrypto.Codec
+	vapidKeyID               string
+	otpAccessLifetimeBounded bool
+}
+
+func (r *Repository) ConfigureBrowserCookieAdmission(ctx context.Context, provisional, confirmed, reservations int) error {
+	values := [3]int{provisional, confirmed, reservations}
+	for _, value := range values {
+		if value <= 0 {
+			return errors.New("invalid browser cookie admission limits")
+		}
+	}
+	_, err := r.db.Exec(ctx, `INSERT INTO browser_cookie_admission
+		(singleton,provisional_limit,confirmed_limit,reservation_limit,provisional_count,confirmed_count,reservation_count)
+		SELECT true,$1,$2,$3,
+			(SELECT count(*) FROM browser_cookie_scopes WHERE confirmed_at IS NULL),
+			(SELECT count(*) FROM browser_cookie_scopes WHERE confirmed_at IS NOT NULL),
+			(SELECT count(*) FROM browser_cookie_reservations)+(SELECT count(*) FROM browser_cookie_expired_requests)
+		ON CONFLICT (singleton) DO NOTHING`,
+		provisional, confirmed, reservations)
+	if err != nil {
+		return err
+	}
+	var stored [3]int
+	err = r.db.QueryRow(ctx, `SELECT provisional_limit,confirmed_limit,reservation_limit
+		FROM browser_cookie_admission WHERE singleton=true`).Scan(&stored[0], &stored[1], &stored[2])
+	if err != nil {
+		return err
+	}
+	if stored != values {
+		return errors.New("browser cookie admission limits differ from durable database policy")
+	}
+	return nil
+}
+
+// ConfigureOTPAccessLifetime is called once at startup, before serving. A
+// repository without this guarantee leaves legacy-rotation horizons infinite.
+func (r *Repository) ConfigureOTPAccessLifetime(lifetime time.Duration) {
+	r.otpAccessLifetimeBounded = lifetime > 0 && lifetime <= time.Hour
 }
 
 func NewRepository(db *pgxpool.Pool, codec *pushcrypto.Codec, vapidKeyID ...string) *Repository {
@@ -90,7 +127,7 @@ func (r *Repository) CreateUserWithDevice(ctx context.Context, params applicatio
 		}
 	}
 	if err = tx.QueryRow(ctx, `INSERT INTO users (email, password_hash, display_name, kyc_status, email_verified_at, activation_token_hash, activation_expires_at, activation_token_purpose) VALUES ($1, NULLIF($2, ''), $3, $4, CASE WHEN $5 THEN now() ELSE NULL END, $6, $7, CASE WHEN $8 THEN 'setup' ELSE NULL END) RETURNING id`, params.Email, params.PasswordHash, params.DisplayName, params.KYCStatus, params.EmailVerified, params.SetupTokenHash, nullableSetupExpiry(params.SetupExpiresAt), len(params.SetupTokenHash) > 0).Scan(&userID); err != nil {
-		return uuid.Nil, uuid.Nil, err
+		return uuid.Nil, uuid.Nil, classifyRegistrationError(err)
 	}
 	deviceID, err := ensureDevice(ctx, tx, userID, params.ClientDeviceID, params.DeviceName)
 	if err != nil {
@@ -263,7 +300,10 @@ func (r *Repository) DeleteCurrentPushSubscription(ctx context.Context, userID, 
 
 func lockPushBrowser(ctx context.Context, tx pgx.Tx, userID, browserID, generation uuid.UUID) error {
 	var present bool
-	err := tx.QueryRow(ctx, `SELECT true FROM browser_auth_heads WHERE browser_id=$1 AND generation=$2 AND user_id=$3 AND current_refresh_hash IS NOT NULL FOR UPDATE`, browserID, generation, userID).Scan(&present)
+	err := tx.QueryRow(ctx, `SELECT true FROM browser_auth_heads WHERE browser_id=$1 AND generation=$2 AND user_id=$3
+		AND current_refresh_hash IS NOT NULL
+		AND protocol_epoch=(SELECT epoch FROM browser_session_protocol WHERE singleton FOR SHARE)
+		FOR UPDATE`, browserID, generation, userID).Scan(&present)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.ErrPushSessionRevoked
 	}

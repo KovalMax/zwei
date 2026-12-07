@@ -2,7 +2,7 @@
 
 set -Eeuo pipefail
 
-NAME_PREFIX="${1:-messenger}"
+NAME_PREFIX="${1:-zwei}"
 MODE="${2:-all}"
 if [[ "$MODE" != all && "$MODE" != turn ]]; then
   printf '%s\n' 'Unsupported isolated E2E mode' >&2
@@ -112,6 +112,11 @@ LOCK_ACQUIRED=0
 COMPOSE_FILES=(--env-file .env.dist --env-file .env -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.test.yml -f docker-compose.e2e-parallel.yml)
 if [[ "$MODE" == turn ]]; then COMPOSE_FILES+=(-f docker-compose.e2e-turn.yml); fi
 ASSIGNED_SPECS=("${E2E_CHAT_SPECS[@]}" "${E2E_OTHER_SPECS[@]}")
+
+if ! e2e_spec_assignments_are_unique "${ASSIGNED_SPECS[@]}"; then
+  printf '%s\n' 'Parallel E2E spec assignments contain a duplicate' >&2
+  exit 2
+fi
 
 for spec in "$ROOT_DIR"/e2e/tests/*.spec.ts; do
   filename="${spec##*/}"

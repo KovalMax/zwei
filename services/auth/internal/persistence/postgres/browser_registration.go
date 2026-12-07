@@ -22,6 +22,7 @@ func (r *Repository) RegisterBrowserInvitation(ctx context.Context, p applicatio
 	}
 	defer tx.Rollback(ctx)
 	var oldHash [32]byte
+	var oldFence []byte
 	if current != nil {
 		oldHash = sha256.Sum256([]byte(current.RefreshToken))
 		var owner uuid.UUID
@@ -35,9 +36,12 @@ func (r *Repository) RegisterBrowserInvitation(ctx context.Context, p applicatio
 		if err = lockCurrentBrowserHead(ctx, tx, browser, current.Generation, owner, oldHash[:]); err != nil {
 			return err
 		}
+		if err = tx.QueryRow(ctx, `SELECT otp_fence_id FROM browser_auth_heads WHERE browser_id=$1 AND generation=$2 AND user_id=$3`, browser, current.Generation, owner).Scan(&oldFence); err != nil {
+			return err
+		}
 	}
 	var invitation uuid.UUID
-	err = tx.QueryRow(ctx, `SELECT id FROM invitation_codes WHERE email=$1 AND code_hash=$2 AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at>now() FOR UPDATE`, p.Email, p.InvitationCode).Scan(&invitation)
+	err = tx.QueryRow(ctx, `SELECT id FROM invitation_codes WHERE email=$1 AND code_hash=$2 AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at>clock_timestamp() FOR UPDATE`, p.Email, p.InvitationCode).Scan(&invitation)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.ErrInvitationInvalid
 	}
@@ -46,7 +50,7 @@ func (r *Repository) RegisterBrowserInvitation(ctx context.Context, p applicatio
 	}
 	var userID uuid.UUID
 	if err = tx.QueryRow(ctx, `INSERT INTO users (email,password_hash,display_name,kyc_status,email_verified_at) VALUES ($1,$2,$3,$4,now()) RETURNING id`, p.Email, p.PasswordHash, p.DisplayName, user.KYCActive).Scan(&userID); err != nil {
-		return err
+		return classifyRegistrationError(err)
 	}
 	device, err := ensureDevice(ctx, tx, userID, p.ClientDeviceID, p.DeviceName)
 	if err != nil {
@@ -68,11 +72,42 @@ func (r *Repository) RegisterBrowserInvitation(ctx context.Context, p applicatio
 	if err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, `UPDATE invitation_codes SET redeemed_at=now() WHERE id=$1`, invitation); err != nil {
+	result, err := tx.Exec(ctx, `UPDATE invitation_codes SET redeemed_at=clock_timestamp() WHERE id=$1 AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at>clock_timestamp()`, invitation)
+	if err != nil {
 		return err
+	}
+	if result.RowsAffected() != 1 {
+		return application.ErrInvitationInvalid
 	}
 	if err = issue(session); err != nil {
 		return err
+	}
+	// The generation update clears the head marker. Serialize against the
+	// captured authorizing marker before committing any registration change.
+	if err = lockOTPFenceForMutation(ctx, tx, oldFence); err != nil {
+		return err
+	}
+	// The invitation and both refresh credentials must remain live through the
+	// callback and marker-lock wait; every earlier mutation rolls back otherwise.
+	var invitationLive, newRefreshLive bool
+	if err = tx.QueryRow(ctx, `SELECT expires_at>clock_timestamp(),$2::timestamptz>clock_timestamp() FROM invitation_codes WHERE id=$1`, invitation, expires).Scan(&invitationLive, &newRefreshLive); err != nil {
+		return err
+	}
+	if !invitationLive {
+		return application.ErrInvitationInvalid
+	}
+	if !newRefreshLive {
+		return application.ErrInvalidInput
+	}
+	if current != nil {
+		var oldLive bool
+		err = tx.QueryRow(ctx, `SELECT expires_at>clock_timestamp() FROM sessions WHERE refresh_token_hash=$1`, oldHash[:]).Scan(&oldLive)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !oldLive) {
+			return application.ErrRefreshToken
+		}
+		if err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
 }

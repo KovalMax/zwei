@@ -13,7 +13,7 @@ import (
 
 func TestMessageReplySurvivesRedisEnvelope(t *testing.T) {
 	id := uuid.New()
-	original := MessageChange{Message: messaging.Message{Body: "reply", ReplyToMessageID: &id}}
+	original := MessageChange{Message: messaging.Message{Body: "**reply**", BodyFormat: "basic_v1", ReplyToMessageID: &id}}
 	encoded, err := json.Marshal(original)
 	if err != nil {
 		t.Fatal(err)
@@ -30,7 +30,7 @@ func TestMessageReplySurvivesRedisEnvelope(t *testing.T) {
 	if err := json.Unmarshal(encoded, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Message.ReplyToMessageID == nil || *got.Message.ReplyToMessageID != id {
+	if got.Message.BodyFormat != "basic_v1" || got.Message.Body != "**reply**" || got.Message.ReplyToMessageID == nil || *got.Message.ReplyToMessageID != id {
 		t.Fatalf("reply lost: %s", encoded)
 	}
 	if _, ok := message["quoted_body"]; ok {

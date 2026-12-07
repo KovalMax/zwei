@@ -44,6 +44,19 @@ type BrowserV2Handler struct {
 	bearer        browserBearer
 	registration  browserRegistration
 	passwordSetup browserPasswordSetup
+	otp           browserOTP
+	otpOrigin     string
+	otpEnabled    bool
+}
+
+func (h *BrowserV2Handler) SetLoginOTP(otp browserOTP, chatOrigin string) {
+	h.otp, h.otpOrigin, h.otpEnabled = otp, chatOrigin, otp != nil
+}
+
+// SetLoginOTPRecovery keeps pending-proof fence/restart available during a
+// staged disable while refusing new challenges and verification.
+func (h *BrowserV2Handler) SetLoginOTPRecovery(otp browserOTP, chatOrigin string) {
+	h.otp, h.otpOrigin, h.otpEnabled = otp, chatOrigin, false
 }
 
 func (h *BrowserV2Handler) SetRegistration(registration browserRegistration) {
@@ -65,11 +78,34 @@ func (h *BrowserV2Handler) SetCandidateDiscovery(discovery application.BrowserCa
 
 type browserIdentityKey struct{}
 
+// RequireBrowserV2Epoch retires all v2 browser routes when the authoritative
+// protocol changes. A failed epoch lookup cannot admit a legacy operation.
+func RequireBrowserV2Epoch(next http.Handler, active func(context.Context) (bool, error)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		enabled, err := active(r.Context())
+		if err != nil {
+			errorJSON(w, http.StatusServiceUnavailable, "browser session unavailable")
+			return
+		}
+		if !enabled {
+			clientUpgradeRequired(w)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // Register installs only v2 routes; legacy routes retain their existing behavior.
 func (h *BrowserV2Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/auth/v2/register", h.RegisterAccount)
 	mux.HandleFunc("POST /api/auth/v2/activate/setup", h.CompletePasswordSetup)
 	mux.HandleFunc("POST /api/auth/v2/login", h.Login)
+	mux.HandleFunc("POST /api/auth/v2/login/code/request", h.RequestLoginOTP)
+	mux.HandleFunc("GET /api/auth/v2/login/code/availability", h.LoginOTPAvailability)
+	mux.HandleFunc("POST /api/auth/v2/login/code/verify", h.VerifyLoginOTP)
+	mux.HandleFunc("POST /api/auth/v2/login/code/fence", h.FenceLoginOTP)
+	mux.HandleFunc("POST /api/auth/v2/login/code/restart", h.RestartLoginOTP)
 	mux.HandleFunc("POST /api/auth/v2/refresh", h.Refresh)
 	mux.HandleFunc("POST /api/auth/v2/discovery", h.Discover)
 	mux.HandleFunc("POST /api/auth/v2/continue", h.Continue)
@@ -89,6 +125,10 @@ func (h *BrowserV2Handler) CompletePasswordSetup(w http.ResponseWriter, r *http.
 	if !h.request(w, r, &req) {
 		return
 	}
+	cleanup, ok := h.prepareIndependentCookies(w, r)
+	if !ok {
+		return
+	}
 	if h.passwordSetup == nil {
 		errorJSON(w, http.StatusServiceUnavailable, "password setup unavailable")
 		return
@@ -102,6 +142,7 @@ func (h *BrowserV2Handler) CompletePasswordSetup(w http.ResponseWriter, r *http.
 		errorJSON(w, http.StatusInternalServerError, "could not set password")
 		return
 	}
+	clearUnusedObservedCookies(w, cleanup)
 	writeRefreshCookie(w, uniqueRefreshCookieName(result.Tokens.RefreshToken), result.Tokens.RefreshToken, 30*24*60*60)
 	runtime.WriteJSON(w, http.StatusOK, struct {
 		Status      string `json:"status"`
@@ -224,31 +265,37 @@ func (h *BrowserV2Handler) RegisterAccount(w http.ResponseWriter, r *http.Reques
 	if !h.request(w, r, &req) {
 		return
 	}
-	cookies, ok := h.cookies(w, r)
-	if !ok {
+	independent := false
+	if req.Mode != nil {
+		var mode string
+		if json.Unmarshal(req.Mode, &mode) != nil || mode != "independent" {
+			h.fail(w, application.ErrInvalidInput)
+			return
+		}
+		independent = true
+	}
+	if strings.TrimSpace(req.InvitationCode) != "" && !independent {
+		clientUpgradeRequired(w)
 		return
+	}
+	var cleanup []*http.Cookie
+	if strings.TrimSpace(req.InvitationCode) != "" {
+		var ok bool
+		cleanup, ok = h.prepareIndependentCookies(w, r)
+		if !ok {
+			return
+		}
 	}
 	if h.registration == nil {
 		h.fail(w, errors.New("registration unavailable"))
 		return
 	}
-	var current *application.BrowserCredential
-	var old *http.Cookie
-	var obsolete []*http.Cookie
-	if len(cookies) > 0 && strings.TrimSpace(req.InvitationCode) != "" {
-		credential, selected, err := h.discoverProof(r, cookies)
-		if errors.Is(err, application.ErrNoLiveBrowserHead) {
-			obsolete = cookies
-		} else if err != nil {
-			h.fail(w, err)
+	pending, result, err := h.registration.Register(r.Context(), application.Credentials{Email: req.Email, Password: req.Password, DisplayName: req.DisplayName, DeviceID: req.DeviceID, DeviceName: req.DeviceName, InvitationCode: req.InvitationCode}, nil)
+	if errors.Is(err, application.ErrEmailAlreadyRegistered) {
+		if strings.TrimSpace(req.InvitationCode) == "" {
+			runtime.WriteJSON(w, http.StatusAccepted, map[string]string{"status": "pending"})
 			return
-		} else {
-			current = &credential
-			old = selected
 		}
-	}
-	pending, result, err := h.registration.Register(r.Context(), application.Credentials{Email: req.Email, Password: req.Password, DisplayName: req.DisplayName, DeviceID: req.DeviceID, DeviceName: req.DeviceName, InvitationCode: req.InvitationCode}, current)
-	if uniqueViolation(err) {
 		errorJSON(w, http.StatusConflict, "email already registered")
 		return
 	}
@@ -264,12 +311,8 @@ func (h *BrowserV2Handler) RegisterAccount(w http.ResponseWriter, r *http.Reques
 		runtime.WriteJSON(w, http.StatusAccepted, map[string]string{"status": "pending"})
 		return
 	}
-	for _, cookie := range obsolete {
-		if cookie.Name != uniqueRefreshCookieName(result.Tokens.RefreshToken) {
-			writeRefreshCookie(w, cookie.Name, "", -1)
-		}
-	}
-	h.writeStatus(w, result, old, http.StatusCreated)
+	clearUnusedObservedCookies(w, cleanup)
+	h.writeStatus(w, result, nil, http.StatusCreated)
 }
 
 func (h *BrowserV2Handler) requireBearer(next http.Handler) http.Handler {
@@ -466,11 +509,20 @@ func (h *BrowserV2Handler) Login(w http.ResponseWriter, r *http.Request) {
 		Password   string `json:"password"`
 		DeviceID   string `json:"device_id"`
 		DeviceName string `json:"device_name"`
+		Mode       string `json:"mode"`
 	}
 	if !h.request(w, r, &req) {
 		return
 	}
-	cookies, ok := h.cookies(w, r)
+	if req.Mode == "" {
+		clientUpgradeRequired(w)
+		return
+	}
+	if req.Mode != "independent" {
+		h.fail(w, application.ErrInvalidInput)
+		return
+	}
+	cleanup, ok := h.prepareIndependentCookies(w, r)
 	if !ok {
 		return
 	}
@@ -483,35 +535,22 @@ func (h *BrowserV2Handler) Login(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	var result application.BrowserSessionResult
-	var old *http.Cookie
-	var obsolete []*http.Cookie
-	if len(cookies) == 0 {
-		result, err = h.sessions.Create(r.Context(), application.CreateBrowserSessionCommand{Target: target})
-	} else {
-		var current application.BrowserCredential
-		current, old, err = h.discoverProof(r, cookies)
-		if errors.Is(err, application.ErrNoLiveBrowserHead) {
-			result, err = h.sessions.Create(r.Context(), application.CreateBrowserSessionCommand{Target: target})
-			obsolete = cookies
-		} else if err != nil {
-			h.fail(w, err)
-			return
-		} else {
-			result, err = h.sessions.Replace(r.Context(), application.ReplaceBrowserSessionCommand{Current: current, Target: target})
-		}
-	}
+	result, err := h.sessions.Create(r.Context(), application.CreateBrowserSessionCommand{Target: target})
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	for _, cookie := range obsolete {
-		if cookie.Name != uniqueRefreshCookieName(result.Tokens.RefreshToken) {
-			writeRefreshCookie(w, cookie.Name, "", -1)
-		}
-	}
-	h.write(w, result, old)
+	clearUnusedObservedCookies(w, cleanup)
+	h.write(w, result, nil)
 }
+
+func clientUpgradeRequired(w http.ResponseWriter) {
+	runtime.WriteJSON(w, http.StatusConflict, struct {
+		Error  string `json:"error"`
+		Reason string `json:"reason"`
+	}{"client upgrade required", "client_upgrade_required"})
+}
+
 func (h *BrowserV2Handler) selectProof(w http.ResponseWriter, r *http.Request, req browserSelectors) (application.BrowserCredential, *http.Cookie, bool) {
 	browser, e1 := uuid.Parse(req.BrowserID)
 	generation, e2 := uuid.Parse(req.Generation)

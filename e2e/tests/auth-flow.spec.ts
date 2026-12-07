@@ -173,9 +173,10 @@ async function openProfile(page: Page): Promise<void> {
 
 async function login(page: Page, email: string, value = password): Promise<void> {
   await page.goto('/login');
+  await page.getByRole('button', {name: 'Use password'}).click();
   await input(page, 'email').fill(email);
   await input(page, 'password').fill(value);
-  await page.getByRole('button', {name: 'Sign in'}).click();
+  await page.getByRole('button', {name: /^(Sign in|Start new password session)$/}).click();
 }
 
 test('same-device tabs serialize push enable before account-scoped disable and retain browser subscription', async ({browser}, testInfo) => {
@@ -852,7 +853,10 @@ test('shows every registration and login validation state', async ({page}) => {
   await expect(page.locator('[formControlName="password"]')).toHaveCount(0);
   await page.getByRole('link', {name: 'Sign in'}).click();
   await expect(page.getByRole('heading', {name: 'Sign in to zwei'})).toBeVisible();
-  await expect(page.getByRole('button', {name: 'Sign in'})).toBeDisabled();
+  await expect(page.getByRole('button', {name: 'Send sign-in code'})).toBeDisabled();
+  await expect(input(page, 'password')).toHaveCount(0);
+  await page.getByRole('button', {name: 'Use password'}).click();
+  await expect(page.getByRole('button', {name: /^(Sign in|Start new password session)$/})).toBeDisabled();
   await input(page, 'email').focus();
   await input(page, 'email').blur();
   await input(page, 'password').focus();
@@ -888,7 +892,9 @@ test('keeps login text and fields readable in both themes across the acceptance 
       await page.addInitScript(selectedTheme => localStorage.setItem('zwei_theme', selectedTheme), theme);
       await page.goto('/login');
       await expect(page.getByRole('heading', {name: 'Sign in to zwei'})).toBeVisible();
-      await expect(page.getByRole('button', {name: 'Sign in'})).toBeDisabled();
+      await expect(page.getByRole('button', {name: 'Send sign-in code'})).toBeDisabled();
+      await page.getByRole('button', {name: 'Use password'}).click();
+      await expect(page.getByRole('button', {name: /^(Sign in|Start new password session)$/})).toBeDisabled();
       await expect(page.locator('html')).toHaveClass(new RegExp(`${theme}-theme`));
       await expectNoVisibleNotchSeam(page, '.auth-form', `${theme}/${viewport.width}px initial login fields`);
       const metrics = await page.evaluate(() => {
@@ -1277,6 +1283,7 @@ test('contains auth validation and request-error notices across themes and viewp
       const page = await context.newPage();
       await page.addInitScript(selectedTheme => localStorage.setItem('zwei_theme', selectedTheme), theme);
       await page.goto('/login');
+      await page.getByRole('button', {name: 'Use password'}).click();
       for (const name of ['email', 'password']) {
         await input(page, name).focus();
         await input(page, name).blur();
@@ -1399,9 +1406,10 @@ test('contains auth validation and request-error notices across themes and viewp
         body: JSON.stringify({error: 'Service temporarily unavailable.'}),
       }));
       await page.goto('/login');
+      await page.getByRole('button', {name: 'Use password'}).click();
       await input(page, 'email').fill('reader@example.test');
       await input(page, 'password').fill('ExamplePass123!');
-      await page.getByRole('button', {name: 'Sign in'}).click();
+      await page.getByRole('button', {name: /^(Sign in|Start new password session)$/}).click();
       await expect(page.getByText('Service temporarily unavailable.')).toBeVisible();
       await inspect('login-request-error', true);
       await context.close();
@@ -1445,7 +1453,10 @@ test('registers, rejects duplicate and invalid login, then exposes profile and s
   await input(page, 'lastName').fill('User');
   await input(page, 'nickName').fill('Account User');
   await page.getByRole('button', {name: 'Create account'}).click();
-  await expect(page.getByText('An account with this email already exists. Try signing in instead.')).toBeVisible();
+  await expect(page).toHaveURL(/\/pending$/);
+  await expect(page.getByRole('heading', {name: 'Check your email'})).toBeVisible();
+  await expect(page.getByText('If this email address can be used to set up a Zwei account', {exact: false})).toBeVisible();
+  await expect(page.getByRole('link', {name: 'Sign in'})).toBeVisible();
 
   await login(page, email, 'WrongPassword1!');
   await expect(page.getByText('Email or password is incorrect.')).toBeVisible();
@@ -1675,4 +1686,118 @@ test('registers, rejects duplicate and invalid login, then exposes profile and s
   await page.getByRole('button', {name: 'Account menu'}).click();
   await page.getByRole('menuitem', {name: 'Sign out'}).click();
   await expect(page).toHaveURL(/\/login$/);
+});
+
+test('pending registration confirmation is privacy-neutral and contained across themes and viewports', async ({browser}, testInfo) => {
+  const viewports = [
+    {width: 2560, height: 1440},
+    {width: 1440, height: 900},
+    {width: 1024, height: 900},
+    {width: 390, height: 844},
+  ];
+  for (const theme of ['light', 'dark'] as const) {
+    for (const viewport of viewports) {
+      const context = await browser.newContext({viewport});
+      const page = await context.newPage();
+      await page.addInitScript(selected => localStorage.setItem('zwei_theme', selected), theme);
+      await page.route('**/api/auth/v2/register', route => route.fulfill({
+        status: 202,
+        contentType: 'application/json',
+        body: JSON.stringify({status: 'pending'}),
+      }));
+      await page.goto('/sign-up');
+      await input(page, 'email').fill('same@example.test');
+      await input(page, 'firstName').fill('Test');
+      await input(page, 'lastName').fill('User');
+      await input(page, 'nickName').fill('Privacy Test');
+      await page.getByRole('button', {name: 'Create account'}).click();
+
+      await expect(page).toHaveURL(/\/pending$/);
+      const heading = page.getByRole('heading', {name: 'Check your email'});
+      const signIn = page.getByRole('link', {name: 'Sign in'});
+      await expect(heading).toBeVisible();
+      await expect(page.getByText('If this email address can be used to set up a Zwei account', {exact: false})).toBeVisible();
+      await expect(signIn).toBeVisible();
+      await page.keyboard.press('Tab');
+      await expect(signIn).toBeFocused();
+
+      const geometry = await page.evaluate(() => {
+        const card = document.querySelector<HTMLElement>('.pending-card');
+        const link = document.querySelector<HTMLAnchorElement>('.pending-card a[routerLink="/login"]');
+        const copy = document.querySelector<HTMLElement>('.pending-card .auth-intro p');
+        const heading = document.querySelector<HTMLElement>('#pending-title');
+        if (!card || !link || !copy || !heading) throw new Error('pending confirmation surface is missing');
+        const rect = (element: Element) => {
+          const box = element.getBoundingClientRect();
+          return {left: box.left, right: box.right, top: box.top, bottom: box.bottom};
+        };
+        const luminance = (color: string) => {
+          const channels = color.match(/[\d.]+/g)?.slice(0, 3).map(Number);
+          if (!channels || channels.length !== 3) throw new Error(`unrecognized rendered color: ${color}`);
+          const linear = channels.map(value => {
+            const channel = value / 255;
+            return channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
+          });
+          return linear[0] * .2126 + linear[1] * .7152 + linear[2] * .0722;
+        };
+        const contrast = (foreground: string, background: string) => {
+          const first = luminance(foreground), second = luminance(background);
+          return (Math.max(first, second) + .05) / (Math.min(first, second) + .05);
+        };
+        const cardSurface = getComputedStyle(card).backgroundColor;
+        const linkSurface = getComputedStyle(link).backgroundColor;
+        const focusStyle = getComputedStyle(link);
+        const headingColor = getComputedStyle(heading).color;
+        const linkColor = getComputedStyle(link).color;
+        return {
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight,
+          documentWidth: document.documentElement.scrollWidth,
+          card: rect(card),
+          link: rect(link),
+          linkWidth: link.getBoundingClientRect().width,
+          linkHeight: link.getBoundingClientRect().height,
+          linkTextWrap: getComputedStyle(link).whiteSpace,
+          linkTextFits: link.scrollWidth <= link.clientWidth,
+          copy: rect(copy),
+          darkTheme: document.documentElement.classList.contains('dark-theme'),
+          cardSurface,
+          cardTextContrast: contrast(headingColor, cardSurface),
+          linkTextContrast: contrast(linkColor, linkSurface),
+           focusOutlineStyle: focusStyle.outlineStyle,
+           focusOutlineWidth: Number.parseFloat(focusStyle.outlineWidth),
+           focusOutlineOffset: Number.parseFloat(focusStyle.outlineOffset),
+           focusBoxShadow: focusStyle.boxShadow,
+           focusOutlineContrast: contrast(focusStyle.outlineColor, cardSurface),
+        };
+      });
+      expect(geometry.darkTheme, `${theme}/${viewport.width}: rendered theme`).toBe(theme === 'dark');
+      expect(geometry.documentWidth, `${theme}/${viewport.width}: horizontal overflow`).toBeLessThanOrEqual(geometry.viewportWidth);
+      expect(geometry.card.left, `${theme}/${viewport.width}: card left`).toBeGreaterThanOrEqual(0);
+      expect(geometry.card.right, `${theme}/${viewport.width}: card right`).toBeLessThanOrEqual(geometry.viewportWidth + 1);
+      expect(geometry.card.top, `${theme}/${viewport.width}: card top`).toBeGreaterThanOrEqual(0);
+      expect(geometry.card.bottom, `${theme}/${viewport.width}: card bottom`).toBeLessThanOrEqual(geometry.viewportHeight + 1);
+      expect(geometry.link.left, `${theme}/${viewport.width}: sign-in left`).toBeGreaterThanOrEqual(0);
+      expect(geometry.link.right, `${theme}/${viewport.width}: sign-in right`).toBeLessThanOrEqual(geometry.viewportWidth + 1);
+      expect(geometry.linkWidth, `${theme}/${viewport.width}: sign-in target width`).toBeGreaterThanOrEqual(88);
+      expect(geometry.linkHeight, `${theme}/${viewport.width}: sign-in target height`).toBeGreaterThanOrEqual(44);
+      expect(geometry.linkTextWrap, `${theme}/${viewport.width}: sign-in text does not wrap`).toBe('nowrap');
+      expect(geometry.linkTextFits, `${theme}/${viewport.width}: sign-in text is not clipped`).toBeTruthy();
+      expect(geometry.link.top, `${theme}/${viewport.width}: sign-in separated from confirmation copy`).toBeGreaterThanOrEqual(geometry.copy.bottom + 8);
+      expect(geometry.link.bottom, `${theme}/${viewport.width}: sign-in bottom`).toBeLessThanOrEqual(geometry.viewportHeight + 1);
+      expect(geometry.cardSurface, `${theme}/${viewport.width}: themed card surface`).not.toBe('rgba(0, 0, 0, 0)');
+      expect(geometry.cardTextContrast, `${theme}/${viewport.width}: heading contrast`).toBeGreaterThanOrEqual(4.5);
+      expect(geometry.linkTextContrast, `${theme}/${viewport.width}: sign-in contrast`).toBeGreaterThanOrEqual(4.5);
+       expect(geometry.focusOutlineStyle, `${theme}/${viewport.width}: keyboard focus outline`).toBe('solid');
+       expect(geometry.focusOutlineWidth, `${theme}/${viewport.width}: keyboard focus outline width`).toBeGreaterThanOrEqual(3);
+       expect(geometry.focusOutlineOffset, `${theme}/${viewport.width}: single integrated focus outline`).toBe(0);
+       expect(geometry.focusBoxShadow, `${theme}/${viewport.width}: no second focus ring`).toBe('none');
+       expect(geometry.focusOutlineContrast, `${theme}/${viewport.width}: keyboard focus outline contrast`).toBeGreaterThanOrEqual(3);
+      await page.screenshot({
+        path: testInfo.outputPath(`pending-confirmation-${theme}-${viewport.width}x${viewport.height}.png`),
+        fullPage: false,
+      });
+      await context.close();
+    }
+  }
 });

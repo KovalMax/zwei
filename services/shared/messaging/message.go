@@ -18,6 +18,7 @@ type Message struct {
 	ClientMessageID  string      `json:"client_message_id"`
 	Sequence         int64       `json:"sequence"`
 	Body             string      `json:"body"`
+	BodyFormat       string      `json:"body_format,omitempty"`
 	CreatedAt        time.Time   `json:"created_at"`
 	Kind             string      `json:"kind"`
 	ContentType      string      `json:"content_type"`

@@ -8,6 +8,7 @@ type SendRequest struct {
 	ConversationID   uuid.UUID
 	ClientMessageID  string
 	Body             string
+	BodyFormat       string
 	ContentType      string
 	Mentions         []Mention
 	ReplyToMessageID *uuid.UUID

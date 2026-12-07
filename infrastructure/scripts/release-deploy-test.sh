@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+python3 "$root/infrastructure/scripts/bootstrap-rate-limit-test.py"
 workflow="$root/.github/workflows/release.yml"
 ci="$root/.github/workflows/ci.yml"
 security="$root/.github/workflows/security.yml"
@@ -15,6 +16,24 @@ grep -Fq 'uses: ./.github/workflows/security.yml' "$workflow"
 grep -Fq 'needs: [resolve-source, verify-ci, verify-security]' "$workflow"
 grep -Fq 'needs: [resolve-source, publish]' "$workflow"
 grep -Fq 'release_validation: true' "$workflow"
+grep -Fq 'FRONTEND_AUTH_PROTOCOL: ${{ vars.FRONTEND_AUTH_PROTOCOL }}' "$workflow"
+grep -Fq 'frontend_configuration: ${{ steps.frontend.outputs.configuration }}' "$workflow"
+test "$(grep -Fc 'build-args: FRONTEND_BUILD_CONFIGURATION=${{ needs.resolve-source.outputs.frontend_configuration }}' "$workflow")" -eq 1
+sed -n '/- image: frontend/,/- image: migrator/p' "$workflow" |
+  grep -Fq 'build-args: FRONTEND_BUILD_CONFIGURATION=${{ needs.resolve-source.outputs.frontend_configuration }}'
+grep -Fq 'frontend_configuration: ${{ needs.resolve-source.outputs.frontend_configuration }}' "$workflow"
+grep -Fq -- "--exclude '.browser-auth-v3'" "$workflow"
+grep -Fq 'LABEL io.zwei.frontend-build-configuration="${FRONTEND_BUILD_CONFIGURATION}"' "$root/infrastructure/production/Dockerfile.frontend"
+selector="$root/infrastructure/scripts/release-frontend-configuration.sh"
+test "$(sh "$selector" '')" = production
+test "$(sh "$selector" v2)" = production
+test "$(sh "$selector" v3)" = production,auth-v3
+for invalid in true V3 production,auth-v3 'v3;exit 0'; do
+  if sh "$selector" "$invalid" >/dev/null 2>&1; then
+    echo 'Invalid frontend protocol selector accepted' >&2
+    exit 1
+  fi
+done
 grep -Fq 'type=raw,value=${{ github.event.release.tag_name }}' "$workflow"
 grep -Fq 'type=raw,value=sha-${{ needs.resolve-source.outputs.commit }}' "$workflow"
 grep -q '^  publish:$' "$workflow"
@@ -34,7 +53,7 @@ grep -Fq 'release_validation: true' "$workflow"
 test "$(grep -Fc 'if: inputs.release_validation != true' "$ci")" -eq 3
 grep -Fq 'run: go test -race ./services/...' "$ci"
 grep -Fq 'run: npm test -- --coverage' "$ci"
-grep -Fq 'run: npm run build -- --configuration production' "$ci"
+grep -Fq 'npm run build -- --configuration "$FRONTEND_BUILD_CONFIGURATION"' "$ci"
 grep -Fq 'name: Release and security contract tests' "$ci"
 grep -Fq 'sh infrastructure/scripts/release-deploy-test.sh' "$ci"
 grep -Fq 'sh infrastructure/scripts/release-image-manifest-test.sh' "$ci"
@@ -102,10 +121,13 @@ if [ -n "$FAIL_POINT" ]; then
 fi
 case "$*" in
   *"ps -q --status running"*) [ "${RUNNING:-no}" = no ] || echo still-running ;;
+  "image inspect "*) printf '%s\n' "$FRONTEND_IMAGE_CONFIGURATION" ;;
 esac
 MOCK
 chmod +x "$tmp/bin/docker"
 export PATH="$tmp/bin:$PATH" CALLS="$tmp/calls" FAIL_POINT= RUNNING=no
+export IMAGE_FRONTEND=ghcr.io/test/fixture@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+export FRONTEND_BUILD_CONFIGURATION=production FRONTEND_IMAGE_CONFIGURATION=production AUTH_V3_ACTIVATION_READY=false
 cd "$tmp/deploy"
 
 sh "$root/infrastructure/production/release-deploy.sh" > "$tmp/output" 2>&1
@@ -148,4 +170,35 @@ fi
 ! grep -q ' run .* migrate' "$CALLS"
 tail -1 "$CALLS" | grep -q ' stop frontend auth chat realtime$'
 ! grep -q 'fixture-secret-never-print' "$tmp/output" "$CALLS"
+
+export RUNNING=no FRONTEND_BUILD_CONFIGURATION=production,auth-v3
+: > "$CALLS"
+if sh "$root/infrastructure/production/release-deploy.sh" > "$tmp/output" 2>&1; then
+  echo 'Selected v3 release accepted a v2 image label' >&2
+  exit 1
+fi
+grep -Fq "$IMAGE_FRONTEND" "$CALLS"
+! grep -q ' stop frontend auth chat realtime$' "$CALLS"
+! grep -q ' run .* migrate' "$CALLS"
+test ! -e .browser-auth-v3
+
+export AUTH_V3_ACTIVATION_READY=true FRONTEND_BUILD_CONFIGURATION=production
+: > "$CALLS"
+if sh "$root/infrastructure/production/release-deploy.sh" > "$tmp/output" 2>&1; then
+  echo 'v2 release accepted an activation-ready deployment' >&2
+  exit 1
+fi
+test ! -s "$CALLS"
+
+export FRONTEND_BUILD_CONFIGURATION=production,auth-v3 FRONTEND_IMAGE_CONFIGURATION=production,auth-v3
+sh "$root/infrastructure/production/release-deploy.sh" > "$tmp/output" 2>&1
+test -d .browser-auth-v3
+
+export AUTH_V3_ACTIVATION_READY=false FRONTEND_BUILD_CONFIGURATION=production
+: > "$CALLS"
+if sh "$root/infrastructure/production/release-deploy.sh" > "$tmp/output" 2>&1; then
+  echo 'v2 release accepted a v3-selected deployment' >&2
+  exit 1
+fi
+test ! -s "$CALLS"
 echo 'release deployment checks passed'

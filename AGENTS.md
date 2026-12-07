@@ -43,7 +43,7 @@ Use direct Compose only when a Make target cannot express the required operation
 The canonical Compose files and project are:
 
 ```sh
-docker compose -p messenger \
+docker compose -p zwei \
   -f infrastructure/docker-compose.yml \
   -f infrastructure/docker-compose.override.yml
 ```
@@ -51,11 +51,11 @@ docker compose -p messenger \
 Before browser tests whose source is copied into images for the shared development project:
 
 ```sh
-docker compose -p messenger \
+docker compose -p zwei \
   -f infrastructure/docker-compose.yml \
   -f infrastructure/docker-compose.override.yml \
   build frontend e2e
-docker compose -p messenger \
+docker compose -p zwei \
   -f infrastructure/docker-compose.yml \
   -f infrastructure/docker-compose.override.yml \
   up -d --force-recreate frontend

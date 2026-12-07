@@ -1,6 +1,6 @@
 import {Conversation, DirectConversation, GroupConversation, GroupMember, GroupPeerReadCursor, GroupRole} from './conversation.model';
 import {isValidMessageMentions, Message, MessageHistory, MessageMention} from './message.model';
-import type {MessageReplySendEvent, MessageSendEvent} from './data-provider.service';
+import type {FormattedMessageReplySendEvent, FormattedMessageSendEvent, MessageReplySendEvent, MessageSendEvent} from './data-provider.service';
 
 export interface ConversationWire {
     kind?: 'direct';
@@ -90,6 +90,7 @@ export interface MessageWire {
     sequence: number;
     body: string;
     content_type?: 'text' | 'sticker';
+    body_format?: 'basic_v1';
     mentions?: MessageMentionWire[];
     reply_to_message_id?: string | null;
     created_at: string;
@@ -102,9 +103,13 @@ export function toMessageMentionWires(mentions: readonly MessageMention[]): Mess
     return mentions.map(({userId, start, end}) => ({user_id: userId, start, end}));
 }
 
-export function toMessageSendEvent(requestID: string, conversationID: string, clientMessageID: string, body: string, mentions: readonly MessageMention[], replyToMessageId?: string): MessageSendEvent | MessageReplySendEvent {
+export function toMessageSendEvent(requestID: string, conversationID: string, clientMessageID: string, body: string, mentions: readonly MessageMention[], replyToMessageId?: string, bodyFormat?: 'basic_v1'): MessageSendEvent | MessageReplySendEvent | FormattedMessageSendEvent | FormattedMessageReplySendEvent {
     const wireMentions = toMessageMentionWires(mentions);
     const payload = {conversation_id: conversationID, client_message_id: clientMessageID, body, content_type: 'text' as const, ...(wireMentions.length ? {mentions: wireMentions} : {})};
+    if (bodyFormat) {
+        const formatted = {...payload, body_format: bodyFormat};
+        return replyToMessageId ? {type: 'message.formatted.reply.send', request_id: requestID, payload: {...formatted, reply_to_message_id: replyToMessageId}} : {type: 'message.formatted.send', request_id: requestID, payload: formatted};
+    }
     return replyToMessageId ? {type: 'message.reply.send', request_id: requestID, payload: {...payload, reply_to_message_id: replyToMessageId}} : {type: 'message.send', request_id: requestID, payload};
 }
 
@@ -201,6 +206,7 @@ export function toMessage(item: MessageWire): Message | null {
         sequence: item.sequence,
         body: item.body,
         contentType: item.content_type ?? 'text',
+        ...(item.body_format === 'basic_v1' ? {bodyFormat: 'basic_v1' as const} : {}),
         createdAt: item.created_at,
         kind: item.kind === 'system' ? 'system' : 'user',
         ...(item.reply_to_message_id == null ? {} : {replyToMessageId: item.reply_to_message_id}),

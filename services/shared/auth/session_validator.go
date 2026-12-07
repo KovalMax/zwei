@@ -14,7 +14,7 @@ type sessionVersionReader interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-// SessionValidator verifies that a signed identity belongs to the current session version.
+// SessionValidator verifies the account version and active browser protocol epoch.
 type SessionValidator struct {
 	reader sessionVersionReader
 	secret []byte
@@ -47,8 +47,28 @@ func (v *SessionValidator) Validate(ctx context.Context, identity Identity, requ
 	if identity.BrowserID == uuid.Nil || identity.BrowserGeneration == uuid.Nil {
 		return ErrSessionInvalid
 	}
+	epoch := identity.BrowserEpoch
+	switch epoch {
+	case 0:
+		epoch = BrowserEpochV2
+	case BrowserEpochV3:
+	default:
+		return ErrSessionInvalid
+	}
+	query := `SELECT EXISTS (
+		SELECT 1 FROM users u JOIN browser_auth_heads h ON h.user_id = u.id
+		JOIN browser_session_protocol p ON p.singleton AND p.epoch = h.protocol_epoch
+		WHERE u.id = $1 AND u.session_version = $2 AND h.browser_id = $3 AND h.generation = $4
+		AND h.protocol_epoch = $5 AND h.current_refresh_hash IS NOT NULL
+		AND (h.otp_fence_id IS NULL OR EXISTS (SELECT 1 FROM login_otp_fence_records f
+			WHERE f.challenge_id=h.otp_fence_id AND f.fenced_at IS NULL))`
+	if epoch == BrowserEpochV3 {
+		query += ` AND EXISTS (SELECT 1 FROM sessions s
+			WHERE s.user_id=u.id AND s.refresh_token_hash=h.current_refresh_hash AND s.user_session_version=u.session_version
+			AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp())`
+	}
 	var active bool
-	err := v.reader.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users u JOIN browser_auth_heads h ON h.user_id = u.id WHERE u.id = $1 AND u.session_version = $2 AND h.browser_id = $3 AND h.generation = $4 AND h.current_refresh_hash IS NOT NULL)`, identity.UserID, identity.SessionVersion, identity.BrowserID, identity.BrowserGeneration).Scan(&active)
+	err := v.reader.QueryRow(ctx, query+")", identity.UserID, identity.SessionVersion, identity.BrowserID, identity.BrowserGeneration, epoch).Scan(&active)
 	if err != nil || !active {
 		return ErrSessionInvalid
 	}

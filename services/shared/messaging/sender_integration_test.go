@@ -274,10 +274,10 @@ func TestSenderPersistsAuthorizedMentionsAndReturnsThemOnRetryAndDelivery(t *tes
 		t.Fatalf("insert device: %v", err)
 	}
 	sender := NewSender(db, "mention-persistence-test-key")
-	mentions := []Mention{{UserID: recipientID, Start: 0, End: 4}, {UserID: recipientID, Start: 5, End: 9}}
-	request := SendRequest{SenderID: senderID, ConversationID: conversationID, ClientMessageID: "mention-send", Body: "@hey @hey", ContentType: "text", Mentions: mentions}
+	mentions := []Mention{{UserID: recipientID, Start: 3, End: 7}, {UserID: recipientID, Start: 8, End: 12}}
+	request := SendRequest{SenderID: senderID, ConversationID: conversationID, ClientMessageID: "mention-send", Body: "😀 @hey @hey", BodyFormat: "basic_v1", ContentType: "text", Mentions: mentions}
 	created, wasCreated, err := sender.Send(ctx, request)
-	if err != nil || !wasCreated || len(created.Mentions) != 2 {
+	if err != nil || !wasCreated || len(created.Mentions) != 2 || created.BodyFormat != "basic_v1" {
 		t.Fatalf("send = (%+v, %t, %v), want both mention spans", created, wasCreated, err)
 	}
 	var mentionCiphertext, mentionNonce []byte
@@ -289,17 +289,18 @@ func TestSenderPersistsAuthorizedMentionsAndReturnsThemOnRetryAndDelivery(t *tes
 	}
 	changedRetry := request
 	changedRetry.Mentions = nil
+	changedRetry.BodyFormat = ""
 	replayed, wasCreated, err := sender.Send(ctx, changedRetry)
-	if err != nil || wasCreated || len(replayed.Mentions) != 2 || replayed.Mentions[1].Start != 5 {
+	if err != nil || wasCreated || len(replayed.Mentions) != 2 || replayed.Mentions[1].Start != 8 || replayed.BodyFormat != "basic_v1" || replayed.Body != request.Body {
 		t.Fatalf("idempotent retry = (%+v, %t, %v), want original mention metadata", replayed, wasCreated, err)
 	}
 	request.ClientMessageID = "unauthorized-mention"
-	request.Mentions = []Mention{{UserID: outsiderID, Start: 0, End: 4}}
+	request.Mentions = []Mention{{UserID: outsiderID, Start: 3, End: 7}}
 	if _, wasCreated, err := sender.Send(ctx, request); !errors.Is(err, ErrInvalidMention) || wasCreated {
 		t.Fatalf("unauthorized mention error = %v, created = %t", err, wasCreated)
 	}
 	pending, err := NewDeliveryRepository(db, "mention-persistence-test-key").Pending(ctx, deviceID, 10)
-	if err != nil || len(pending) != 1 || len(pending[0].Mentions) != 2 {
+	if err != nil || len(pending) != 1 || len(pending[0].Mentions) != 2 || pending[0].BodyFormat != "basic_v1" {
 		t.Fatalf("pending delivery = (%+v, %v), want stored mention spans", pending, err)
 	}
 }

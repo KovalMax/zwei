@@ -14,6 +14,35 @@ const uniqueRefreshPrefix = "zwei_refresh_"
 const signedOutCookie = "zwei_signed_out"
 const maxCookieHeaderBytes = 16 * 1024
 
+// Leave space for a 43-byte refresh token and its bound cookie name.
+const independentCookieHeadroom = 128
+
+// Count observed names without interpreting any proof or selecting a head.
+// Independent issuance must not create a session which the next bounded
+// discovery request cannot represent. Malformed or duplicate names count too.
+func independentCookieCapacityAvailable(r *http.Request) bool {
+	size, count := 0, 0
+	for i, header := range r.Header.Values("Cookie") {
+		if i > 0 {
+			size += 2
+		}
+		size += len(header)
+		if size > maxCookieHeaderBytes-independentCookieHeadroom {
+			return false
+		}
+		for _, part := range strings.Split(header, ";") {
+			name, _, ok := strings.Cut(strings.TrimSpace(part), "=")
+			if ok && strings.HasPrefix(strings.TrimSpace(name), uniqueRefreshPrefix) {
+				count++
+			}
+			if count >= application.MaxV2RefreshCandidates {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func uniqueRefreshCookieName(token string) string {
 	hash := sha256.Sum256([]byte(token))
 	return uniqueRefreshPrefix + hex.EncodeToString(hash[:16])

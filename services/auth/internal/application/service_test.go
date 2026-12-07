@@ -232,6 +232,24 @@ func TestBrowserRegistrationCreatesPendingAccount(t *testing.T) {
 	}
 }
 
+func TestBrowserRegistrationDuplicateDoesNotSendSetupEmail(t *testing.T) {
+	duplicate := errors.New("duplicate key value violates unique constraint users_email_key")
+	repository := &fakeRepository{createUserErr: duplicate}
+	registration := NewBrowserRegistration(NewService(repository, fakePasswords{}, fakeTokens{}, time.Minute, time.Hour), nil, nil)
+	email := &fakeEmailSender{}
+	registration.SetPasswordSetupEmail(email, "https://chat.localhost/activate")
+
+	err := registration.RegisterPending(context.Background(), Credentials{
+		Email: "existing@example.test", DisplayName: "Existing", DeviceID: "browser-device",
+	})
+	if !errors.Is(err, duplicate) {
+		t.Fatalf("duplicate registration error = %v, want %v", err, duplicate)
+	}
+	if email.setupCalls != 0 {
+		t.Fatalf("duplicate registration sent %d setup emails", email.setupCalls)
+	}
+}
+
 func TestBrowserRegistrationReturnsEmailDeliveryFailureAfterPersistingSetupCredential(t *testing.T) {
 	repository := &fakeRepository{userID: uuid.New(), deviceID: uuid.New()}
 	registration := NewBrowserRegistration(NewService(repository, fakePasswords{}, fakeTokens{}, time.Minute, time.Hour), nil, nil)
@@ -476,11 +494,12 @@ type fakeRepository struct {
 	pushDeviceID         uuid.UUID
 	pushSessionVersion   int64
 	pushSubscription     PushSubscription
+	createUserErr        error
 }
 
 func (f *fakeRepository) CreateUserWithDevice(_ context.Context, params CreateUserParams) (uuid.UUID, uuid.UUID, error) {
 	f.params = params
-	return f.userID, f.deviceID, nil
+	return f.userID, f.deviceID, f.createUserErr
 }
 func (f *fakeRepository) FindUserByEmail(context.Context, string) (user.User, error) {
 	return f.account, nil

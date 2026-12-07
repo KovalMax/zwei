@@ -24,7 +24,12 @@ export interface PendingRegistrationResponse {
     status: 'pending';
 }
 
-export type RegistrationResponse = Token | ContinuedBrowserSession | PendingRegistrationResponse;
+/** Local result: AuthService has already committed the independent session. */
+export interface AcceptedRegistrationResponse { status: 'session-accepted'; }
+
+export type RegistrationResponse = Token | ContinuedBrowserSession | PendingRegistrationResponse | AcceptedRegistrationResponse;
+
+export type IndependentInvitationRequest = Registration & {password: string; invitation_code: string; mode: 'independent'};
 
 export class RegistrationModel implements Registration {
     constructor(

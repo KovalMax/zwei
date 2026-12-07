@@ -97,8 +97,16 @@ func (r *Repository) CreateBrowserSession(ctx context.Context, browser, generati
 	if actual != version {
 		return application.ErrRefreshToken
 	}
+	if err = createBrowserSessionLocked(ctx, tx, browser, generation, userID, deviceID, hash, version, expires, issue); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// Caller holds the user lock. Shared by credential-specific transactions.
+func createBrowserSessionLocked(ctx context.Context, tx pgx.Tx, browser, generation, userID, deviceID uuid.UUID, hash []byte, version int64, expires time.Time, issue func(user.Session) error) error {
 	var session user.Session
-	err = tx.QueryRow(ctx, `INSERT INTO sessions (user_id, device_id, refresh_token_hash, user_session_version, expires_at)
+	err := tx.QueryRow(ctx, `INSERT INTO sessions (user_id, device_id, refresh_token_hash, user_session_version, expires_at)
         SELECT $1, d.id, $3, $4, $5 FROM devices d WHERE d.id=$2 AND d.user_id=$1 AND d.revoked_at IS NULL
         RETURNING id, user_id, device_id, user_session_version`, userID, deviceID, hash, version, expires).Scan(&session.ID, &session.UserID, &session.DeviceID, &session.SessionVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -117,7 +125,7 @@ func (r *Repository) CreateBrowserSession(ctx context.Context, browser, generati
 	if err = issue(session); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	return nil
 }
 
 func (r *Repository) RotateBrowserSession(ctx context.Context, browser, generation uuid.UUID, hash, next []byte, expires time.Time, issue func(user.Session) error) error {
@@ -138,7 +146,11 @@ func (r *Repository) RotateBrowserSession(ctx context.Context, browser, generati
 		return err
 	}
 	var found bool
-	err = tx.QueryRow(ctx, `SELECT true FROM browser_auth_heads WHERE browser_id=$1 AND generation=$2 AND user_id=$3 AND current_refresh_hash=$4 FOR UPDATE`, browser, generation, id, hash).Scan(&found)
+	var oldFence []byte
+	err = tx.QueryRow(ctx, `SELECT true,h.otp_fence_id FROM browser_auth_heads h
+		JOIN browser_session_protocol p ON p.singleton AND p.epoch=h.protocol_epoch
+		WHERE h.browser_id=$1 AND h.generation=$2 AND h.user_id=$3 AND h.current_refresh_hash=$4 AND h.protocol_epoch=2
+		FOR UPDATE OF h FOR SHARE OF p`, browser, generation, id, hash).Scan(&found, &oldFence)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.ErrRefreshToken
 	}
@@ -146,7 +158,9 @@ func (r *Repository) RotateBrowserSession(ctx context.Context, browser, generati
 		return err
 	}
 	var session user.Session
-	err = tx.QueryRow(ctx, `UPDATE sessions s SET revoked_at=now(), last_used_at=now() FROM users u WHERE s.refresh_token_hash=$1 AND s.user_id=u.id AND s.revoked_at IS NULL AND s.expires_at>now() AND s.user_session_version=u.session_version RETURNING s.id,s.user_id,s.device_id,s.user_session_version`, hash).Scan(&session.ID, &session.UserID, &session.DeviceID, &session.SessionVersion)
+	// Transaction-start now() predates user/head lock waits. Check the actual
+	// database clock at mutation so an expired proof cannot be rotated.
+	err = tx.QueryRow(ctx, `UPDATE sessions s SET revoked_at=clock_timestamp(), last_used_at=clock_timestamp() FROM users u WHERE s.refresh_token_hash=$1 AND s.user_id=u.id AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp() AND $2::timestamptz>clock_timestamp() AND s.user_session_version=u.session_version RETURNING s.id,s.user_id,s.device_id,s.user_session_version`, hash, expires).Scan(&session.ID, &session.UserID, &session.DeviceID, &session.SessionVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.ErrRefreshToken
 	}
@@ -157,11 +171,27 @@ func (r *Repository) RotateBrowserSession(ctx context.Context, browser, generati
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE browser_auth_heads SET current_refresh_hash=$2, updated_at=now() WHERE browser_id=$1`, browser, next)
+	_, err = tx.Exec(ctx, `UPDATE browser_auth_heads SET current_refresh_hash=$2, updated_at=clock_timestamp() WHERE browser_id=$1`, browser, next)
 	if err != nil {
 		return err
 	}
 	if err = issue(session); err != nil {
+		return err
+	}
+	if err = lockOTPFenceForMutation(ctx, tx, oldFence); err != nil {
+		return err
+	}
+	if err = r.markBoundedOTPAccess(ctx, tx); err != nil {
+		return err
+	}
+	// Issuance or intervening writes can wait too. Reject and roll back every
+	// session/head change if either refresh credential expired in flight.
+	var stillValid bool
+	err = tx.QueryRow(ctx, `SELECT expires_at>clock_timestamp() AND $2::timestamptz>clock_timestamp() FROM sessions WHERE refresh_token_hash=$1`, hash, expires).Scan(&stillValid)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !stillValid) {
+		return application.ErrRefreshToken
+	}
+	if err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -219,13 +249,37 @@ func (r *Repository) ReplaceBrowserSession(ctx context.Context, browser, expecte
 	if err = lockCurrentBrowserHead(ctx, tx, browser, expectedGeneration, owner, currentHash); err != nil {
 		return err
 	}
+	var oldFence []byte
+	if err = tx.QueryRow(ctx, `SELECT otp_fence_id FROM browser_auth_heads WHERE browser_id=$1 AND generation=$2 AND user_id=$3`, browser, expectedGeneration, owner).Scan(&oldFence); err != nil {
+		return err
+	}
+	if err = replaceBrowserSessionLocked(ctx, tx, browser, generation, owner, currentHash, userID, deviceID, hash, version, expires, issue); err != nil {
+		return err
+	}
+	if err = lockOTPFenceForMutation(ctx, tx, oldFence); err != nil {
+		return err
+	}
+	// Account switching must not commit after either refresh credential expires.
+	var proofLive bool
+	err = tx.QueryRow(ctx, `SELECT expires_at>clock_timestamp() AND $3::timestamptz>clock_timestamp() FROM sessions WHERE user_id=$1 AND refresh_token_hash=$2`, owner, currentHash, expires).Scan(&proofLive)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !proofLive) {
+		return application.ErrRefreshToken
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// Caller holds both user locks in UUID order and the validated browser head.
+func replaceBrowserSessionLocked(ctx context.Context, tx pgx.Tx, browser, generation, owner uuid.UUID, currentHash []byte, userID, deviceID uuid.UUID, hash []byte, version int64, expires time.Time, issue func(user.Session) error) error {
 	// The validated old session identifies the only registration being retired.
 	// The account lock also serializes this deletion with push enrollment.
-	if _, err = tx.Exec(ctx, `DELETE FROM push_subscriptions WHERE user_id=$1 AND device_id=(SELECT device_id FROM sessions WHERE user_id=$1 AND refresh_token_hash=$2)`, owner, currentHash); err != nil {
+	if _, err := tx.Exec(ctx, `DELETE FROM push_subscriptions WHERE user_id=$1 AND device_id=(SELECT device_id FROM sessions WHERE user_id=$1 AND refresh_token_hash=$2)`, owner, currentHash); err != nil {
 		return err
 	}
 	var session user.Session
-	err = tx.QueryRow(ctx, `INSERT INTO sessions (user_id,device_id,refresh_token_hash,user_session_version,expires_at)
+	err := tx.QueryRow(ctx, `INSERT INTO sessions (user_id,device_id,refresh_token_hash,user_session_version,expires_at)
 		SELECT $1,d.id,$3,$4,$5 FROM devices d WHERE d.id=$2 AND d.user_id=$1 AND d.revoked_at IS NULL
 		RETURNING id,user_id,device_id,user_session_version`, userID, deviceID, hash, version, expires).Scan(&session.ID, &session.UserID, &session.DeviceID, &session.SessionVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -245,14 +299,28 @@ func (r *Repository) ReplaceBrowserSession(ctx context.Context, browser, expecte
 	if err = issue(session); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	return nil
 }
 
 // Caller must first lock the relevant user row. This also rejects a credential
 // invalidated by expiry, account-wide revocation, or a concurrent rotation.
 func lockCurrentBrowserHead(ctx context.Context, tx pgx.Tx, browser, generation, userID uuid.UUID, hash []byte) error {
 	var found bool
-	err := tx.QueryRow(ctx, `SELECT true FROM browser_auth_heads h JOIN sessions s ON s.user_id=h.user_id AND s.refresh_token_hash=h.current_refresh_hash JOIN users u ON u.id=s.user_id WHERE h.browser_id=$1 AND h.generation=$2 AND h.user_id=$3 AND h.current_refresh_hash=$4 AND s.revoked_at IS NULL AND s.expires_at>now() AND s.user_session_version=u.session_version FOR UPDATE OF h`, browser, generation, userID, hash).Scan(&found)
+	err := tx.QueryRow(ctx, `SELECT true FROM browser_auth_heads h
+		JOIN sessions s ON s.user_id=h.user_id AND s.refresh_token_hash=h.current_refresh_hash
+		JOIN users u ON u.id=s.user_id
+		JOIN browser_session_protocol p ON p.singleton AND p.epoch=h.protocol_epoch
+		WHERE h.browser_id=$1 AND h.generation=$2 AND h.user_id=$3 AND h.current_refresh_hash=$4
+		AND h.protocol_epoch=2 AND s.revoked_at IS NULL AND s.user_session_version=u.session_version
+		AND (h.otp_fence_id IS NULL OR EXISTS(SELECT 1 FROM login_otp_fence_records f WHERE f.challenge_id=h.otp_fence_id AND f.fenced_at IS NULL))
+		FOR UPDATE OF h FOR SHARE OF p`, browser, generation, userID, hash).Scan(&found)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return application.ErrRefreshToken
+	}
+	if err != nil {
+		return err
+	}
+	err = tx.QueryRow(ctx, `SELECT true FROM sessions WHERE user_id=$1 AND refresh_token_hash=$2 AND revoked_at IS NULL AND expires_at>clock_timestamp()`, userID, hash).Scan(&found)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.ErrRefreshToken
 	}
@@ -290,8 +358,11 @@ func (r *Repository) logoutBrowserSession(ctx context.Context, browser, generati
 	if err != nil {
 		return err
 	}
-	var refreshHash []byte
-	err = tx.QueryRow(ctx, `SELECT current_refresh_hash FROM browser_auth_heads WHERE browser_id=$1 AND generation=$2 AND user_id=$3 AND current_refresh_hash IS NOT NULL FOR UPDATE`, browser, generation, userID).Scan(&refreshHash)
+	var refreshHash, oldFence []byte
+	err = tx.QueryRow(ctx, `SELECT h.current_refresh_hash,h.otp_fence_id FROM browser_auth_heads h
+		JOIN browser_session_protocol p ON p.singleton AND p.epoch=h.protocol_epoch
+		WHERE h.browser_id=$1 AND h.generation=$2 AND h.user_id=$3 AND h.current_refresh_hash IS NOT NULL AND h.protocol_epoch=2
+		FOR UPDATE OF h FOR SHARE OF p`, browser, generation, userID).Scan(&refreshHash, &oldFence)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.ErrRefreshToken
 	}
@@ -318,6 +389,9 @@ func (r *Repository) logoutBrowserSession(ctx context.Context, browser, generati
 		if err = insertLogoutReceipt(ctx, tx, receiptHash, browser, generation, userID, expiresAt, refreshHash); err != nil {
 			return err
 		}
+	}
+	if err = lockOTPFenceForMutation(ctx, tx, oldFence); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }
@@ -368,6 +442,10 @@ func (r *Repository) logoutBrowserSessionWithProof(ctx context.Context, browser,
 	if err = lockCurrentBrowserHead(ctx, tx, browser, generation, userID, hash); err != nil {
 		return err
 	}
+	var oldFence []byte
+	if err = tx.QueryRow(ctx, `SELECT otp_fence_id FROM browser_auth_heads WHERE browser_id=$1 AND generation=$2 AND user_id=$3`, browser, generation, userID).Scan(&oldFence); err != nil {
+		return err
+	}
 	if _, err = tx.Exec(ctx, `UPDATE users SET session_version=session_version+1, updated_at=now() WHERE id=$1`, userID); err != nil {
 		return err
 	}
@@ -384,6 +462,19 @@ func (r *Repository) logoutBrowserSessionWithProof(ctx context.Context, browser,
 		if err = insertLogoutReceipt(ctx, tx, receipt, browser, generation, userID, expiresAt, hash); err != nil {
 			return err
 		}
+	}
+	if err = lockOTPFenceForMutation(ctx, tx, oldFence); err != nil {
+		return err
+	}
+	// Proof-based account-wide logout must not commit after its authorizing
+	// refresh credential expires during downstream work.
+	var proofLive bool
+	err = tx.QueryRow(ctx, `SELECT expires_at>clock_timestamp() FROM sessions WHERE user_id=$1 AND refresh_token_hash=$2`, userID, hash).Scan(&proofLive)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !proofLive) {
+		return application.ErrRefreshToken
+	}
+	if err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }

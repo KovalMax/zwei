@@ -23,6 +23,19 @@ http:
         average: 1000
         period: 1m
         burst: 1000
+    cookie-bootstrap-rate-limit:
+      rateLimit:
+        # Traefik keys on the transport peer IP (remote address) by default;
+        # do not trust caller-supplied forwarding headers for admission.
+        average: 5
+        period: 1m
+        burst: 10
+    cookie-bootstrap-response-headers:
+      headers:
+        # Traefik's computed retry delay is not an Auth cooldown guarantee.
+        # Keep Retry-After for application-owned OTP responses only.
+        customResponseHeaders:
+          Retry-After: ""
     search-rate-limit:
       rateLimit:
         average: 30
@@ -50,6 +63,13 @@ http:
         users:
           - "kyc-admin:$2y$05$LNCg9fRrfSFLJ4g4NQaLROysAqCNAlxxlE8xiEjE1N/9iCRI8bf06"
   routers:
+    cookie-bootstrap:
+      rule: (Host(`auth.localhost`) || Host(`kyc.localhost`)) && Path(`/api/auth/v3/cookies/bootstrap`)
+      entryPoints: [websecure]
+      service: auth
+      priority: 120
+      tls: {}
+      middlewares: [security-headers, cookie-bootstrap-response-headers, cookie-bootstrap-rate-limit]
     dashboard:
       rule: Host(`traefik.localhost`)
       entryPoints: [websecure]

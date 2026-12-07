@@ -2,7 +2,7 @@
 
 set -eu
 
-NAME_PREFIX="${1:-${APP_NAME:-messenger}}"
+NAME_PREFIX="${1:-${APP_NAME:-zwei}}"
 PROJECT_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 CERT_DIR="$PROJECT_ROOT/infrastructure/traefik-certs"
 mkdir -p "$CERT_DIR"

@@ -16,6 +16,8 @@ services:
 
   frontend:
     ports: !reset []
+    volumes:
+      - e2e-angular-cache:/app/.angular
 
   database:
     ports: !reset []
@@ -49,3 +51,4 @@ services:
 
 volumes:
   e2e-traefik-certs:
+  e2e-angular-cache:

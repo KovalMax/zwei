@@ -293,7 +293,8 @@ test('production service worker renders the login app shell offline without cach
 
     const previousDocumentTime = await page.evaluate(() => performance.timeOrigin);
     await context.setOffline(true);
-    await expect(page.getByRole('status')).toHaveText('You’re offline. Zwei will reconnect when your connection returns.');
+    await expect(page.getByRole('status').filter({hasText: 'You’re offline. Zwei will reconnect when your connection returns.'}))
+      .toHaveText('You’re offline. Zwei will reconnect when your connection returns.');
     const offlineBeforeReload = await page.evaluate(() => ({
       navigatorOnline: navigator.onLine,
       persistedOfflineSignal: sessionStorage.getItem('zwei.pwa.offline'),
@@ -306,7 +307,8 @@ test('production service worker renders the login app shell offline without cach
     await expect.poll(() => page.evaluate(previousTime => performance.timeOrigin !== previousTime, previousDocumentTime)).toBe(true);
     await expect(page.getByRole('heading', {name: 'Sign in to zwei'})).toBeVisible();
     await expect(page).toHaveURL(`${origin}/login`);
-    await expect(page.getByRole('status')).toHaveText('You’re offline. Zwei will reconnect when your connection returns.');
+    await expect(page.getByRole('status').filter({hasText: 'You’re offline. Zwei will reconnect when your connection returns.'}))
+      .toHaveText('You’re offline. Zwei will reconnect when your connection returns.');
     const offlineState = await page.evaluate(() => {
       const banner = document.querySelector<HTMLElement>('.offline-banner');
       const bounds = banner?.getBoundingClientRect();

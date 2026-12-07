@@ -81,12 +81,22 @@ describe('AppNoticeComponent', () => {
         expect(buttonRect.left).toBeGreaterThanOrEqual(noticeRect.left);
         expect(buttonRect.right).toBeLessThanOrEqual(noticeRect.right);
 
-        const lightBorder = getComputedStyle(notice).borderLeftColor;
-        document.body.classList.add('dark-theme');
-        fixture.detectChanges();
-        const darkBorder = getComputedStyle(notice).borderLeftColor;
-        document.body.classList.remove('dark-theme');
-        expect(darkBorder).not.toBe(lightBorder);
+        const themeElements = [document.documentElement, document.body];
+        const originalThemes = themeElements.map(element => ['dark-theme', 'light-theme'].filter(theme => element.classList.contains(theme)));
+        try {
+            for (const element of themeElements) element.classList.remove('dark-theme', 'light-theme');
+            fixture.detectChanges();
+            const lightBorder = getComputedStyle(notice).borderLeftColor;
+            for (const element of themeElements) element.classList.add('dark-theme');
+            fixture.detectChanges();
+            const darkBorder = getComputedStyle(notice).borderLeftColor;
+            expect(darkBorder).not.toBe(lightBorder);
+        } finally {
+            themeElements.forEach((element, index) => {
+                element.classList.remove('dark-theme', 'light-theme');
+                element.classList.add(...originalThemes[index]);
+            });
+        }
         expect(button.getAttribute('type')).toBe('button');
     });
 });

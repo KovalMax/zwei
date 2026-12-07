@@ -15,9 +15,15 @@ type Claims struct {
 	DeviceID          string `json:"device_id,omitempty"`
 	BrowserID         string `json:"browser_id,omitempty"`
 	BrowserGeneration string `json:"browser_generation,omitempty"`
+	BrowserEpoch      int16  `json:"browser_epoch,omitempty"`
 	Purpose           string `json:"purpose,omitempty"`
 	jwt.RegisteredClaims
 }
+
+const (
+	BrowserEpochV2 int16 = 2
+	BrowserEpochV3 int16 = 3
+)
 
 // UnmarshalJSON distinguishes absent legacy claims from explicit null or empty claims.
 func (c *Claims) UnmarshalJSON(data []byte) error {
@@ -35,6 +41,9 @@ func (c *Claims) UnmarshalJSON(data []byte) error {
 	if hasID != hasGeneration || (hasID && (decoded.BrowserID == "" || decoded.BrowserGeneration == "")) {
 		return errors.New("invalid browser binding")
 	}
+	if _, hasEpoch := fields["browser_epoch"]; hasEpoch && (!hasID || decoded.BrowserEpoch != BrowserEpochV3) {
+		return errors.New("invalid browser epoch")
+	}
 	*c = Claims(decoded)
 	return nil
 }
@@ -45,6 +54,8 @@ type Identity struct {
 	DeviceID          string
 	BrowserID         uuid.UUID
 	BrowserGeneration uuid.UUID
+	// Zero denotes a pre-cutover credential with no signed epoch claim.
+	BrowserEpoch int16
 }
 
 func ParseBearer(r *http.Request, secret []byte) (Identity, error) {
@@ -99,7 +110,7 @@ func identityFromClaims(claims *Claims) (Identity, error) {
 	if err != nil {
 		return Identity{}, errors.New("invalid subject")
 	}
-	identity := Identity{UserID: userID, SessionVersion: claims.SessionVersion, DeviceID: claims.DeviceID}
+	identity := Identity{UserID: userID, SessionVersion: claims.SessionVersion, DeviceID: claims.DeviceID, BrowserEpoch: claims.BrowserEpoch}
 	if claims.BrowserID != "" || claims.BrowserGeneration != "" {
 		identity.BrowserID, err = uuid.Parse(claims.BrowserID)
 		if err != nil || identity.BrowserID == uuid.Nil {

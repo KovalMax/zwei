@@ -18,15 +18,16 @@ import (
 )
 
 var (
-	ErrInvalidInput          = errors.New("invalid input")
-	ErrPasswordSetupInvalid  = errors.New("invalid or expired password setup token")
-	ErrCredentials           = errors.New("invalid credentials")
-	ErrRefreshToken          = errors.New("invalid refresh token")
-	ErrAccountInactive       = errors.New("account is not active")
-	ErrPushUnavailable       = errors.New("push subscription unavailable")
-	ErrPushSessionRevoked    = errors.New("push subscription session revoked")
-	ErrPushSubscriptionOwned = errors.New("push subscription already owned")
-	ErrPushSubscriptionLimit = errors.New("push subscription device limit reached")
+	ErrInvalidInput           = errors.New("invalid input")
+	ErrPasswordSetupInvalid   = errors.New("invalid or expired password setup token")
+	ErrCredentials            = errors.New("invalid credentials")
+	ErrRefreshToken           = errors.New("invalid refresh token")
+	ErrAccountInactive        = errors.New("account is not active")
+	ErrPushUnavailable        = errors.New("push subscription unavailable")
+	ErrPushSessionRevoked     = errors.New("push subscription session revoked")
+	ErrPushSubscriptionOwned  = errors.New("push subscription already owned")
+	ErrPushSubscriptionLimit  = errors.New("push subscription device limit reached")
+	ErrEmailAlreadyRegistered = errors.New("email already registered")
 )
 
 type Service struct {

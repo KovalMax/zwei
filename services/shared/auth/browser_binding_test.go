@@ -47,6 +47,40 @@ func TestBrowserBindingClaims(t *testing.T) {
 	}
 }
 
+func TestBrowserEpochClaimRequiresV3AndCompleteBinding(t *testing.T) {
+	secret := []byte("01234567890123456789012345678901")
+	for _, tt := range []struct {
+		name  string
+		epoch any
+		bound bool
+		valid bool
+	}{
+		{"v3", BrowserEpochV3, true, true},
+		{"unbound", BrowserEpochV3, false, false},
+		{"legacy value", 2, true, false},
+		{"unknown", 4, true, false},
+		{"zero", 0, true, false},
+		{"null", nil, true, false},
+		{"string", "3", true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			claims := jwt.MapClaims{"sub": uuid.NewString(), "browser_epoch": tt.epoch}
+			if tt.bound {
+				claims["browser_id"] = uuid.NewString()
+				claims["browser_generation"] = uuid.NewString()
+			}
+			raw, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(secret)
+			if err != nil {
+				t.Fatal(err)
+			}
+			identity, err := ParseBearerHeader("Bearer "+raw, secret)
+			if (err == nil) != tt.valid || (tt.valid && identity.BrowserEpoch != BrowserEpochV3) {
+				t.Fatalf("identity=%+v err=%v", identity, err)
+			}
+		})
+	}
+}
+
 type bindingReader struct {
 	version int64
 	active  bool
@@ -56,10 +90,7 @@ type bindingReader struct {
 
 func (r *bindingReader) QueryRow(_ context.Context, _ string, args ...any) pgx.Row {
 	r.calls++
-	match := true
-	if len(args) == 4 {
-		match = args[1] == r.version
-	}
+	match := len(args) == 5 && args[1] == r.version
 	return bindingRow{r, match}
 }
 

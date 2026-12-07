@@ -1,10 +1,13 @@
-package email_test
+package email
 
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -12,14 +15,14 @@ import (
 	"mime/multipart"
 	"mime/quotedprintable"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/mail"
 	"net/textproto"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/KovalMax/zwei/services/auth/internal/infrastructure/email"
 )
 
 func TestSMTPDeliversBrandedAccountEmails(t *testing.T) {
@@ -27,13 +30,13 @@ func TestSMTPDeliversBrandedAccountEmails(t *testing.T) {
 	const name = `Zoë & <b>"Z"</b>`
 	for _, tt := range []struct {
 		name, subject, heading, action, link, purpose, expiry, detail string
-		send                                                          func(context.Context, *email.SMTP, string) error
+		send                                                          func(context.Context, *SMTP, string) error
 	}{
 		{
 			name: "activation", subject: "Activate your Zwei account", heading: "Activate your account",
 			action: "Activate account", link: "https://chat.example.test/activate?token=test%2Fvalue",
 			purpose: "Your Zwei account has been approved.", expiry: "This link expires in 72 hours.",
-			send: func(ctx context.Context, s *email.SMTP, link string) error {
+			send: func(ctx context.Context, s *SMTP, link string) error {
 				return s.SendActivation(ctx, recipient, name, link)
 			},
 		},
@@ -42,7 +45,7 @@ func TestSMTPDeliversBrandedAccountEmails(t *testing.T) {
 			action: "Set password", link: "https://chat.example.test/activate#setup=test_value",
 			purpose: "Choose a password to finish setting up your Zwei account.", expiry: "This link expires in 72 hours.",
 			detail: "Completing password setup activates your account and signs you in automatically.",
-			send: func(ctx context.Context, s *email.SMTP, link string) error {
+			send: func(ctx context.Context, s *SMTP, link string) error {
 				return s.SendPasswordSetup(ctx, recipient, name, link)
 			},
 		},
@@ -50,14 +53,14 @@ func TestSMTPDeliversBrandedAccountEmails(t *testing.T) {
 			name: "invitation", subject: "Your Zwei invitation", heading: "You’re invited to Zwei",
 			action: "Create account", link: "https://chat.example.test/sign-up?invite=1&code=test%2Bvalue%3D",
 			purpose: "You have been invited to Zwei.", expiry: "This invitation expires in 7 days.",
-			send: func(ctx context.Context, s *email.SMTP, link string) error {
+			send: func(ctx context.Context, s *SMTP, link string) error {
 				return s.SendInvitation(ctx, recipient, link)
 			},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			host, port, delivered := captureSMTP(t, "")
-			sender := email.NewSMTP(host, port, "noreply@example.test", "", "")
+			sender := NewSMTP(host, port, "noreply@example.test", "", "")
 			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 			defer cancel()
 			if err := tt.send(ctx, sender, tt.link); err != nil {
@@ -157,13 +160,53 @@ func TestSMTPDeliversBrandedAccountEmails(t *testing.T) {
 	}
 }
 
+func TestSMTPDeliversBrandedLoginCode(t *testing.T) {
+	host, port, delivered := captureSMTP(t, "")
+	sender := NewSMTP(host, port, "noreply@example.test", "", "")
+	// The loopback fake stands in for the explicitly configured Mailpit relay.
+	sender.host = "mailpit"
+	if err := sender.EnableLocalMailpitLogin(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sender.SendLoginCode(t.Context(), "recipient@example.test", "00123456"); err != nil {
+		t.Fatal(err)
+	}
+	message, err := mail.ReadMessage(strings.NewReader((<-delivered).data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if message.Header.Get("Subject") != "Your Zwei sign-in code" {
+		t.Fatal("unexpected subject")
+	}
+	alternative := multipart.NewReader(message.Body, mediaParams(t, message.Header.Get("Content-Type"), "multipart/alternative")["boundary"])
+	plain := textPart(t, alternative, "text/plain")
+	relatedPart := nextPart(t, alternative)
+	related := multipart.NewReader(relatedPart, mediaParams(t, relatedPart.Header.Get("Content-Type"), "multipart/related")["boundary"])
+	htmlBody := textPart(t, related, "text/html")
+	for _, body := range []string{plain, htmlBody} {
+		for _, want := range []string{"00123456", "10 minutes", "If you did not request"} {
+			if !strings.Contains(body, want) {
+				t.Fatal("login code email missing expected content")
+			}
+		}
+	}
+	if !strings.Contains(htmlBody, ">Zwei<") || !strings.Contains(htmlBody, "cid:") || strings.Contains(htmlBody, "<a ") {
+		t.Fatal("login email must use the branded template without an action link")
+	}
+	for _, code := range []string{"123", "1234567\n", "１２３４５６７８"} {
+		if err := sender.SendLoginCode(t.Context(), "recipient@example.test", code); err == nil {
+			t.Fatal("accepted malformed login code")
+		}
+	}
+}
+
 func TestSMTPRejectsHeaderInjectionWithoutDialing(t *testing.T) {
 	for _, tt := range []struct{ name, from, to, want string }{
 		{"sender", "sender@example.test\r\nBcc: victim@example.test", "recipient@example.test", "invalid email sender"},
 		{"recipient", "sender@example.test", "recipient@example.test\r\nBcc: victim@example.test", "invalid email recipient"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			sender := email.NewSMTP("127.0.0.1", "0", tt.from, "", "")
+			sender := NewSMTP("127.0.0.1", "0", tt.from, "", "")
 			err := sender.SendInvitation(t.Context(), tt.to, "https://chat.example.test/sign-up?invite=1&code=test")
 			if err == nil || err.Error() != tt.want {
 				t.Fatal("expected a safe validation error before dialing")
@@ -174,7 +217,7 @@ func TestSMTPRejectsHeaderInjectionWithoutDialing(t *testing.T) {
 
 func TestSMTPDoesNotExposeRejectionText(t *testing.T) {
 	host, port, _ := captureSMTP(t, "private SMTP reply with sensitive details")
-	sender := email.NewSMTP(host, port, "noreply@example.test", "", "")
+	sender := NewSMTP(host, port, "noreply@example.test", "", "")
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
 	err := sender.SendInvitation(ctx, "recipient@example.test", "https://chat.example.test/sign-up?invite=1&code=test")
@@ -183,8 +226,189 @@ func TestSMTPDoesNotExposeRejectionText(t *testing.T) {
 	}
 }
 
+func TestSMTPCancellationInterruptsStalledNetwork(t *testing.T) {
+	for _, stage := range []string{"greeting", "data"} {
+		t.Run(stage, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			ready := make(chan struct{})
+			go func() {
+				c, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				defer c.Close()
+				p := textproto.NewConn(c)
+				if stage == "data" {
+					_ = p.PrintfLine("220 test")
+					_, _ = p.ReadLine()
+					_ = p.PrintfLine("250 test")
+					_, _ = p.ReadLine()
+					_ = p.PrintfLine("250 ok")
+					_, _ = p.ReadLine()
+					_ = p.PrintfLine("250 ok")
+					_, _ = p.ReadLine()
+					_ = p.PrintfLine("354 continue")
+					for {
+						line, e := p.ReadLine()
+						if e != nil || line == "." {
+							break
+						}
+					}
+				}
+				close(ready)
+				_, _ = p.ReadLine()
+			}()
+			host, port, _ := net.SplitHostPort(listener.Addr().String())
+			sender := NewSMTP(host, port, "sender@example.test", "", "")
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() {
+				done <- sender.SendInvitation(ctx, "recipient@example.test", "https://chat.example.test/sign-up")
+			}()
+			select {
+			case <-ready:
+			case <-time.After(time.Second):
+				t.Fatal("SMTP stage not reached")
+			}
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancel: %v", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("SMTP remained blocked")
+			}
+		})
+	}
+}
+
+func TestLoginSMTPRequiresAuthenticatedTLSBeforeMail(t *testing.T) {
+	if err := NewSMTP("127.0.0.1", "0", "sender@example.test", "", "").SendLoginCode(t.Context(), "recipient@example.test", "12345678"); err == nil {
+		t.Fatal("unauthenticated production relay accepted")
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	commands := make(chan string, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			commands <- "accept failed"
+			return
+		}
+		defer conn.Close()
+		p := textproto.NewConn(conn)
+		_ = p.PrintfLine("220 test")
+		_, _ = p.ReadLine()
+		_ = p.PrintfLine("250 no-tls")
+		line, _ := p.ReadLine()
+		commands <- line
+	}()
+	host, port, _ := net.SplitHostPort(listener.Addr().String())
+	sender := NewSMTP(host, port, "sender@example.test", "user", "password")
+	if err := sender.SendLoginCode(t.Context(), "recipient@example.test", "12345678"); err == nil {
+		t.Fatal("plaintext relay accepted")
+	}
+	if cmd := <-commands; strings.HasPrefix(cmd, "MAIL") || strings.HasPrefix(cmd, "DATA") {
+		t.Fatal("sent mail before TLS")
+	}
+	if err := sender.EnableLocalMailpitLogin(); err == nil {
+		t.Fatal("non-Mailpit exception accepted")
+	}
+}
+
+func TestLoginSMTPVerifiesTLSAndAuthenticatesBeforeDelivery(t *testing.T) {
+	for _, trusted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("trusted=%t", trusted), func(t *testing.T) {
+			fixture := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+			serverTLS, certificate := fixture.TLS.Clone(), fixture.Certificate()
+			fixture.Close()
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			result := make(chan string, 1)
+			go func() {
+				c, err := listener.Accept()
+				if err != nil {
+					result <- "accept"
+					return
+				}
+				defer c.Close()
+				_ = c.SetDeadline(time.Now().Add(4 * time.Second))
+				p := textproto.NewConn(c)
+				_ = p.PrintfLine("220 test")
+				_, _ = p.ReadLine()
+				_ = p.PrintfLine("250-test\r\n250 STARTTLS")
+				line, _ := p.ReadLine()
+				if line != "STARTTLS" {
+					result <- "missing starttls"
+					return
+				}
+				_ = p.PrintfLine("220 begin")
+				secured := tls.Server(c, serverTLS)
+				if err := secured.Handshake(); err != nil {
+					result <- "rejected certificate"
+					return
+				}
+				p = textproto.NewConn(secured)
+				_, _ = p.ReadLine()
+				_ = p.PrintfLine("250-test\r\n250 AUTH PLAIN")
+				line, _ = p.ReadLine()
+				if !strings.HasPrefix(line, "AUTH PLAIN ") {
+					result <- "missing authentication"
+					return
+				}
+				_ = p.PrintfLine("235 authenticated")
+				for _, prefix := range []string{"MAIL FROM:", "RCPT TO:", "DATA"} {
+					line, _ = p.ReadLine()
+					if !strings.HasPrefix(line, prefix) {
+						result <- "bad envelope"
+						return
+					}
+					if prefix == "DATA" {
+						_ = p.PrintfLine("354 continue")
+					} else {
+						_ = p.PrintfLine("250 ok")
+					}
+				}
+				if _, err := p.ReadDotBytes(); err != nil {
+					result <- "bad data"
+					return
+				}
+				_ = p.PrintfLine("250 queued")
+				_, _ = p.ReadLine()
+				_ = p.PrintfLine("221 bye")
+				result <- "delivered"
+			}()
+			host, port, _ := net.SplitHostPort(listener.Addr().String())
+			sender := NewSMTP(host, port, "sender@example.test", "user", "password")
+			if trusted {
+				sender.rootCAs = x509.NewCertPool()
+				sender.rootCAs.AddCert(certificate)
+			}
+			err = sender.SendLoginCode(t.Context(), "recipient@example.test", "12345678")
+			outcome := <-result
+			if trusted && (err != nil || outcome != "delivered") {
+				t.Fatalf("secure delivery: %v %s", err, outcome)
+			}
+			if !trusted && (err == nil || outcome != "rejected certificate") {
+				t.Fatalf("untrusted TLS accepted: %v %s", err, outcome)
+			}
+		})
+	}
+}
+
 func TestSMTPRejectsInvalidActionLinkWithoutExposingIt(t *testing.T) {
-	sender := email.NewSMTP("127.0.0.1", "0", "noreply@example.test", "", "")
+	sender := NewSMTP("127.0.0.1", "0", "noreply@example.test", "", "")
 	for _, link := range []string{
 		"javascript:confidential_value",
 		"https://chat.example.test/activate#setup=confidential_value\r\n",

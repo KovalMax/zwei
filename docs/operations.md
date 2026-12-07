@@ -22,10 +22,15 @@ make -C infrastructure frontend-test
 make frontend-build
 make e2e-one SPEC=tests/chat-flow.spec.ts TEST='direct messaging'
 make e2e-parallel
+E2E_FRONTEND_CONFIGURATION=e2e-auth-v3 \
+E2E_V3_PRODUCTION_APP=/absolute/path/to/dist/messenger/browser \
+  make e2e-v3-artifact
 make e2e-turn
 ```
 
 `make e2e` and `make e2e-one` use the shared development Compose project, reset the reserved E2E database and Redis DB, and temporarily stop/recreate development auth/chat/realtime. Do not run them while relying on those services. `make e2e-parallel` uses two isolated disposable Compose projects and does not reset the development stack. Preserve and inspect artifacts in `e2e/test-results/` after browser runs. See `AGENTS.md` for the full local test lifecycle.
+
+`make e2e-v3-artifact` runs only the focused auth-v3 cutover and release-artifact specs in one uniquely named disposable Compose project. It requires `E2E_FRONTEND_CONFIGURATION=e2e-auth-v3` and an absolute `E2E_V3_PRODUCTION_APP` directory containing the selected production browser artifact (`index.html`); that directory is mounted read-only into the runner. Its database, Redis, volumes, network, and cleanup are scoped to that project, never the `zwei` development project. Run only after the engineers have cleared the known browser failures and QA is ready to coordinate the acceptance run.
 
 ## GitHub checks and first release
 

@@ -40,6 +40,7 @@ const (
 	signalLimit           = 240
 	connectionBudgetTTL   = 90 * time.Second
 	connectionBudgetLimit = 8
+	presenceLookupBatch   = 512
 )
 
 type Change struct {
@@ -172,21 +173,24 @@ func (c *PresenceCoordinator) Disconnect(ctx context.Context, userID uuid.UUID, 
 
 func (c *PresenceCoordinator) Online(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]bool, error) {
 	// Online answers are user-scoped aggregates, not per-device connection status.
-	pipe := c.client.Pipeline()
-	commands := make([]*redis.Cmd, len(userIDs))
-	for index, userID := range userIDs {
-		commands[index] = pipe.Eval(ctx, countScript, []string{presenceSetKey(userID)}, "")
-	}
-	if _, err := pipe.Exec(ctx); err != nil {
-		return nil, err
-	}
 	online := make(map[uuid.UUID]bool, len(userIDs))
-	for index, userID := range userIDs {
-		count, err := commands[index].Int()
-		if err != nil {
+	for start := 0; start < len(userIDs); start += presenceLookupBatch {
+		end := min(start+presenceLookupBatch, len(userIDs))
+		pipe := c.client.Pipeline()
+		commands := make([]*redis.Cmd, end-start)
+		for index, userID := range userIDs[start:end] {
+			commands[index] = pipe.Eval(ctx, countScript, []string{presenceSetKey(userID)}, "")
+		}
+		if _, err := pipe.Exec(ctx); err != nil {
 			return nil, err
 		}
-		online[userID] = count > 0
+		for index, userID := range userIDs[start:end] {
+			count, err := commands[index].Int()
+			if err != nil {
+				return nil, err
+			}
+			online[userID] = count > 0
+		}
 	}
 	return online, nil
 }
@@ -197,6 +201,21 @@ func (c *PresenceCoordinator) Publish(ctx context.Context, userID uuid.UUID, onl
 		return err
 	}
 	return c.client.Publish(ctx, presenceChannel, payload).Err()
+}
+
+// PublishPresenceIfCurrent fences delayed transitions against the current
+// global socket leases in the same Redis operation as publication.
+func (c *PresenceCoordinator) PublishPresenceIfCurrent(ctx context.Context, userID uuid.UUID, online bool) (bool, error) {
+	payload, err := json.Marshal(Change{Source: c.instanceID, UserID: userID, Online: online})
+	if err != nil {
+		return false, err
+	}
+	want := 0
+	if online {
+		want = 1
+	}
+	result, err := c.client.Eval(ctx, publishPresenceIfCurrentScript, []string{presenceSetKey(userID)}, want, presenceChannel, payload).Int()
+	return result == 1, err
 }
 
 func (c *PresenceCoordinator) PublishConversation(ctx context.Context, conversationID uuid.UUID, userIDs []uuid.UUID) error {
@@ -445,5 +464,7 @@ const connectScript = `redis.call('SET', KEYS[2], '1', 'EX', ARGV[2]); redis.cal
 const renewPresenceScript = `if redis.call('EXISTS', KEYS[2]) == 1 then redis.call('SADD', KEYS[1], ARGV[1]); redis.call('EXPIRE', KEYS[2], ARGV[2]) end; return 1`
 const disconnectScript = `redis.call('DEL', KEYS[2]); redis.call('SREM', KEYS[1], ARGV[1]); local count = 0; for _, member in ipairs(redis.call('SMEMBERS', KEYS[1])) do if redis.call('EXISTS', string.sub(KEYS[1], 1, -1) .. ':' .. member) == 1 then count = count + 1 else redis.call('SREM', KEYS[1], member) end end; if count == 0 then return 1 end; return 0`
 const countScript = `local count = 0; for _, member in ipairs(redis.call('SMEMBERS', KEYS[1])) do if redis.call('EXISTS', KEYS[1] .. ':' .. member) == 1 then count = count + 1 else redis.call('SREM', KEYS[1], member) end end; return count`
+
+const publishPresenceIfCurrentScript = `local count = 0; for _, member in ipairs(redis.call('SMEMBERS', KEYS[1])) do if redis.call('EXISTS', KEYS[1] .. ':' .. member) == 1 then count = count + 1 else redis.call('SREM', KEYS[1], member) end end; local online = 0; if count > 0 then online = 1 end; if online ~= tonumber(ARGV[1]) then return 0 end; redis.call('PUBLISH', ARGV[2], ARGV[3]); return 1`
 const rateLimitScript = `local count = redis.call('INCR', KEYS[1]); if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end; if count <= tonumber(ARGV[2]) then return 1 end; return 0`
 const connectionBudgetScript = `local now = tonumber(ARGV[1]); redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now); if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[3]) then return 0 end; redis.call('ZADD', KEYS[1], now + tonumber(ARGV[2]), ARGV[4]); redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]) * 2); return 1`

@@ -27,6 +27,17 @@ source "$SCRIPT_DIR/e2e-env.sh"
 E2E_PHASE="local E2E target validation"
 validate_local_e2e_targets "$SCRIPT_DIR/../.env"
 
+case "${E2E_FRONTEND_CONFIGURATION:-e2e}" in
+  e2e) ;;
+  e2e-auth-v3)
+    if [[ "$TEST_SCRIPT" != test || "$SPEC" != tests/auth-v3-cutover.spec.ts ]]; then
+      printf '%s\n' 'The v3 browser build is only supported for the focused auth-v3 cutover spec' >&2
+      exit 2
+    fi
+    ;;
+  *) printf '%s\n' 'Unsupported E2E frontend configuration' >&2; exit 2 ;;
+esac
+
 case "$TEST_SCRIPT" in
   test|parallel-group) ;;
   baseline)
@@ -136,6 +147,9 @@ done
 
 restore_application_services() {
   "${COMPOSE[@]}" up -d --force-recreate auth chat realtime >/dev/null
+  if [[ "${E2E_FRONTEND_CONFIGURATION:-e2e}" == e2e-auth-v3 ]]; then
+    "${COMPOSE[@]}" up -d --force-recreate frontend >/dev/null
+  fi
 }
 
 wait_for_browser_routes() {

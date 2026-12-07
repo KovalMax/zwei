@@ -1,4 +1,4 @@
-import {ChangeDetectorRef, Component} from '@angular/core';
+import {ChangeDetectorRef, Component, OnDestroy} from '@angular/core';
 import {ActivatedRoute, Router} from '@angular/router';
 import {FormGroup} from '@angular/forms';
 import {RegistrationForm, RegistrationModel, PendingRegistrationResponse} from './registration.model';
@@ -8,6 +8,7 @@ import {finalize} from 'rxjs/operators';
 import {ControlsOf} from '../shared/model/controlOf';
 import {AuthService} from '../auth/auth.service';
 import {AuthCookieLockUnavailableError} from '../auth/auth-cookie-lock.service';
+import {browserSessionErrorMessage} from '../auth/browser-session-error';
 
 @Component({
     standalone: false,
@@ -15,11 +16,12 @@ import {AuthCookieLockUnavailableError} from '../auth/auth-cookie-lock.service';
     templateUrl: './registration.component.html',
     styleUrls: ['./registration.component.css']
 })
-export class RegistrationComponent {
+export class RegistrationComponent implements OnDestroy {
     public isLoading = false;
     public readonly isInvitation: boolean;
     public errorMessage = '';
     public registrationForm: FormGroup<ControlsOf<RegistrationForm>>;
+    private readonly operationAbort = new AbortController();
 
     constructor(
         private service: RegistrationService,
@@ -33,7 +35,7 @@ export class RegistrationComponent {
     }
 
     public onSubmit(): void {
-        if (this.registrationForm.invalid) {
+        if (this.isLoading || this.registrationForm.invalid) {
             this.registrationForm.updateValueAndValidity();
 
             return;
@@ -52,21 +54,24 @@ export class RegistrationComponent {
         }
 
         this.isLoading = true;
-        this.service.registration(model)
+        this.service.registration(model, this.operationAbort.signal)
             .pipe(finalize(() => this.isLoading = false))
             .subscribe({
                  next: token => {
+                      if (this.operationAbort.signal.aborted) return;
                       this.errorMessage = '';
                       if (this.isPendingResponse(token)) {
                           void this.router.navigate(['pending']);
                           return;
                       }
-                      this.authService.acceptToken(token);
+                      if (!('status' in token && token.status === 'session-accepted')) this.authService.acceptToken(token);
                       void this.router.navigate([this.authService.defaultAuthenticatedRoute()]);
                  },
-                error: (error: RegistrationErrorResponse | AuthCookieLockUnavailableError) => this.showError(error instanceof AuthCookieLockUnavailableError ? error.message : this.registrationErrorMessage(error)),
+                error: (error: RegistrationErrorResponse | AuthCookieLockUnavailableError) => { if (!this.operationAbort.signal.aborted) this.showError(error instanceof AuthCookieLockUnavailableError ? error.message : this.registrationErrorMessage(error)); },
             });
     }
+
+    public ngOnDestroy(): void { this.operationAbort.abort(); }
 
     public get email() {
         return this.registrationForm.controls.email;
@@ -99,6 +104,8 @@ export class RegistrationComponent {
     }
 
     private registrationErrorMessage(error: RegistrationErrorResponse): string {
+        const protocolMessage = browserSessionErrorMessage(error?.status, error?.error);
+        if (protocolMessage) return protocolMessage;
         if (error?.status === 409) {
             return 'An account with this email already exists. Try signing in instead.';
         }
