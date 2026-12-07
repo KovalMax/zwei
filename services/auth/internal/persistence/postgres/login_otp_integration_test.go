@@ -4743,6 +4743,10 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 		if _, err := lock.Exec(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, userA); err != nil {
 			t.Fatal(err)
 		}
+		var lockAPID int
+		if err := lock.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&lockAPID); err != nil {
+			t.Fatal(err)
+		}
 		crypto, err := otp.NewPrimitives(bytes.Repeat([]byte{74}, 32), bytes.Repeat([]byte{75}, 32))
 		if err != nil {
 			t.Fatal(err)
@@ -4799,20 +4803,9 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 		if proofA == "" {
 			t.Fatal("missing proof")
 		}
-		deadline := time.Now().Add(2 * time.Second)
-		for {
-			var blocked bool
-			if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%SELECT id,session_version,NOT is_admin%FROM users%')`).Scan(&blocked); err != nil {
-				t.Fatal(err)
-			}
-			if blocked {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("worker A did not wait for locked account")
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
+		// The dispatcher bounds each preparation worker to five seconds. Start
+		// unrelated issuance and verification before waiting on worker A so both
+		// account-lock waits can be observed within that bounded window.
 		challenge, proof, err := service.Request(quick, emailB, "198.51.100.102", "device-one", "")
 		if err != nil {
 			t.Fatalf("independent request B blocked: %v", err)
@@ -4839,6 +4832,10 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 		if _, err = lockB.Exec(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, userB); err != nil {
 			t.Fatal(err)
 		}
+		var lockBPID int
+		if err := lockB.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&lockBPID); err != nil {
+			t.Fatal(err)
+		}
 		type verification struct {
 			result application.BrowserSessionResult
 			err    error
@@ -4848,13 +4845,15 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 			result, err := service.Verify(quick, challenge, proof, codeB, "198.51.100.122", "device-one", "Browser", nil)
 			verifyPending <- verification{result, err}
 		}()
-		deadline = time.Now().Add(5 * time.Second)
-		waiters := 0
+		deadline := time.Now().Add(5 * time.Second)
+		waiters, waitingOnA, waitingOnB := 0, 0, 0
 		activeSessions := "[]"
 		for {
 			var activity string
 			if err := pool.QueryRow(ctx, `
 				SELECT count(*) FILTER (WHERE wait_event_type='Lock' AND query LIKE '%SELECT id,session_version,NOT is_admin%FROM users%'),
+					count(*) FILTER (WHERE wait_event_type='Lock' AND query LIKE '%SELECT id,session_version,NOT is_admin%FROM users%' AND $1=ANY(pg_blocking_pids(pid))),
+					count(*) FILTER (WHERE wait_event_type='Lock' AND query LIKE '%SELECT id,session_version,NOT is_admin%FROM users%' AND $2=ANY(pg_blocking_pids(pid))),
 					COALESCE((SELECT json_agg(json_build_object(
 						'pid',a.pid,'state',a.state,'wait_event_type',a.wait_event_type,'wait_event',a.wait_event,
 						'query',left(a.query,240),'blocking_pids',pg_blocking_pids(a.pid)) ORDER BY a.pid)
@@ -4862,23 +4861,23 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 						WHERE a.application_name='otp-lock-integration' AND a.pid<>pg_backend_pid()
 							AND a.datname=current_database() AND a.state<>'idle'), '[]'::json)::text
 				FROM pg_stat_activity
-				WHERE datname=current_database() AND application_name='otp-lock-integration'`).Scan(&waiters, &activity); err != nil {
+				WHERE datname=current_database() AND application_name='otp-lock-integration'`, lockAPID, lockBPID).Scan(&waiters, &waitingOnA, &waitingOnB, &activity); err != nil {
 				t.Fatal(err)
 			}
 			if activity != "[]" {
 				activeSessions = activity
 			}
-			if waiters >= 2 {
+			if waitingOnA > 0 && waitingOnB > 0 {
 				break
 			}
 			if time.Now().After(deadline) {
 				select {
 				case outcome := <-verifyPending:
 					stats := pool.Stat()
-					t.Fatalf("correct verification did not wait for locked account (waiters=%d, completed with error=%v, pool={total:%d acquired:%d empty_acquires:%d empty_wait:%s max:%d}, active sessions=%s)", waiters, outcome.err, stats.TotalConns(), stats.AcquiredConns(), stats.EmptyAcquireCount(), stats.EmptyAcquireWaitTime(), stats.MaxConns(), activeSessions)
+					t.Fatalf("OTP operations did not wait on both locked accounts (waiters=%d blocked_by_A=%d blocked_by_B=%d, verification completed with error=%v, pool={total:%d acquired:%d empty_acquires:%d empty_wait:%s max:%d}, active sessions=%s)", waiters, waitingOnA, waitingOnB, outcome.err, stats.TotalConns(), stats.AcquiredConns(), stats.EmptyAcquireCount(), stats.EmptyAcquireWaitTime(), stats.MaxConns(), activeSessions)
 				default:
 					stats := pool.Stat()
-					t.Fatalf("correct verification did not wait for locked account (waiters=%d, verification still pending, pool={total:%d acquired:%d empty_acquires:%d empty_wait:%s max:%d}, active sessions=%s)", waiters, stats.TotalConns(), stats.AcquiredConns(), stats.EmptyAcquireCount(), stats.EmptyAcquireWaitTime(), stats.MaxConns(), activeSessions)
+					t.Fatalf("OTP operations did not wait on both locked accounts (waiters=%d blocked_by_A=%d blocked_by_B=%d, verification still pending, pool={total:%d acquired:%d empty_acquires:%d empty_wait:%s max:%d}, active sessions=%s)", waiters, waitingOnA, waitingOnB, stats.TotalConns(), stats.AcquiredConns(), stats.EmptyAcquireCount(), stats.EmptyAcquireWaitTime(), stats.MaxConns(), activeSessions)
 				}
 			}
 			time.Sleep(10 * time.Millisecond)
