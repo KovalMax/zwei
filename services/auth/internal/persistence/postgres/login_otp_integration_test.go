@@ -918,6 +918,7 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 		t.Fatal(err)
 	}
 	cfg.ConnConfig.RuntimeParams["search_path"] = schema
+	cfg.ConnConfig.RuntimeParams["application_name"] = "otp-lock-integration"
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -4838,6 +4839,50 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 		if _, err = lockB.Exec(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, userB); err != nil {
 			t.Fatal(err)
 		}
+		type verification struct {
+			result application.BrowserSessionResult
+			err    error
+		}
+		verifyPending := make(chan verification, 1)
+		go func() {
+			result, err := service.Verify(quick, challenge, proof, codeB, "198.51.100.122", "device-one", "Browser", nil)
+			verifyPending <- verification{result, err}
+		}()
+		deadline = time.Now().Add(5 * time.Second)
+		waiters := 0
+		activeSessions := "[]"
+		for {
+			var activity string
+			if err := pool.QueryRow(ctx, `
+				SELECT count(*) FILTER (WHERE wait_event_type='Lock' AND query LIKE '%SELECT id,session_version,NOT is_admin%FROM users%'),
+					COALESCE((SELECT json_agg(json_build_object(
+						'pid',a.pid,'state',a.state,'wait_event_type',a.wait_event_type,'wait_event',a.wait_event,
+						'query',left(a.query,240),'blocking_pids',pg_blocking_pids(a.pid)) ORDER BY a.pid)
+						FROM pg_stat_activity a
+						WHERE a.application_name='otp-lock-integration' AND a.pid<>pg_backend_pid()
+							AND a.datname=current_database() AND a.state<>'idle'), '[]'::json)::text
+				FROM pg_stat_activity
+				WHERE datname=current_database() AND application_name='otp-lock-integration'`).Scan(&waiters, &activity); err != nil {
+				t.Fatal(err)
+			}
+			if activity != "[]" {
+				activeSessions = activity
+			}
+			if waiters >= 2 {
+				break
+			}
+			if time.Now().After(deadline) {
+				select {
+				case outcome := <-verifyPending:
+					stats := pool.Stat()
+					t.Fatalf("correct verification did not wait for locked account (waiters=%d, completed with error=%v, pool={total:%d acquired:%d empty_acquires:%d empty_wait:%s max:%d}, active sessions=%s)", waiters, outcome.err, stats.TotalConns(), stats.AcquiredConns(), stats.EmptyAcquireCount(), stats.EmptyAcquireWaitTime(), stats.MaxConns(), activeSessions)
+				default:
+					stats := pool.Stat()
+					t.Fatalf("correct verification did not wait for locked account (waiters=%d, verification still pending, pool={total:%d acquired:%d empty_acquires:%d empty_wait:%s max:%d}, active sessions=%s)", waiters, stats.TotalConns(), stats.AcquiredConns(), stats.EmptyAcquireCount(), stats.EmptyAcquireWaitTime(), stats.MaxConns(), activeSessions)
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 		decoy, decoyProof, err := service.Request(quick, "oracle-decoy@example.test", "198.51.100.105", "device-one", "")
 		if err != nil {
 			t.Fatal(err)
@@ -4852,34 +4897,6 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 			if !errors.Is(err, application.ErrLoginOTPWrongCode) {
 				t.Fatalf("wrong-code path %d waited on account: %v", i, err)
 			}
-		}
-		type verification struct {
-			result application.BrowserSessionResult
-			err    error
-		}
-		verifyPending := make(chan verification, 1)
-		go func() {
-			result, err := service.Verify(quick, challenge, proof, codeB, "198.51.100.122", "device-one", "Browser", nil)
-			verifyPending <- verification{result, err}
-		}()
-		deadline = time.Now().Add(5 * time.Second)
-		waiters := 0
-		for {
-			if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%SELECT id,session_version,NOT is_admin%FROM users%'`).Scan(&waiters); err != nil {
-				t.Fatal(err)
-			}
-			if waiters >= 2 {
-				break
-			}
-			if time.Now().After(deadline) {
-				select {
-				case outcome := <-verifyPending:
-					t.Fatalf("correct verification did not wait for locked account (waiters=%d, completed with error=%v)", waiters, outcome.err)
-				default:
-					t.Fatalf("correct verification did not wait for locked account (waiters=%d, verification still pending)", waiters)
-				}
-			}
-			time.Sleep(10 * time.Millisecond)
 		}
 		for i, item := range []struct {
 			id    []byte
