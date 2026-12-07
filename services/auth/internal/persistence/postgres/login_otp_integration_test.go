@@ -4867,6 +4867,8 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 			if activity != "[]" {
 				activeSessions = activity
 			}
+			// Matching query text alone could count the same account wait twice;
+			// require separate blockers for the finalizer and correct verification.
 			if waitingOnA > 0 && waitingOnB > 0 {
 				break
 			}
