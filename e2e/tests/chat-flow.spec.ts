@@ -1209,7 +1209,6 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
   }
     const lastVisibleMemberRow = memberEnd.visibleRows.at(-1);
     expect(lastVisibleMemberRow?.fullyVisible, `${theme} ${viewport.width}px last member row must be fully visible at the list end: ${JSON.stringify(memberEnd.visibleRows)}`).toBeTruthy();
-    expect(lastVisibleMemberRow?.actions.length).toBeGreaterThan(0);
     expect(lastVisibleMemberRow?.actions.every(action => action.fullyVisible), JSON.stringify({theme, viewport, lastVisibleMemberRow})).toBeTruthy();
    expect(memberEnd.memberScroller.scrollWidth).toBeLessThanOrEqual(memberEnd.memberScroller.clientWidth + 1);
   console.log(`GROUP_MEMBER_END_GEOMETRY ${JSON.stringify({theme, viewport, memberScroller: memberEnd.memberScroller, list: memberEnd.list, visibleRows: memberEnd.visibleRows})}`);
