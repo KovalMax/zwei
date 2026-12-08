@@ -53,7 +53,7 @@ e2e: check_dist_files ## - Run Playwright tests against an isolated PostgreSQL s
 	@bash scripts/e2e.sh $(APP_NAME)
 
 .PHONY: e2e-parallel
-e2e-parallel: check_dist_files ## - Run two isolated Playwright groups concurrently (local)
+e2e-parallel: check_dist_files ## - Run two isolated Playwright groups concurrently
 	@bash scripts/e2e-parallel.sh $(APP_NAME)
 
 .PHONY: e2e-v3-artifact
