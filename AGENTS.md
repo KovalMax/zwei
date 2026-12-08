@@ -68,14 +68,21 @@ Do not stop or remove the user's existing development stack unless the requested
 ## Change discipline
 
 - Inspect current source, package boundaries, scripts, and tests before editing. Keep unrelated dirty-worktree changes intact.
-- Use the project skills and feature acceptance plan where applicable. For visual changes, reproduce the rendered state and assert computed geometry, contrast, and control overlap; do not infer success from CSS declarations or a green test alone.
+- Use the project skills and, for active feature work, one private acceptance plan under `.local/plans/`. For visual changes, reproduce the rendered state and assert computed geometry, contrast, and control overlap; do not infer success from CSS declarations or a green test alone.
 - Keep Go domain/application boundaries infrastructure- and transport-independent. Keep Angular transport behind typed services/facades and use component outputs for presentation intents.
 - Preserve protocol, persistence, permissions, secrets, media ownership, cancellation, and resource cleanup. Add regression tests for behavior changes.
 - Run focused tests first, then full package/workspace gates appropriate to the change. Do not change tests, thresholds, or budgets merely to hide a failure.
+
+## Documentation policy
+
+- Store every non-README guide, runbook, plan, spec, ADR, decision note, review, handoff, and other documentation only under repository-root `.local/`, preserving its relative path where useful. `.local/` is Git-ignored; never force-add or publish its contents.
+- Keep operational agent/skill workflow files in `.opencode/agents/` and `.opencode/skills/`; these are the only documentation exception. Keep them procedural and point them to `.local/` for all other documentation.
+- Do not create or maintain documentation under `docs/`, `protocol/`, `infrastructure/`, or other tracked paths. Update references that would otherwise point to moved docs.
+- Never store secrets or credentials in `.local/`. Keep one active feature plan only; remove it after acceptance and do not retain a project history ledger.
 
 ## Product and operational source of truth
 
 - Zwei supports direct and small-group messaging and audio calls. It is server-mediated and is not end-to-end encrypted.
 - Local development/testing uses the Docker Compose stack and Make targets. GitHub Actions runs CI/security checks on hosted runners; keep local commands distinct from CI commands.
-- The published-release workflow is the planned first-launch path: it runs Go tests and Angular tests/production build against the exact release commit, publishes ARM64 images to GHCR, and deploys through strict-host-key SSH to the separate `infrastructure/production/` Compose setup. Full CI and Security checks remain on PRs and pushes to `main`. `DEPLOY_PATH` may be any absolute path, but it must be a dedicated directory because deployment uses `rsync --delete`; the workflow validates path syntax and remote canonical location. Do not assume a production VM or user data already exists. Keep deployment secrets in GitHub's protected `production` environment or on the VM, never in the repository. Use the workflows and production Compose files as the operational source of truth.
+- The published-release workflow runs Go and Angular checks plus Security against the exact release commit, publishes ARM64 images to GHCR, and deploys through strict-host-key SSH to the existing `infrastructure/production/` Compose deployment. Verify the current production host, data, and configuration before release; do not assume they are absent or present. `DEPLOY_PATH` must be a dedicated directory because deployment uses `rsync --delete`. Keep deployment secrets in GitHub's protected `production` environment or on the VM, never in the repository. Use the workflows and production Compose files as the operational source of truth.
 - Public endpoint, security-header, and browser acceptance checks are performed manually by an operator after deployment; do not add live production probes or a second deployment workflow without a concrete requested function.

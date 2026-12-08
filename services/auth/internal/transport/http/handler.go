@@ -18,19 +18,13 @@ import (
 )
 
 type Handler struct {
-	auth             *application.Service
-	admins           *application.AdminService
-	sessions         *sharedauth.SessionValidator
-	adminIPs         *IPAllowlist
-	allowedOrigins   map[string]struct{}
-	vapidPublicKey   string
-	giphyAPIKey      string
-	browserDiscovery application.BrowserHeadDiscovery
-}
-
-// SetBrowserDiscovery wires the read-only v2 discovery capability.
-func (h *Handler) SetBrowserDiscovery(discovery application.BrowserHeadDiscovery) {
-	h.browserDiscovery = discovery
+	auth           *application.Service
+	admins         *application.AdminService
+	sessions       *sharedauth.SessionValidator
+	adminIPs       *IPAllowlist
+	allowedOrigins map[string]struct{}
+	vapidPublicKey string
+	giphyAPIKey    string
 }
 
 func NewHandler(auth *application.Service, admins *application.AdminService, sessions *sharedauth.SessionValidator, adminIPs *IPAllowlist, allowedOrigins map[string]struct{}, vapidPublicKey string, giphyAPIKey ...string) *Handler {

@@ -1,6 +1,6 @@
 import {TestBed} from '@angular/core/testing';
 import {firstValueFrom, of, Subject} from 'rxjs';
-import {BROWSER_V3_SELECTED, BrowserV3AuthFacade} from './browser-v3-auth.facade';
+import {BrowserV3AuthFacade} from './browser-v3-auth.facade';
 import {BrowserV3SessionService} from './browser-v3-session.service';
 import {HostService} from './host.service';
 
@@ -32,7 +32,6 @@ describe('BrowserV3AuthFacade (selected cutover client)', () => {
     beforeEach(() => {
         adapter = fakeAdapter();
         TestBed.configureTestingModule({providers: [
-            {provide: BROWSER_V3_SELECTED, useValue: true},
             {provide: BrowserV3SessionService, useValue: adapter},
             {provide: HostService, useValue: {isAdminHost: () => false}},
         ]});

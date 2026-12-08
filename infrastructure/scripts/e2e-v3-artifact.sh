@@ -61,13 +61,13 @@ E2E_V3_COOKIE_BOOTSTRAP_KEY="$(python3 -c 'import secrets; print(secrets.token_h
 export E2E_V3_COOKIE_BOOTSTRAP_KEY
 COMPOSE=(docker compose -p "$PROJECT" --env-file .env.dist --env-file .env
   -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.test.yml
-  -f docker-compose.e2e-parallel.yml -f docker-compose.e2e-v3-artifact.yml)
+  -f docker-compose.e2e-parallel.yml -f docker-compose.e2e-v3.yml -f docker-compose.e2e-v3-artifact.yml)
 cleanup() {
   local status=$?
   trap - EXIT
   docker compose -p "$PROJECT" --env-file .env.dist --env-file .env \
     -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.test.yml \
-    -f docker-compose.e2e-parallel.yml -f docker-compose.e2e-v3-artifact.yml \
+    -f docker-compose.e2e-parallel.yml -f docker-compose.e2e-v3.yml -f docker-compose.e2e-v3-artifact.yml \
     down --timeout 10 --rmi local --volumes --remove-orphans >/dev/null || status=1
   docker image rm "$IMAGE" >/dev/null 2>&1 || true
   exit "$status"

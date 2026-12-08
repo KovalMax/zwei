@@ -1,10 +1,22 @@
 import {createServer, type Server} from 'node:http';
 import {readFile, stat} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
 import {extname, join, normalize, relative, sep} from 'node:path';
 import {expect, test} from '@playwright/test';
 
 const productionRoot = '/production-app';
 const privateSentinel = 'PRIVATE_E2E_SENTINEL';
+function scopeIdForBootstrap(bootstrapId: string): string {
+  const hash = createHash('sha256')
+    .update(Buffer.concat([
+      Buffer.from('zwei/browser-cookie-bootstrap\0'),
+      Buffer.from(bootstrapId.replaceAll('-', ''), 'hex'),
+    ]))
+    .digest()
+    .subarray(0, 16)
+    .toString('hex');
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-${hash.slice(12, 16)}-${hash.slice(16, 20)}-${hash.slice(20)}`;
+}
 const contentTypes: Record<string, string> = {
   '.css': 'text/css; charset=utf-8',
   '.html': 'text/html; charset=utf-8',
@@ -114,21 +126,65 @@ for (const outcome of ['success', 'unauthorized'] as const) {
     let release!: () => void;
     const pending = new Promise<void>(resolve => release = resolve);
     let refreshes = 0;
-    const binding = {subject: crypto.randomUUID(), browser_id: crypto.randomUUID(), generation: crypto.randomUUID()};
+    const bootstrapId = crypto.randomUUID();
+    const binding = {
+      scopeId: scopeIdForBootstrap(bootstrapId), subject: crypto.randomUUID(), browserId: crypto.randomUUID(),
+      generation: crypto.randomUUID(), cookieName: `__Host-zwei_v3_refresh_${crypto.randomUUID().replaceAll('-', '')}`,
+    };
+    const rotatedCookieName = `__Host-zwei_v3_refresh_${crypto.randomUUID().replaceAll('-', '')}`;
     const pageErrors: string[] = [];
     const homeRequests = new Set<string>();
+    const authRequests: string[] = [];
+    context.on('request', request => {
+      const url = new URL(request.url());
+      if (url.hostname === 'auth.chat.false.tel') authRequests.push(`${request.method()} ${url.pathname}`);
+    });
     page.on('pageerror', error => pageErrors.push(error.message));
     try {
       await page.goto(`${origin}/pending`);
       await page.evaluate(async () => { await navigator.serviceWorker.ready; });
       await page.reload();
       await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
-      await page.evaluate(value => localStorage.setItem('zwei.intended-session', JSON.stringify(value)), binding);
+      await context.addCookies([{
+        name: binding.cookieName, value: 'fixture-prior-proof', url: 'https://auth.chat.false.tel',
+        secure: true, httpOnly: true, sameSite: 'None',
+      }]);
+      await page.evaluate(({value, attempt}) => {
+        localStorage.setItem('zwei.auth.v3.bootstrap:https://auth.chat.false.tel', attempt);
+        localStorage.setItem('zwei.auth.v3.session:https://auth.chat.false.tel', JSON.stringify({
+          scopeId: value.scopeId, binding: value, pending: null, retiring: [],
+        }));
+      }, {value: binding, attempt: bootstrapId});
       if (outcome === 'unauthorized') await page.evaluate(() => sessionStorage.setItem('zwei.pwa.offline', 'true'));
       // Do not contact production services from the fixture.
       // Context routes also intercept the service worker's own fetches.
       await context.route('https://*.chat.false.tel/**', route => route.abort());
       const cors = {'access-control-allow-origin': origin, 'access-control-allow-credentials': 'true', 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': 'authorization, content-type'};
+      await context.route('https://auth.chat.false.tel/api/auth/v3/readiness', route => route.fulfill({
+        status: route.request().method() === 'OPTIONS' ? 204 : 200,
+        headers: cors,
+        json: {ready: true},
+      }));
+      await context.route('https://auth.chat.false.tel/api/auth/v3/login/code/availability', route => route.fulfill({
+        status: route.request().method() === 'OPTIONS' ? 204 : 200,
+        headers: cors,
+        json: {enabled: false},
+      }));
+      await context.route('https://auth.chat.false.tel/api/auth/v3/cookies/**', async route => {
+        if (route.request().method() === 'OPTIONS') { await route.fulfill({status: 204, headers: cors}); return; }
+        const path = new URL(route.request().url()).pathname;
+        if (path.endsWith('/reserve')) {
+          await route.fulfill({status: 201, headers: cors, json: {deadline: new Date(Date.now() + 60_000).toISOString()}});
+        } else if (path.endsWith('/observe')) {
+          await route.fulfill({status: 200, headers: cors, json: {newly_observed: true}});
+        } else if (path.endsWith('/retire')) {
+          await route.fulfill({status: 200, headers: cors, json: {deadline: new Date(Date.now() + 60_000).toISOString()}});
+        } else if (path.endsWith('/status')) {
+          await route.fulfill({status: 200, headers: cors, json: {pending: 0, unseen: 0, observed: 1, deleting: 0}});
+        } else {
+          await route.fulfill({status: 204, headers: cors});
+        }
+      });
       await context.route(/https:\/\/(?:auth|api)\.chat\.false\.tel\/api\/(?:auth\/(?:me|media-policy|ws-ticket)|chat\/(?:conversations|groups))(?:\?.*)?$/, async route => {
         if (route.request().method() === 'OPTIONS') { await route.fulfill({status: 204, headers: cors}); return; }
         const path = new URL(route.request().url()).pathname;
@@ -142,20 +198,37 @@ for (const outcome of ['success', 'unauthorized'] as const) {
       await context.routeWebSocket('wss://ws.chat.false.tel/ws/v4**', socket => {
         socket.send(JSON.stringify({version: 4, type: 'presence.snapshot', payload: {user_ids: []}}));
       });
-      await context.route('https://auth.chat.false.tel/api/auth/v2/refresh', async route => {
+      await context.route('https://auth.chat.false.tel/api/auth/v3/refresh', async route => {
         if (route.request().method() === 'OPTIONS') {
           await route.fulfill({status: 204, headers: cors});
           return;
         }
         refreshes++;
-        expect(route.request().postDataJSON()).toEqual({browser_id: binding.browser_id, generation: binding.generation});
+        const request = route.request().postDataJSON() as {
+          scope_id: string; request_id: string; browser_id: string; generation: string; cookie_name: string;
+        };
+        expect(request).toEqual(expect.objectContaining({
+          scope_id: binding.scopeId, request_id: expect.any(String), browser_id: binding.browserId,
+          generation: expect.any(String), cookie_name: binding.cookieName,
+        }));
         await pending;
-        const token = `x.${Buffer.from(JSON.stringify({sub: binding.subject})).toString('base64url')}.x`;
+        const token = `x.${Buffer.from(JSON.stringify({
+          sub: binding.subject, browser_epoch: 3, browser_id: request.browser_id, browser_generation: request.generation,
+        })).toString('base64url')}.x`;
         const status = outcome === 'unauthorized' ? 401 : 200;
-        await route.fulfill({status, headers: cors, json: status === 200 ? {access_token: token, token_type: 'Bearer', expires_in: 3600, browser_id: binding.browser_id, generation: binding.generation} : {error: 'unavailable'}});
+        await route.fulfill({
+          status,
+          headers: status === 200 ? {...cors, 'set-cookie': `${rotatedCookieName}=fixture-proof; Path=/; Secure; HttpOnly; SameSite=None`} : cors,
+          json: status === 200 ? {
+            access_token: token, token_type: 'Bearer', expires_in: 3600,
+            browser_id: request.browser_id, generation: request.generation, cookie_name: rotatedCookieName,
+          } : {error: 'unavailable'},
+        });
       });
       await page.goto(`${origin}/`, {waitUntil: 'domcontentloaded'});
-      await expect.poll(() => refreshes).toBe(1);
+      await expect.poll(() => refreshes, {
+        message: `expected one browser refresh; observed auth requests: ${authRequests.join(', ') || '(none)'}`,
+      }).toBe(1);
       expect(await page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
       const spinner = page.locator('app-root-redirect .lds-ring');
       await expect(spinner).toBeVisible();
@@ -225,7 +298,7 @@ test('production root sends an anonymous browser to sign in without refreshing',
   let refreshes = 0;
   try {
     await context.route('https://*.chat.false.tel/**', route => {
-      if (new URL(route.request().url()).pathname === '/api/auth/v2/refresh') refreshes++;
+      if (new URL(route.request().url()).pathname === '/api/auth/v3/refresh') refreshes++;
       return route.abort();
     });
     await page.goto(`${origin}/`);

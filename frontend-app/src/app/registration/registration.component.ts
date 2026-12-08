@@ -64,7 +64,6 @@ export class RegistrationComponent implements OnDestroy {
                           void this.router.navigate(['pending']);
                           return;
                       }
-                      if (!('status' in token && token.status === 'session-accepted')) this.authService.acceptToken(token);
                       void this.router.navigate([this.authService.defaultAuthenticatedRoute()]);
                  },
                 error: (error: RegistrationErrorResponse | AuthCookieLockUnavailableError) => { if (!this.operationAbort.signal.aborted) this.showError(error instanceof AuthCookieLockUnavailableError ? error.message : this.registrationErrorMessage(error)); },

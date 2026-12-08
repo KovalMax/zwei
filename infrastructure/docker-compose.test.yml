@@ -1,14 +1,14 @@
 services:
   e2e:
     environment:
-      E2E_FRONTEND_CONFIGURATION: ${E2E_FRONTEND_CONFIGURATION:-e2e}
+      E2E_FRONTEND_CONFIGURATION: ${E2E_FRONTEND_CONFIGURATION:-e2e-auth-v3}
       E2E_ADMIN_EMAIL: e2e-admin@example.test
       E2E_ADMIN_PASSWORD: Password123!
       E2E_FIXTURE_DATABASE: messenger_test
       E2E_FIXTURE_DB_USER: ${APP_DB_USER:-messenger_user}
       E2E_FIXTURE_DB_PASSWORD: ${APP_DB_PASSWORD:-user-password}
   frontend:
-    command: ["npm", "run", "start", "--", "--configuration=${E2E_FRONTEND_CONFIGURATION:-e2e}"]
+    command: ["npm", "run", "start", "--", "--configuration=${E2E_FRONTEND_CONFIGURATION:-e2e-auth-v3}"]
   auth:
     environment:
       DATABASE_URL: "postgres://${APP_DB_USER:-messenger_user}:${APP_DB_PASSWORD:-user-password}@database:5432/messenger_test?sslmode=disable"

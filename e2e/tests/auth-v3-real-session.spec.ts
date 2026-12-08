@@ -3,11 +3,9 @@ import {Browser, expect, test} from '@playwright/test';
 // This scenario carries passwords, OTP codes, bootstrap selectors, and session
 // responses. Do not retain traces or automatic screenshots for any step.
 test.use({trace: 'off', screenshot: 'off', serviceWorkers: 'block'});
-test.skip(process.env.E2E_FRONTEND_CONFIGURATION !== 'e2e-auth-v3', 'Requires the isolated v3 cutover harness');
-
 const chat = process.env.BASE_URL ?? 'https://chat.localhost';
 const admin = process.env.ADMIN_BASE_URL ?? 'https://kyc.localhost';
-const auth = chat;
+const auth = process.env.AUTH_BASE_URL ?? 'https://auth.localhost';
 const adminEmail = process.env.E2E_ADMIN_EMAIL ?? 'e2e-admin@example.test';
 const adminPassword = process.env.E2E_ADMIN_PASSWORD ?? 'Password123!';
 

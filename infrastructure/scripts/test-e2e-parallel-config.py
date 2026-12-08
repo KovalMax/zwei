@@ -40,7 +40,7 @@ PARALLEL_FILES = BASE_FILES + [
     "docker-compose.test.yml",
     "docker-compose.e2e-parallel.yml",
 ]
-V3_FILES = PARALLEL_FILES + ["docker-compose.e2e-v3-artifact.yml"]
+V3_FILES = PARALLEL_FILES + ["docker-compose.e2e-v3.yml", "docker-compose.e2e-v3-artifact.yml"]
 V3_RUNNER = ROOT / "scripts" / "e2e-v3-artifact.sh"
 
 # Exercise the real local generator without touching the developer's .env.
@@ -144,7 +144,10 @@ with tempfile.TemporaryDirectory(prefix="zwei-v3-artifact-") as directory:
     bootstrap_key = auth["AUTH_V3_COOKIE_BOOTSTRAP_KEY"]
     assert len(bootstrap_key) == 64 and len(bytes.fromhex(bootstrap_key)) == 32
     assert bootstrap_key not in test_keys + local_keys
-    assert auth["AUTH_V3_COOKIE_BINDINGS"] == "https://auth.localhost=https://chat.localhost"
+    assert auth["AUTH_V3_COOKIE_BINDINGS"] == (
+        "https://auth.localhost=https://chat.localhost,"
+        "https://kyc.localhost=https://kyc.localhost"
+    )
     assert all(not service.get("ports") for service in v3["services"].values())
     assert dev["services"]["auth"]["environment"].get("AUTH_V3_ACTIVATION_READY", "false") != "true"
 

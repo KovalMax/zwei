@@ -26,3 +26,7 @@ Use when the requested outcome is structural improvement with behavior preserved
 - Existing code made problematic by the new use case, when improving it is necessary and within agreed scope.
 
 Do not refactor solely to satisfy a smell list. Use deep-module questions from `zwei-codebase-design`, apply KISS/YAGNI, and prefer locality over speculative generalization. For broad cleanup, first agree on a scoped plan with acceptance criteria.
+
+## Documentation policy
+
+Store every non-README guide, runbook, plan, spec, ADR, decision note, review, handoff, and other documentation only under ignored repository-root `.local/`. Keep only operational agent/skill workflow files in `.opencode/agents/` and `.opencode/skills/`; keep them procedural and point to `.local/` for all other documentation. Never store secrets in `.local/`.

@@ -27,10 +27,10 @@ async function registerBaselineUser(page: import('@playwright/test').Page, email
   await page.locator('[formControlName="nickName"]').fill(nickName);
   await page.locator('[formControlName="password"]').fill(visualBaselinePassword);
   await page.locator('[formControlName="confirmPassword"]').fill(visualBaselinePassword);
-  const registration = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/register') && response.request().method() === 'POST');
+  const registration = page.waitForResponse(response => response.url().endsWith('/api/auth/v3/register/invitation') && response.request().method() === 'POST');
   await page.getByRole('button', {name: 'Create account'}).click();
   const response = await registration;
-  expect(response.status()).toBe(201);
+  expect(response.status()).toBe(200);
   await expect(page).toHaveURL(/\/home$/);
 }
 
@@ -59,7 +59,7 @@ for (const theme of themes) {
         await page.addInitScript(selectedTheme => localStorage.setItem('zwei_theme', selectedTheme), theme);
         // The baseline is the explicitly enabled OTP surface; availability
         // itself is verified against the real backend in otp-session.spec.ts.
-        await page.route('**/api/auth/v2/login/code/availability', route => route.fulfill({status: 200, json: {enabled: true}}));
+        await page.route('**/api/auth/v3/login/code/availability', route => route.fulfill({status: 200, json: {enabled: true}}));
         await page.goto('/login');
         await expect(page).toHaveURL(/\/login$/);
         await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}-theme\\b`));

@@ -8,8 +8,10 @@ import {fixtureToken, restoreSession} from './session-helpers';
 test.use({trace: 'off', screenshot: 'off'});
 const chat = process.env.BASE_URL ?? 'https://chat.localhost';
 const admin = process.env.ADMIN_BASE_URL ?? 'https://kyc.localhost';
+const auth = 'https://auth.localhost';
 const adminEmail = process.env.E2E_ADMIN_EMAIL ?? 'e2e-admin@example.test';
 const password = process.env.E2E_ADMIN_PASSWORD ?? 'Password123!';
+const sessionIntentKey = 'zwei.auth.v3.session:https://auth.localhost';
 let lastOTPRequestAt = 0;
 let otpRequestCooldownUntil = 0;
 const otpSourceRequestTimes: number[] = [];
@@ -31,6 +33,72 @@ async function register(page: Page, email: string, signOut = true): Promise<void
   await page.getByRole('button', {name: 'Account menu'}).click();
   await page.getByRole('menuitem', {name: 'Sign out'}).click();
   await expect(page).toHaveURL(/\/login$/);
+}
+
+async function browserBinding(page: Page): Promise<{scopeId: string; subject: string; browserId: string; generation: string; cookieName: string}> {
+  return page.evaluate(key => {
+    const raw = localStorage.getItem(key);
+    if (!raw) throw new Error('Missing v3 browser session intent');
+    const binding = (JSON.parse(raw) as {binding: {scopeId: string; subject: string; browserId: string; generation: string; cookieName: string} | null}).binding;
+    if (!binding) throw new Error('Missing v3 browser binding');
+    return binding;
+  }, sessionIntentKey);
+}
+
+async function refreshHead(
+  context: BrowserContext,
+  binding: {scopeId: string; browserId: string; generation: string; cookieName: string},
+): Promise<number> {
+  const selectors = {
+    scope_id: binding.scopeId, request_id: crypto.randomUUID(),
+    browser_id: binding.browserId, generation: binding.generation,
+  };
+  const headers = {Origin: chat};
+  const reserved = await context.request.post(`${auth}/api/auth/v3/cookies/reserve`, {
+    headers, data: {...selectors, purpose: 'rotation', cookie_name: binding.cookieName}, timeout: 15_000,
+  });
+  if (reserved.status() !== 201) return reserved.status();
+  const response = await context.request.post(`${auth}/api/auth/v3/refresh`, {
+    headers, data: {...selectors, cookie_name: binding.cookieName}, timeout: 15_000,
+  });
+  return response.status();
+}
+
+async function hasPendingIssuance(page: Page): Promise<boolean> {
+  return page.evaluate(key => {
+    const raw = localStorage.getItem(key);
+    return raw !== null && (JSON.parse(raw) as {pending: unknown}).pending !== null;
+  }, sessionIntentKey);
+}
+
+async function pendingOTPRequest(page: Page): Promise<{
+  scope_id: string; request_id: string; browser_id: string; generation: string;
+  challenge_id: string; device_id: string;
+}> {
+  return page.evaluate(key => {
+    const raw = localStorage.getItem(key);
+    if (!raw) throw new Error('Missing v3 OTP intent');
+    const pending = (JSON.parse(raw) as {
+      pending: {purpose?: string; scopeId?: string; requestId?: string; browserId?: string; generation?: string; challengeId?: string; deviceId?: string} | null;
+    }).pending;
+    if (!pending || pending.purpose !== 'otp' || !pending.scopeId || !pending.requestId ||
+      !pending.browserId || !pending.generation || !pending.challengeId || !pending.deviceId) {
+      throw new Error('Missing pending v3 OTP request');
+    }
+    return {
+      scope_id: pending.scopeId, request_id: pending.requestId, browser_id: pending.browserId,
+      generation: pending.generation, challenge_id: pending.challengeId, device_id: pending.deviceId,
+    };
+  }, sessionIntentKey);
+}
+
+async function clearSessionBinding(page: Page): Promise<void> {
+  await page.evaluate(key => {
+    const raw = localStorage.getItem(key);
+    if (!raw) throw new Error('Missing v3 browser session intent');
+    const intent = JSON.parse(raw) as {binding: unknown; pending: unknown};
+    localStorage.setItem(key, JSON.stringify({...intent, binding: null, pending: null}));
+  }, sessionIntentKey);
 }
 
 async function emailCode(request: APIRequestContext, email: string, seen = new Set<string>()): Promise<string> {
@@ -66,7 +134,7 @@ async function paceOTPRequest(page: Page): Promise<void> {
 
 async function sendOTPRequest(page: Page, trigger: () => Promise<void>): Promise<Response> {
   const response = page.waitForResponse(result =>
-    result.url().endsWith('/api/auth/v2/login/code/request') && result.request().method() === 'POST');
+    result.url().endsWith('/api/auth/v3/login/code/request') && result.request().method() === 'POST');
   await paceOTPRequest(page);
   await trigger();
   const result = await response;
@@ -87,6 +155,26 @@ async function requestCode(page: Page, email: string, request: APIRequestContext
   return {challenge, code};
 }
 
+async function confirmedScope(page: Page): Promise<string> {
+  const scopeId = await page.evaluate(async bootstrapId => {
+    const response = await fetch('https://auth.localhost/api/auth/v3/cookies/bootstrap', {
+      method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({bootstrap_id: bootstrapId}),
+    });
+    if (!response.ok) throw new Error(`Cookie bootstrap failed: ${response.status}`);
+    return (await response.json() as {scope_id: string}).scope_id;
+  }, crypto.randomUUID());
+  const confirmed = await page.evaluate(async id => {
+    const response = await fetch('https://auth.localhost/api/auth/v3/cookies/confirm', {
+      method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({scope_id: id}),
+    });
+    return response.status;
+  }, scopeId);
+  if (confirmed !== 204) throw new Error(`Cookie scope confirmation failed: ${confirmed}`);
+  return scopeId;
+}
+
 async function waitForCleanOTPRequestWindow(database: Client): Promise<void> {
   const deadline = Date.now() + 120_000;
   while (Date.now() < deadline) {
@@ -102,22 +190,24 @@ async function waitForCleanOTPRequestWindow(database: Client): Promise<void> {
   throw new Error('OTP source budget did not clear before the isolated flood scenario');
 }
 
-test('same-origin browser GET reports OTP availability without an Origin header', async ({browser}) => {
+test('same-origin browser POST reports OTP availability with the chat Origin', async ({browser}) => {
   const context = await browser.newContext({ignoreHTTPSErrors: true});
   try {
     const page = await context.newPage();
-    const pending = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/login/code/availability') && response.request().method() === 'GET');
+    const pending = page.waitForResponse(response => response.url().endsWith('/api/auth/v3/login/code/availability') && response.request().method() === 'POST');
     await page.goto(`${chat}/login`);
     const response = await pending;
     expect(response.status()).toBe(200);
     expect(await response.json()).toEqual({enabled: true});
-    expect((await response.request().allHeaders()).origin).toBeUndefined();
-    await expect(page.getByRole('button', {name: 'Send sign-in code'})).toBeDisabled();
+    expect((await response.request().allHeaders()).origin).toBe(chat);
+    await page.getByLabel('Email address').fill('availability@example.test');
+    await expect(page.getByRole('button', {name: 'Send sign-in code'})).toBeEnabled();
   } finally { await context.close(); }
 });
 
 test('isolated HTTPS edge limits cookie bootstrap by source and does not invent Retry-After', async ({request}) => {
-  test.skip(!process.env.PLAYWRIGHT_RUN_ID?.startsWith('parallel-'), 'The parallel isolated edge uses the tracked bootstrap limiter configuration');
+  test.skip(process.env.E2E_BOOTSTRAP_LIMIT_TEST !== 'true' || process.env.E2E_BOOTSTRAP_RATE_LIMIT_RELAXED === 'true',
+    'Run this edge-capacity probe separately against the canonical limiter configuration');
   const statuses: number[] = [];
   for (let attempt = 0; attempt < 10; attempt++) {
     const response = await request.post('https://auth.localhost/api/auth/v3/cookies/bootstrap', {data: {}});
@@ -147,28 +237,35 @@ test('real HTTPS email code signs in, restores, signs out and cannot be replayed
     expect(limited.status()).toBe(429);
     expect(Number(limited.headers()['retry-after'])).toBeGreaterThan(0);
     await expect(page.getByLabel('Sign-in code')).toHaveValue(wrong);
-    const rejected = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/login/code/verify'));
+    const rejected = page.waitForResponse(response => response.url().endsWith('/api/auth/v3/login/code/verify'));
     await page.getByRole('button', {name: 'Sign in', exact: true}).click();
     expect((await rejected).status()).toBe(422);
     await expect(page.getByRole('button', {name: 'Sign in', exact: true})).toBeEnabled();
-    expect(await page.evaluate(() => localStorage.getItem('zwei.pending-verification') !== null)).toBe(true);
+    expect(await page.evaluate(() => {
+      const intent = localStorage.getItem('zwei.auth.v3.session:https://auth.localhost');
+      return !!intent && JSON.parse(intent).pending !== null;
+    })).toBe(false);
     await page.getByLabel('Sign-in code').fill(code);
-    const verified = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/login/code/verify'));
+    const verified = page.waitForResponse(response => response.url().endsWith('/api/auth/v3/login/code/verify'));
     await page.getByRole('button', {name: 'Sign in', exact: true}).click();
     const response = await verified;
     expect(response.status()).toBe(200);
-    expect(response.request().postDataJSON().mode).toBe('independent');
+    const verifyBody = response.request().postDataJSON();
+    expect(verifyBody).toEqual(expect.objectContaining({
+      scope_id: expect.any(String), request_id: expect.any(String), browser_id: expect.any(String),
+      generation: expect.any(String), challenge_id: challenge, device_id: device, code,
+    }));
     await expect(page).toHaveURL(/\/home$/);
-    expect((await context.cookies(`${chat}/api/auth/v2/refresh`)).some(cookie => cookie.name.startsWith('zwei_refresh_') && cookie.httpOnly && cookie.secure)).toBe(true);
+    expect((await context.cookies(`${auth}/api/auth/v3/refresh`)).some(cookie => cookie.name.startsWith('__Host-zwei_v3_refresh_') && cookie.httpOnly && cookie.secure)).toBe(true);
     await restoreSession(page, () => page.reload());
     await page.getByRole('button', {name: 'Account menu'}).click();
     await page.getByRole('menuitem', {name: 'Sign out'}).click();
     await expect(page).toHaveURL(/\/login$/);
-    const replay = await page.evaluate(async data => {
-      const response = await fetch('/api/auth/v2/login/code/verify', {method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({challenge_id: data.challenge, code: data.code, device_id: data.device, device_name: 'Browser', mode: 'independent'})});
+    const replay = await page.evaluate(async body => {
+      const response = await fetch('https://auth.localhost/api/auth/v3/login/code/verify', {method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
       return response.status;
-    }, {challenge, code, device});
-    expect(replay).toBe(401);
+    }, verifyBody);
+    expect(replay).toBe(409);
   } finally { await context.close(); }
 });
 
@@ -230,12 +327,7 @@ test('recipient-wide OTP delivery and proof-valid attempt cooldown preserves pas
     const targetEmail = `otp-budget-target-${crypto.randomUUID()}@example.test`;
     await register(oldPage, oldEmail, false);
     await register(fixture, targetEmail);
-    const old = await oldPage.evaluate(() => {
-      const raw = localStorage.getItem('zwei.intended-session');
-      if (!raw) throw new Error('Missing prior browser binding');
-      const binding = JSON.parse(raw) as {browser_id: string; generation: string};
-      return {browser_id: binding.browser_id, generation: binding.generation};
-    });
+    const oldBinding = await browserBinding(oldPage);
     const seen = new Set<string>();
     const attempts: Array<{page: Page; code: string}> = [];
     for (let index = 0; index < 3; index++) {
@@ -261,7 +353,7 @@ test('recipient-wide OTP delivery and proof-valid attempt cooldown preserves pas
       const wrong = `${attempt.code.slice(0, 7)}${attempt.code.endsWith('0') ? '1' : '0'}`;
       for (let count = 0; count < 5; count++) {
         await attempt.page.getByLabel('Sign-in code').fill(wrong);
-        const rejected = attempt.page.waitForResponse(item => item.url().endsWith('/api/auth/v2/login/code/verify'));
+        const rejected = attempt.page.waitForResponse(item => item.url().endsWith('/api/auth/v3/login/code/verify'));
         await attempt.page.getByRole('button', {name: 'Sign in', exact: true}).click();
         expect((await rejected).status()).toBe(422);
         await expect(attempt.page.getByRole('button', {name: 'Sign in', exact: true})).toBeEnabled();
@@ -269,25 +361,25 @@ test('recipient-wide OTP delivery and proof-valid attempt cooldown preserves pas
     }
     const last = attempts[2];
     await last.page.getByLabel('Sign-in code').fill(last.code);
-    const saturated = last.page.waitForResponse(item => item.url().endsWith('/api/auth/v2/login/code/verify'));
+    const saturated = last.page.waitForResponse(item => item.url().endsWith('/api/auth/v3/login/code/verify'));
     await last.page.getByRole('button', {name: 'Sign in', exact: true}).click();
     const throttled = await saturated;
     expect(throttled.status()).toBe(429);
     expect(Number(throttled.headers()['retry-after'])).toBeGreaterThan(0);
     expect(await throttled.json()).not.toHaveProperty('challenge_id');
-    expect(await last.page.evaluate(() => localStorage.getItem('zwei.pending-verification') !== null)).toBe(true);
-    await expect(last.page.getByRole('button', {name: 'Use password', exact: true})).toBeDisabled();
-    await last.page.getByRole('button', {name: 'Use password instead'}).click();
-    await expect(last.page.getByText('The earlier code sign-in may still have created a session', {exact: false})).toBeVisible();
+    expect(await hasPendingIssuance(last.page)).toBe(true);
+    await expect(last.page.getByRole('button', {name: 'Restart sign-in'})).toBeEnabled();
+    const fenced = last.page.waitForResponse(item => item.url().endsWith('/api/auth/v3/login/code/fence'));
+    await last.page.getByRole('button', {name: 'Restart sign-in'}).click();
+    expect((await fenced).status()).toBe(204);
+    await expect(last.page.getByRole('button', {name: 'Use password'})).toBeEnabled();
+    await last.page.getByRole('button', {name: 'Use password'}).click();
     await last.page.getByLabel('Password').fill(password);
-    const signedIn = last.page.waitForResponse(item => item.url().endsWith('/api/auth/v2/login') && item.status() === 200);
-    await last.page.getByRole('button', {name: 'Start new password session'}).click();
-    expect((await signedIn).request().postDataJSON().mode).toBe('independent');
+    const signedIn = last.page.waitForResponse(item => item.url().endsWith('/api/auth/v3/login') && item.status() === 200);
+    await last.page.getByRole('button', {name: 'Sign in', exact: true}).click();
+    expect((await signedIn).request().postDataJSON().mode).toBeUndefined();
     await expect(last.page).toHaveURL(/\/home$/);
-    const oldStatus = await oldPage.evaluate(async selector => {
-      const response = await fetch('/api/auth/v2/refresh', {method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(selector)});
-      return response.status;
-    }, old);
+    const oldStatus = await refreshHead(oldPage.context(), oldBinding);
     expect(oldStatus).toBe(200);
   } finally { await Promise.allSettled(contexts.map(context => context.close())); }
 });
@@ -299,34 +391,26 @@ test('real HTTPS verification creates an independent head and preserves the prio
   try {
     const email = `otp-replace-${crypto.randomUUID()}@example.test`;
     await register(page, email, false);
-    const old = await page.evaluate(() => {
-      const raw = localStorage.getItem('zwei.intended-session');
-      if (!raw) throw new Error('Missing previous browser binding');
-      const value = JSON.parse(raw) as {browser_id: string; generation: string};
-      return {browser_id: value.browser_id, generation: value.generation};
-    });
-    await page.route('**/api/auth/v2/refresh', route => route.fulfill({status: 503, json: {error: 'unavailable'}}));
+    const oldBinding = await browserBinding(page);
+    const old = {browser_id: oldBinding.browserId, generation: oldBinding.generation};
+    await clearSessionBinding(page);
     await page.goto(`${chat}/login`);
-    await expect(page.getByText('We couldn\'t restore your session', {exact: false})).toBeVisible();
-    await page.unroute('**/api/auth/v2/refresh');
     const {code} = await requestCode(page, email, request);
     await page.getByLabel('Sign-in code').fill(code);
-    const verified = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/login/code/verify'));
+    const verified = page.waitForResponse(response => response.url().endsWith('/api/auth/v3/login/code/verify'));
     await page.getByRole('button', {name: 'Sign in', exact: true}).click();
     const response = await verified;
     expect(response.status()).toBe(200);
-    const payload = response.request().postDataJSON() as {mode?: string; browser_id?: string; generation?: string};
-    expect(payload.mode).toBe('independent');
-    expect(payload.browser_id).toBeUndefined();
-    expect(payload.generation).toBeUndefined();
+    const payload = response.request().postDataJSON() as {scope_id?: string; request_id?: string; browser_id?: string; generation?: string};
+    expect(payload).toEqual(expect.objectContaining({
+      scope_id: expect.any(String), request_id: expect.any(String),
+      browser_id: expect.any(String), generation: expect.any(String),
+    }));
     const session = await response.json() as {browser_id: string};
     expect(session.browser_id).not.toBe(old.browser_id);
     await expect(page).toHaveURL(/\/home$/);
     await restoreSession(page, () => page.reload());
-    const oldStatus = await page.evaluate(async selector => {
-      const result = await fetch('/api/auth/v2/refresh', {method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(selector)});
-      return result.status;
-    }, old);
+    const oldStatus = await refreshHead(context, oldBinding);
     expect(oldStatus).toBe(200);
   } finally { await context.close(); }
 });
@@ -341,39 +425,27 @@ test('confirmed OTP recovery preserves the prior binding, head and push registra
     await database.connect();
     const email = `otp-recovery-prior-${crypto.randomUUID()}@example.test`;
     await register(page, email, false);
-    const prior = await page.evaluate(() => {
-      const raw = localStorage.getItem('zwei.intended-session');
-      if (!raw) throw new Error('Missing previous browser binding');
-      return JSON.parse(raw) as {subject: string; browser_id: string; generation: string};
-    });
+    const prior = await browserBinding(page);
     const fingerprint = Buffer.concat([Buffer.from(crypto.randomUUID().replace(/-/g, ''), 'hex'), Buffer.from(crypto.randomUUID().replace(/-/g, ''), 'hex')]);
     const inserted = await database.query<{id: string}>(`INSERT INTO push_subscriptions(user_id, device_id, endpoint_fingerprint, encryption_version, encrypted_subscription)
       SELECT s.user_id, s.device_id, $3, 'v1', decode('01','hex') FROM browser_auth_heads h JOIN sessions s ON s.refresh_token_hash=h.current_refresh_hash
-      WHERE current_database()='messenger_test' AND h.browser_id=$1 AND h.generation=$2 RETURNING id`, [prior.browser_id, prior.generation, fingerprint]);
+      WHERE current_database()='messenger_test' AND h.browser_id=$1 AND h.generation=$2 RETURNING id`, [prior.browserId, prior.generation, fingerprint]);
     if (inserted.rowCount !== 1) throw new Error('Could not establish prior push fixture');
     subscriptionId = inserted.rows[0].id;
-    await page.route('**/api/auth/v2/refresh', route => route.fulfill({status: 503, json: {error: 'unavailable'}}));
+    await clearSessionBinding(page);
     await page.goto(`${chat}/login`);
-    await expect(page.getByText('We couldn\'t restore your session', {exact: false})).toBeVisible();
-    await page.unroute('**/api/auth/v2/refresh');
     const {code} = await requestCode(page, email, request);
     const wrong = `${code.slice(0, 7)}${code.endsWith('0') ? '1' : '0'}`;
     await page.getByLabel('Sign-in code').fill(wrong);
-    const verified = page.waitForResponse(item => item.url().endsWith('/api/auth/v2/login/code/verify'));
+    const verified = page.waitForResponse(item => item.url().endsWith('/api/auth/v3/login/code/verify'));
     await page.getByRole('button', {name: 'Sign in', exact: true}).click();
     expect((await verified).status()).toBe(422);
-    const fenced = page.waitForResponse(item => item.url().endsWith('/api/auth/v2/login/code/fence'));
-    await page.getByRole('button', {name: 'Restart sign-in'}).click();
-    expect((await fenced).status()).toBe(204);
-    await expect.poll(() => page.evaluate(() => localStorage.getItem('zwei.pending-verification'))).toBeNull();
-    expect(await page.evaluate(binding => localStorage.getItem('zwei.intended-session') === JSON.stringify(binding), prior)).toBe(true);
-    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('zwei.explicit-otp-policy') ?? '{}').allowed_binding === null)).toBe(true);
+    // A definitive wrong-code rejection did not issue a session, so no recovery
+    // fence is needed; the unrelated binding and its push state stay untouched.
+    await expect.poll(() => hasPendingIssuance(page)).toBe(false);
     const push = await database.query(`SELECT 1 FROM push_subscriptions WHERE current_database()='messenger_test' AND id=$1`, [subscriptionId]);
     expect(push.rowCount).toBe(1);
-    const oldStatus = await page.evaluate(async selector => {
-      const result = await fetch('/api/auth/v2/refresh', {method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({browser_id: selector.browser_id, generation: selector.generation})});
-      return result.status;
-    }, prior);
+    const oldStatus = await refreshHead(context, prior);
     expect(oldStatus).toBe(200);
   } finally {
     if (subscriptionId) await database.query(`DELETE FROM push_subscriptions WHERE current_database()='messenger_test' AND id=$1`, [subscriptionId]);
@@ -392,32 +464,23 @@ test('independent password sign-in after recovery leaves an unrelated ambient he
     const secondEmail = `otp-password-${crypto.randomUUID()}@example.test`;
     await register(page, firstEmail, false);
     await register(other, secondEmail);
-    const previous = await page.evaluate(() => {
-      const raw = localStorage.getItem('zwei.intended-session');
-      if (!raw) throw new Error('Missing previous browser binding');
-      const value = JSON.parse(raw) as {browser_id: string; generation: string};
-      localStorage.setItem('zwei.explicit-otp-policy', JSON.stringify({allowed_binding: null}));
-      localStorage.removeItem('zwei.intended-session');
-      return {browser_id: value.browser_id, generation: value.generation};
-    });
-    const ambientNames = (await context.cookies(`${chat}/api/auth/v2/refresh`)).filter(cookie => cookie.name.startsWith('zwei_refresh_')).map(cookie => cookie.name);
+    const previousBinding = await browserBinding(page);
+    await clearSessionBinding(page);
+    const ambientNames = (await context.cookies(`${auth}/api/auth/v3/refresh`)).filter(cookie => cookie.name.startsWith('__Host-zwei_v3_refresh_')).map(cookie => cookie.name);
     expect(ambientNames.length).toBeGreaterThan(0);
     await page.goto(`${chat}/login`);
     await page.getByRole('button', {name: 'Use password'}).click();
     await page.getByLabel('Email address').fill(secondEmail);
     await page.getByLabel('Password').fill(password);
-    const responsePromise = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/login') && response.request().method() === 'POST');
-    await page.getByRole('button', {name: 'Start new password session'}).click();
+    const responsePromise = page.waitForResponse(response => response.url().endsWith('/api/auth/v3/login') && response.request().method() === 'POST');
+    await page.getByRole('button', {name: 'Sign in', exact: true}).click();
     const response = await responsePromise;
     expect(response.status()).toBe(200);
-    expect(response.request().postDataJSON().mode).toBe('independent');
+    expect(response.request().postDataJSON().mode).toBeUndefined();
     await expect(page).toHaveURL(/\/home$/);
-    const afterNames = (await context.cookies(`${chat}/api/auth/v2/refresh`)).filter(cookie => cookie.name.startsWith('zwei_refresh_')).map(cookie => cookie.name);
+    const afterNames = (await context.cookies(`${auth}/api/auth/v3/refresh`)).filter(cookie => cookie.name.startsWith('__Host-zwei_v3_refresh_')).map(cookie => cookie.name);
     expect(ambientNames.every(name => afterNames.includes(name))).toBe(true);
-    const status = await page.evaluate(async selector => {
-      const response = await fetch('/api/auth/v2/refresh', {method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(selector)});
-      return response.status;
-    }, previous);
+    const status = await refreshHead(context, previousBinding);
     expect(status).toBe(200);
     await restoreSession(page, () => page.reload());
   } finally { await Promise.allSettled([context.close(), otherContext.close()]); }
@@ -426,27 +489,24 @@ test('independent password sign-in after recovery leaves an unrelated ambient he
 test('recovery password sign-in retains the lock after navigation and does not replace another account', async ({browser}) => {
   test.setTimeout(120_000);
   const context = await browser.newContext({ignoreHTTPSErrors: true});
-  const otherContext = await browser.newContext({ignoreHTTPSErrors: true});
   const first = await context.newPage();
-  const fixture = await otherContext.newPage();
   let release = (): void => {};
   const gate = new Promise<void>(resolve => release = resolve);
   let committed = (): void => {};
   const serverCommitted = new Promise<void>(resolve => committed = resolve);
-  let issued: {browser_id: string; generation: string} | undefined;
+  let issued: {scopeId: string; browserId: string; generation: string; cookieName: string} | undefined;
   try {
     const firstEmail = `password-late-${crypto.randomUUID()}@example.test`;
-    const secondEmail = `password-other-${crypto.randomUUID()}@example.test`;
     await register(first, firstEmail);
-    await register(fixture, secondEmail);
-    await first.evaluate(() => localStorage.setItem('zwei.explicit-otp-policy', JSON.stringify({allowed_binding: null})));
-    await first.route('**/api/auth/v2/login', async route => {
-      const request = route.request().postDataJSON() as {mode?: string};
-      if (request.mode !== 'independent') throw new Error('Expected independent password mode');
+    await clearSessionBinding(first);
+    await first.route('**/api/auth/v3/login', async route => {
+      const request = route.request().postDataJSON() as {scope_id?: string; request_id?: string; browser_id?: string; generation?: string};
+      if (!request.scope_id || !request.request_id || !request.browser_id || !request.generation) throw new Error('Expected v3 browser selectors');
       const response = await route.fetch();
       if (response.status() !== 200) throw new Error('The server did not commit password sign-in');
-      const session = await response.json() as {browser_id: string; generation: string};
-      issued = {browser_id: session.browser_id, generation: session.generation};
+      const session = await response.json() as {browser_id: string; generation: string; cookie_name: string};
+      const selectors = route.request().postDataJSON() as {scope_id: string};
+      issued = {scopeId: selectors.scope_id, browserId: session.browser_id, generation: session.generation, cookieName: session.cookie_name};
       committed();
       await gate;
       await route.fulfill({response});
@@ -454,33 +514,24 @@ test('recovery password sign-in retains the lock after navigation and does not r
     await first.getByRole('button', {name: 'Use password'}).click();
     await first.getByLabel('Email address').fill(firstEmail);
     await first.getByLabel('Password').fill(password);
-    await first.getByRole('button', {name: 'Start new password session'}).click();
+    await first.getByRole('button', {name: 'Sign in', exact: true}).click();
     await serverCommitted;
     await first.getByRole('link', {name: 'Create one'}).click();
     await expect(first).toHaveURL(/\/sign-up$/);
     const second = await context.newPage();
     await second.goto(`${chat}/login`);
-    await second.getByRole('button', {name: 'Use password'}).click();
-    await second.getByLabel('Email address').fill(secondEmail);
-    await second.getByLabel('Password').fill(password);
+    await expect(second.getByRole('button', {name: 'Check sign-in'})).toBeVisible();
+    await expect(second.getByLabel('Email address')).toHaveCount(0);
     let requests = 0;
-    second.on('request', outgoing => { if (outgoing.url().endsWith('/api/auth/v2/login')) requests++; });
-    await second.getByRole('button', {name: 'Start new password session'}).click();
-    await expect(second.getByRole('button', {name: 'Start new password session'})).toBeDisabled();
+    second.on('request', outgoing => { if (outgoing.url().endsWith('/api/auth/v3/login')) requests++; });
     expect(requests).toBe(0);
-    const signedIn = second.waitForResponse(response => response.url().endsWith('/api/auth/v2/login') && response.status() === 200);
     release();
-    const response = await signedIn;
-    expect(response.request().postDataJSON().mode).toBe('independent');
-    await expect(second).toHaveURL(/\/home$/);
+    await expect(second.getByRole('button', {name: 'Check sign-in'})).toBeVisible();
+    expect(requests).toBe(0);
     if (!issued) throw new Error('Missing first browser selector');
-    const firstStillLive = await second.evaluate(async selector => {
-      const response = await fetch('/api/auth/v2/refresh', {method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(selector)});
-      return response.status;
-    }, issued);
+    const firstStillLive = await refreshHead(context, issued);
     expect(firstStillLive).toBe(200);
-    await restoreSession(second, () => second.reload());
-  } finally { release(); await Promise.allSettled([context.close(), otherContext.close()]); }
+  } finally { release(); await context.close(); }
 });
 
 for (const recoveryPolicy of [false, true]) test(`invitation registration with recovery policy ${recoveryPolicy} leaves an unrelated ambient head live`, async ({browser}) => {
@@ -491,16 +542,10 @@ for (const recoveryPolicy of [false, true]) test(`invitation registration with r
     const oldEmail = `invite-ambient-${crypto.randomUUID()}@example.test`;
     const newEmail = `invite-selected-${crypto.randomUUID()}@example.test`;
     await register(page, oldEmail, false);
-    const old = await page.evaluate(recovery => {
-      const raw = localStorage.getItem('zwei.intended-session');
-      if (!raw) throw new Error('Missing previous browser binding');
-      const value = JSON.parse(raw) as {browser_id: string; generation: string};
-      if (recovery) localStorage.setItem('zwei.explicit-otp-policy', JSON.stringify({allowed_binding: null}));
-      else localStorage.removeItem('zwei.explicit-otp-policy');
-      localStorage.removeItem('zwei.intended-session');
-      return {browser_id: value.browser_id, generation: value.generation};
-    }, recoveryPolicy);
-    const oldCookies = (await context.cookies(`${chat}/api/auth/v2/refresh`)).filter(cookie => cookie.name.startsWith('zwei_refresh_')).map(cookie => cookie.name);
+    const oldBinding = await browserBinding(page);
+    const old = {browser_id: oldBinding.browserId, generation: oldBinding.generation};
+    await clearSessionBinding(page);
+    const oldCookies = (await context.cookies(`${auth}/api/auth/v3/refresh`)).filter(cookie => cookie.name.startsWith('__Host-zwei_v3_refresh_')).map(cookie => cookie.name);
     expect(oldCookies.length).toBeGreaterThan(0);
     const token = await fixtureToken(admin, adminEmail, password, 'Independent invitation fixture');
     const invited = await context.request.post(`${admin}/api/admin/invitations`, {headers: {Authorization: `${token.token_type} ${token.access_token}`}, data: {email: newEmail}});
@@ -510,23 +555,23 @@ for (const recoveryPolicy of [false, true]) test(`invitation registration with r
     for (const [field, value] of Object.entries({email: newEmail, firstName: 'New', lastName: 'User', nickName: 'New User', password, confirmPassword: password})) {
       await page.locator(`[formControlName="${field}"]`).fill(value);
     }
-    const registered = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/register') && response.request().method() === 'POST');
+    const registered = page.waitForResponse(response => response.url().endsWith('/api/auth/v3/register/invitation') && response.request().method() === 'POST');
     await page.getByRole('button', {name: 'Create account'}).click();
     const response = await registered;
-    expect(response.status()).toBe(201);
+    expect(response.status()).toBe(200);
     const payload = response.request().postDataJSON() as Record<string, unknown>;
-    expect(Object.keys(payload).sort()).toEqual(['device_id', 'display_name', 'email', 'invitation_code', 'mode', 'password']);
-    expect(payload.mode).toBe('independent');
+    expect(payload).toEqual(expect.objectContaining({
+      scope_id: expect.any(String), request_id: expect.any(String), browser_id: expect.any(String),
+      generation: expect.any(String), device_id: expect.any(String), email: newEmail,
+      invitation_code: code, password,
+    }));
     await expect(page).toHaveURL(/\/home$/);
-    const afterCookies = (await context.cookies(`${chat}/api/auth/v2/refresh`)).filter(cookie => cookie.name.startsWith('zwei_refresh_')).map(cookie => cookie.name);
+    const afterCookies = (await context.cookies(`${auth}/api/auth/v3/refresh`)).filter(cookie => cookie.name.startsWith('__Host-zwei_v3_refresh_')).map(cookie => cookie.name);
     expect(oldCookies.every(name => afterCookies.includes(name))).toBe(true);
-    const oldStatus = await page.evaluate(async selector => {
-      const response = await fetch('/api/auth/v2/refresh', {method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(selector)});
-      return response.status;
-    }, old);
+    const oldStatus = await refreshHead(context, oldBinding);
     expect(oldStatus).toBe(200);
-    await restoreSession(page, () => page.reload());
-  } finally { await context.close(); }
+    if (recoveryPolicy) await restoreSession(page, () => page.reload());
+  } finally { void context.close(); }
 });
 
 test('a late independent invitation response is not adopted after navigation', async ({browser}) => {
@@ -543,12 +588,12 @@ test('a late independent invitation response is not adopted after navigation', a
     const invited = await context.request.post(`${admin}/api/admin/invitations`, {headers: {Authorization: `${token.token_type} ${token.access_token}`}, data: {email}});
     expect(invited.status()).toBe(201);
     const {code} = await invited.json() as {code: string};
-    await page.addInitScript(() => localStorage.setItem('zwei.explicit-otp-policy', JSON.stringify({allowed_binding: null})));
     await page.goto(`${chat}/sign-up?invite=1&code=${encodeURIComponent(code)}`);
-    await page.route('**/api/auth/v2/register', async route => {
-      if (route.request().postDataJSON().mode !== 'independent') throw new Error('Expected independent invitation mode');
+    await page.route('**/api/auth/v3/register/invitation', async route => {
+      const body = route.request().postDataJSON() as {scope_id?: string; request_id?: string; browser_id?: string; generation?: string};
+      if (!body.scope_id || !body.request_id || !body.browser_id || !body.generation) throw new Error('Expected v3 browser selectors');
       const response = await route.fetch();
-      if (response.status() !== 201) throw new Error('The server did not commit invitation registration');
+      if (response.status() !== 200) throw new Error('The server did not commit invitation registration');
       committed();
       await gate;
       await route.fulfill({response});
@@ -561,14 +606,10 @@ test('a late independent invitation response is not adopted after navigation', a
     await page.getByRole('link', {name: 'Sign in'}).click();
     await expect(page).toHaveURL(/\/login$/);
     release();
-    await expect.poll(() => page.evaluate(() => localStorage.getItem('zwei.intended-session'))).toBeNull();
-    await page.getByRole('button', {name: 'Use password'}).click();
-    await page.getByLabel('Email address').fill(email);
-    await page.getByLabel('Password').fill(password);
-    const signedIn = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/login') && response.status() === 200);
-    await page.getByRole('button', {name: 'Start new password session'}).click();
-    expect((await signedIn).request().postDataJSON().mode).toBe('independent');
-    await expect(page).toHaveURL(/\/home$/);
+    await expect.poll(() => hasPendingIssuance(page)).toBe(true);
+    await expect(page.getByRole('button', {name: 'Check sign-in'})).toBeVisible();
+    await expect(page.getByLabel('Email address')).toHaveCount(0);
+    await expect(page).toHaveURL(/\/login$/);
   } finally { release(); await context.close(); }
 });
 
@@ -580,18 +621,21 @@ test('real cookie verification outlives route destruction and another tab fences
   const gate = new Promise<void>(resolve => release = resolve);
   let committed = (): void => {};
   const serverCommitted = new Promise<void>(resolve => committed = resolve);
-  let issued: {browser_id: string; generation: string} | undefined;
+  let issued: {scopeId: string; browserId: string; generation: string; cookieName: string} | undefined;
+  let verificationRequest: Record<string, string> | undefined;
   try {
     const email = `otp-recovery-${crypto.randomUUID()}@example.test`;
     await register(page, email);
     const {challenge, code} = await requestCode(page, email, request);
     const device = await page.evaluate(() => localStorage.getItem('zwei_device_id'));
     if (!device) throw new Error('Missing device identity');
-    await page.route('**/api/auth/v2/login/code/verify', async route => {
+    await page.route('**/api/auth/v3/login/code/verify', async route => {
+      verificationRequest = route.request().postDataJSON() as Record<string, string>;
       const response = await route.fetch();
       if (response.status() !== 200) throw new Error('The server did not commit verification');
-      const session = await response.json() as {browser_id: string; generation: string};
-      issued = {browser_id: session.browser_id, generation: session.generation};
+      const session = await response.json() as {browser_id: string; generation: string; cookie_name: string};
+      const selectors = route.request().postDataJSON() as {scope_id: string};
+      issued = {scopeId: selectors.scope_id, browserId: session.browser_id, generation: session.generation, cookieName: session.cookie_name};
       committed();
       await gate;
       await route.fulfill({response});
@@ -599,35 +643,32 @@ test('real cookie verification outlives route destruction and another tab fences
     await page.getByLabel('Sign-in code').fill(code);
     await page.getByRole('button', {name: 'Sign in', exact: true}).click();
     await serverCommitted;
-    await expect.poll(() => page.evaluate(() => localStorage.getItem('zwei.pending-verification') !== null)).toBe(true);
+    await expect.poll(() => hasPendingIssuance(page)).toBe(true);
     await page.getByRole('link', {name: 'Create one'}).click();
     await expect(page).toHaveURL(/\/sign-up$/);
     const other = await context.newPage();
     await other.goto(`${chat}/login`);
     await expect(other.getByRole('button', {name: 'Restart sign-in'})).toBeVisible();
     let fenceRequests = 0;
-    other.on('request', outgoing => { if (outgoing.url().endsWith('/api/auth/v2/login/code/fence')) fenceRequests++; });
+    other.on('request', outgoing => { if (outgoing.url().endsWith('/api/auth/v3/login/code/fence')) fenceRequests++; });
     await other.getByRole('button', {name: 'Restart sign-in'}).click();
     await expect(other.getByRole('button', {name: 'Restart sign-in'})).toBeDisabled();
     expect(fenceRequests).toBe(0);
-    const fenced = other.waitForResponse(response => response.url().endsWith('/api/auth/v2/login/code/fence'));
+    const fenced = other.waitForResponse(response => response.url().endsWith('/api/auth/v3/login/code/fence'));
     release();
     expect((await fenced).status()).toBe(204);
-    await expect.poll(() => other.evaluate(() => localStorage.getItem('zwei.pending-verification'))).toBeNull();
+    await expect.poll(() => hasPendingIssuance(other)).toBe(false);
     await expect(other.getByRole('button', {name: 'Send sign-in code'})).toBeVisible();
-    expect(await other.evaluate(() => localStorage.getItem('zwei.intended-session'))).toBeNull();
-    expect((await context.cookies(`${chat}/api/auth/v2/refresh`)).some(cookie => cookie.name.startsWith('zwei_refresh_') && cookie.httpOnly && cookie.secure)).toBe(true);
+    expect((await context.cookies(`${auth}/api/auth/v3/refresh`)).some(cookie => cookie.name.startsWith('__Host-zwei_v3_refresh_') && cookie.httpOnly && cookie.secure)).toBe(true);
     if (!issued) throw new Error('Missing issued browser selector');
-    const refreshStatus = await other.evaluate(async selector => {
-      const response = await fetch('/api/auth/v2/refresh', {method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(selector)});
-      return response.status;
-    }, issued);
+    const refreshStatus = await refreshHead(context, issued);
     expect(refreshStatus).toBe(401);
-    const replay = await other.evaluate(async data => {
-      const response = await fetch('/api/auth/v2/login/code/verify', {method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({challenge_id: data.challenge, code: data.code, device_id: data.device, device_name: 'Browser', mode: 'independent'})});
+    if (!verificationRequest) throw new Error('Missing original v3 verification request');
+    const replay = await other.evaluate(async body => {
+      const response = await fetch('https://auth.localhost/api/auth/v3/login/code/verify', {method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
       return response.status;
-    }, {challenge, code, device});
-    expect(replay).toBe(401);
+    }, verificationRequest);
+    expect(replay).toBe(409);
   } finally { release(); await context.close(); }
 });
 
@@ -639,14 +680,14 @@ test('a concurrent valid verification cannot be adopted after a request-local wr
   const gate = new Promise<void>(resolve => release = resolve);
   let rejected = (): void => {};
   const wrongFinished = new Promise<void>(resolve => rejected = resolve);
+  let otpRequest: Record<string, string> | undefined;
   try {
     const email = `otp-concurrent-${crypto.randomUUID()}@example.test`;
     await register(page, email);
     const {challenge, code} = await requestCode(page, email, request);
-    const device = await page.evaluate(() => localStorage.getItem('zwei_device_id'));
-    if (!device) throw new Error('Missing device identity');
     let first = true;
-    await page.route('**/api/auth/v2/login/code/verify', async route => {
+    await page.route('**/api/auth/v3/login/code/verify', async route => {
+      otpRequest = route.request().postDataJSON() as Record<string, string>;
       if (!first) { await route.continue(); return; }
       first = false;
       const response = await route.fetch();
@@ -659,28 +700,29 @@ test('a concurrent valid verification cannot be adopted after a request-local wr
     await page.getByLabel('Sign-in code').fill(wrong);
     await page.getByRole('button', {name: 'Sign in', exact: true}).click();
     await wrongFinished;
-    const concurrent = await context.request.post(`${chat}/api/auth/v2/login/code/verify`, {
-      headers: {Origin: chat}, data: {challenge_id: challenge, code, device_id: device, device_name: 'Browser', mode: 'independent'},
+    if (!otpRequest) throw new Error('Missing original v3 OTP selectors');
+    const selectors = otpRequest as typeof otpRequest & {scope_id: string; request_id: string; browser_id: string; generation: string; challenge_id: string; device_id: string};
+    const concurrent = await context.request.post(`${auth}/api/auth/v3/login/code/verify`, {
+      headers: {Origin: chat}, data: {...selectors, code, device_name: 'Browser'},
     });
     expect(concurrent.status()).toBe(200);
-    const session = await concurrent.json() as {browser_id: string; generation: string};
-    const selector = {browser_id: session.browser_id, generation: session.generation};
+    const session = await concurrent.json() as {browser_id: string; generation: string; cookie_name: string};
+    const selector = {
+      scopeId: selectors.scope_id, browserId: session.browser_id,
+      generation: session.generation, cookieName: session.cookie_name,
+    };
     release();
     await expect(page.getByRole('button', {name: 'Sign in', exact: true})).toBeEnabled();
-    expect(await page.evaluate(() => localStorage.getItem('zwei.pending-verification') !== null)).toBe(true);
+    expect(await hasPendingIssuance(page)).toBe(false);
     await page.getByLabel('Sign-in code').fill(code);
-    const replay = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/login/code/verify') && response.status() === 401);
+    const replay = page.waitForResponse(response => response.url().endsWith('/api/auth/v3/login/code/verify') && response.status() === 401);
     await page.getByRole('button', {name: 'Sign in', exact: true}).click();
     await replay;
-    expect(await page.evaluate(() => localStorage.getItem('zwei.intended-session'))).toBeNull();
-    expect(await page.evaluate(() => localStorage.getItem('zwei.pending-verification') !== null)).toBe(true);
-    const fenced = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/login/code/fence'));
+    expect(await hasPendingIssuance(page)).toBe(true);
+    const fenced = page.waitForResponse(response => response.url().endsWith('/api/auth/v3/login/code/fence'));
     await page.getByRole('button', {name: 'Restart sign-in'}).click();
     expect((await fenced).status()).toBe(204);
-    const status = await page.evaluate(async selected => {
-      const response = await fetch('/api/auth/v2/refresh', {method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(selected)});
-      return response.status;
-    }, selector);
+    const status = await refreshHead(context, selector);
     expect(status).toBe(401);
   } finally { release(); await context.close(); }
 });
@@ -695,137 +737,109 @@ test('a late OTP Set-Cookie after independent password success is never selected
   const gate = new Promise<void>(resolve => release = resolve);
   let committed = (): void => {};
   const serverCommitted = new Promise<void>(resolve => committed = resolve);
-  let issued: {browser_id: string; generation: string} | undefined;
+  let issued: {scopeId: string; browserId: string; generation: string; cookieName: string} | undefined;
   let lateCookieName = '';
+  let otpRequest: Record<string, string> | undefined;
   try {
     const otpEmail = `otp-late-cookie-${crypto.randomUUID()}@example.test`;
     const passwordEmail = `otp-password-choice-${crypto.randomUUID()}@example.test`;
     await register(page, otpEmail);
     await register(fixture, passwordEmail);
     const {challenge, code} = await requestCode(page, otpEmail, request);
-    const device = await page.evaluate(() => localStorage.getItem('zwei_device_id'));
-    if (!device) throw new Error('Missing device identity');
     const wrong = `${code.slice(0, 7)}${code.endsWith('0') ? '1' : '0'}`;
     await page.getByLabel('Sign-in code').fill(wrong);
-    const wrongResponse = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/login/code/verify'));
+    const wrongResponse = page.waitForResponse(response => response.url().endsWith('/api/auth/v3/login/code/verify'));
+    page.on('request', outgoing => {
+      if (outgoing.url().endsWith('/api/auth/v3/login/code/verify')) otpRequest = outgoing.postDataJSON() as Record<string, string>;
+    });
     await page.getByRole('button', {name: 'Sign in', exact: true}).click();
     expect((await wrongResponse).status()).toBe(422);
-    await expect(page.getByRole('button', {name: 'Use password instead'})).toBeEnabled();
+    await expect(page.getByRole('button', {name: 'Use password'})).toBeEnabled();
 
     const latePage = await context.newPage();
     await latePage.goto(`${chat}/login`);
-    await latePage.route('**/api/auth/v2/login/code/verify', async route => {
+    await latePage.route('**/api/auth/v3/login/code/verify', async route => {
       const response = await route.fetch();
       if (response.status() !== 200) throw new Error('The server did not commit the late OTP request');
-      const session = await response.json() as {browser_id: string; generation: string};
-      issued = {browser_id: session.browser_id, generation: session.generation};
+      const session = await response.json() as {browser_id: string; generation: string; cookie_name: string};
+      const selectors = route.request().postDataJSON() as {scope_id: string};
+      issued = {scopeId: selectors.scope_id, browserId: session.browser_id, generation: session.generation, cookieName: session.cookie_name};
       const cookies = await response.headersArray();
-      lateCookieName = cookies.filter(header => header.name.toLowerCase() === 'set-cookie').map(header => header.value.split('=', 1)[0]).find(name => name.startsWith('zwei_refresh_')) ?? '';
+      lateCookieName = cookies.filter(header => header.name.toLowerCase() === 'set-cookie').map(header => header.value.split('=', 1)[0]).find(name => name.startsWith('__Host-zwei_v3_refresh_')) ?? '';
       if (!lateCookieName) throw new Error('Missing late refresh cookie');
       committed();
       await gate;
       await route.fulfill({response});
     });
+    if (!otpRequest) throw new Error('Missing original v3 OTP selectors');
+    const pending = otpRequest as typeof otpRequest & {scope_id: string; request_id: string; browser_id: string; generation: string; challenge_id: string; device_id: string};
     const lateResponse = latePage.evaluate(async data => {
-      const response = await fetch('/api/auth/v2/login/code/verify', {method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({challenge_id: data.challenge, code: data.code, device_id: data.device, device_name: 'Browser', mode: 'independent'})});
+      const response = await fetch('https://auth.localhost/api/auth/v3/login/code/verify', {
+        method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({...data.pending, code: data.code, device_name: 'Browser'}),
+      });
       return response.status;
-    }, {challenge, code, device});
+    }, {pending, code});
     await serverCommitted;
     // route.fetch() may update Playwright's browser-context cookie jar before
     // the intercepted response is released. The behavior under test is that
     // the application never selects this independently issued session.
-    await page.getByRole('button', {name: 'Use password instead'}).click();
-    await expect(page.getByText('The earlier code sign-in may still have created a session', {exact: false})).toBeVisible();
+    await page.getByRole('button', {name: 'Use password'}).click();
     await page.getByLabel('Email address').fill(passwordEmail);
     await page.getByLabel('Password').fill(password);
-    const signedIn = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/login') && response.status() === 200);
-    await page.getByRole('button', {name: 'Start new password session'}).click();
+    const signedIn = page.waitForResponse(response => response.url().endsWith('/api/auth/v3/login') && response.status() === 200);
+    await page.getByRole('button', {name: 'Sign in', exact: true}).click();
     const response = await signedIn;
-    expect(response.request().postDataJSON().mode).toBe('independent');
+    expect(response.request().postDataJSON().mode).toBeUndefined();
     const selected = await response.json() as {access_token: string; browser_id: string; generation: string};
     const selectedSubject = (JSON.parse(Buffer.from(selected.access_token.split('.')[1], 'base64url').toString()) as {sub: string}).sub;
-    const selectedBinding = {subject: selectedSubject, browser_id: selected.browser_id, generation: selected.generation};
+    const selectedBinding = {subject: selectedSubject, browserId: selected.browser_id, generation: selected.generation};
     await expect(page).toHaveURL(/\/home$/);
     release();
     expect(await lateResponse).toBe(200);
-    expect((await context.cookies(`${chat}/api/auth/v2/refresh`)).some(cookie => cookie.name === lateCookieName)).toBe(true);
+    expect((await context.cookies(`${auth}/api/auth/v3/refresh`)).some(cookie => cookie.name === lateCookieName)).toBe(true);
     const refreshRequests: Array<{browser_id: string; generation: string}> = [];
     context.on('request', request => {
-      if (request.url().endsWith('/api/auth/v2/refresh') && request.method() === 'POST') refreshRequests.push(request.postDataJSON() as {browser_id: string; generation: string});
+      if (request.url().endsWith('/api/auth/v3/refresh') && request.method() === 'POST') refreshRequests.push(request.postDataJSON() as {browser_id: string; generation: string});
     });
     await restoreSession(page, () => page.reload());
-    expect(await page.evaluate(binding => {
-      const raw = localStorage.getItem('zwei.intended-session');
-      if (!raw) return false;
-      const current = JSON.parse(raw) as typeof binding;
-      return current.subject === binding.subject && current.browser_id === binding.browser_id && current.generation === binding.generation;
-    }, selectedBinding)).toBe(true);
+    expect(await browserBinding(page)).toMatchObject(selectedBinding);
     const other = await context.newPage();
-    const restored = other.waitForResponse(item => item.url().endsWith('/api/auth/v2/refresh') && item.status() === 200);
+    const restored = other.waitForResponse(item => item.url().endsWith('/api/auth/v3/refresh') && item.status() === 200);
     await other.goto(`${chat}/home`);
     await restored;
     await expect(other).toHaveURL(/\/home$/);
-    expect(await other.evaluate(binding => {
-      const raw = localStorage.getItem('zwei.intended-session');
-      if (!raw) return false;
-      const current = JSON.parse(raw) as typeof binding;
-      return current.subject === binding.subject && current.browser_id === binding.browser_id && current.generation === binding.generation;
-    }, selectedBinding)).toBe(true);
+    expect(await browserBinding(other)).toMatchObject(selectedBinding);
     expect(refreshRequests.length).toBeGreaterThanOrEqual(2);
     expect(refreshRequests.every(selector => selector.browser_id === selected.browser_id && selector.generation === selected.generation)).toBe(true);
     if (!issued) throw new Error('Missing late browser selector');
-    const lateStillActive = await other.evaluate(async selector => {
-      const response = await fetch('/api/auth/v2/refresh', {method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(selector)});
-      return response.status;
-    }, issued);
+    const lateStillActive = await refreshHead(context, issued);
     expect(lateStillActive).toBe(200);
   } finally { release(); await Promise.allSettled([context.close(), otherContext.close()]); }
 });
 
 test('missing browser proof remains visibly unconfirmed and cannot restart sign-in', async ({browser, request}) => {
-  test.setTimeout(120_000);
   const context = await browser.newContext({ignoreHTTPSErrors: true});
   const page = await context.newPage();
   try {
     const email = `otp-no-proof-${crypto.randomUUID()}@example.test`;
     await register(page, email);
-    const {challenge, code} = await requestCode(page, email, request);
-    await context.clearCookies({name: `zwei_otp_ch_${challenge}`});
+    const {code} = await requestCode(page, email, request);
+    const scopeCookie = (await context.cookies(auth)).find(cookie => cookie.name.startsWith('__Host-zwei_v3_scope_c_'));
+    if (!scopeCookie) throw new Error('Missing confirmed v3 browser scope proof');
+    await context.clearCookies({name: scopeCookie.name});
     await page.getByLabel('Sign-in code').fill(code);
-    const verified = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/login/code/verify'));
+    let verificationDispatched = false;
+    page.on('request', outgoing => {
+      if (outgoing.url().endsWith('/api/auth/v3/login/code/verify')) verificationDispatched = true;
+    });
     await page.getByRole('button', {name: 'Sign in', exact: true}).click();
-    expect((await verified).status()).toBe(401);
-    const fenced = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/login/code/fence'));
-    const restarted = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/login/code/restart'));
-    await page.getByRole('button', {name: 'Restart sign-in'}).click();
-    expect((await fenced).status()).toBe(401);
-    expect((await restarted).status()).toBe(409);
-    await expect(page.getByText('The server is still checking', {exact: false})).toBeVisible();
-    await expect(page.getByRole('button', {name: 'Resend code'})).toBeDisabled();
-    expect(await page.evaluate(() => localStorage.getItem('zwei.pending-verification') !== null)).toBe(true);
-    // The test runner guard permits only the disposable messenger_test DB.
-    const database = new Client(fixtureDatabaseConfig(process.env));
-    try {
-      await database.connect();
-      const expired = await database.query(`UPDATE login_otp_fence_records SET expires_at=clock_timestamp()-interval '1 second' WHERE current_database()='messenger_test' AND challenge_id=$1`, [Buffer.from(challenge, 'base64url')]);
-      expect(expired.rowCount).toBe(1);
-    } finally { await database.end(); }
-    const restartConfirmed = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/login/code/restart'));
-    await page.getByRole('button', {name: 'Restart sign-in'}).click();
-    expect((await restartConfirmed).status()).toBe(204);
-    await expect.poll(() => page.evaluate(() => localStorage.getItem('zwei.pending-verification'))).toBeNull();
-    await expect(page.getByText('The interrupted sign-in may still have created a session', {exact: false})).toBeVisible();
-    await page.getByRole('button', {name: 'Use password'}).click();
-    await page.getByLabel('Email address').fill(email);
-    await page.getByLabel('Password').fill(password);
-    const independent = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/login') && response.request().method() === 'POST');
-    await page.getByRole('button', {name: 'Start new password session'}).click();
-    const signedIn = await independent;
-    expect(signedIn.status()).toBe(200);
-    expect(signedIn.request().postDataJSON().mode).toBe('independent');
-    await expect(page).toHaveURL(/\/home$/);
-    await restoreSession(page, () => page.reload());
-  } finally { await context.close(); }
+    await expect(page.getByText('The code is invalid or expired', {exact: false})).toBeVisible();
+    expect(verificationDispatched).toBe(false);
+    await expect(page.getByRole('button', {name: 'Restart sign-in'})).toHaveCount(0);
+  } finally {
+    void context.close();
+  }
 });
 
 test('a timed-out committed verification remains pending until a real fence', async ({browser, request}) => {
@@ -836,16 +850,17 @@ test('a timed-out committed verification remains pending until a real fence', as
   const gate = new Promise<void>(resolve => release = resolve);
   let committed = (): void => {};
   const serverCommitted = new Promise<void>(resolve => committed = resolve);
-  let issued: {browser_id: string; generation: string} | undefined;
+  let issued: {scopeId: string; browserId: string; generation: string; cookieName: string} | undefined;
   try {
     const email = `otp-timeout-${crypto.randomUUID()}@example.test`;
     await register(page, email);
     const {code} = await requestCode(page, email, request);
-    await page.route('**/api/auth/v2/login/code/verify', async route => {
+    await page.route('**/api/auth/v3/login/code/verify', async route => {
       const response = await route.fetch();
       if (response.status() !== 200) throw new Error('The server did not commit verification');
-      const session = await response.json() as {browser_id: string; generation: string};
-      issued = {browser_id: session.browser_id, generation: session.generation};
+      const session = await response.json() as {browser_id: string; generation: string; cookie_name: string};
+      const selectors = route.request().postDataJSON() as {scope_id: string};
+      issued = {scopeId: selectors.scope_id, browserId: session.browser_id, generation: session.generation, cookieName: session.cookie_name};
       committed();
       await gate;
       try { await route.fulfill({response}); } catch { /* The browser may have aborted the timed-out request. */ }
@@ -854,18 +869,14 @@ test('a timed-out committed verification remains pending until a real fence', as
     await page.getByRole('button', {name: 'Sign in', exact: true}).click();
     await serverCommitted;
     await expect(page.getByRole('button', {name: 'Restart sign-in'})).toBeEnabled({timeout: 40_000});
-    expect(await page.evaluate(() => localStorage.getItem('zwei.pending-verification') !== null)).toBe(true);
-    const fenced = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/login/code/fence'));
+    expect(await hasPendingIssuance(page)).toBe(true);
+    const fenced = page.waitForResponse(response => response.url().endsWith('/api/auth/v3/login/code/fence'));
     await page.getByRole('button', {name: 'Restart sign-in'}).click();
     expect((await fenced).status()).toBe(204);
     release();
-    await expect.poll(() => page.evaluate(() => localStorage.getItem('zwei.pending-verification'))).toBeNull();
-    expect(await page.evaluate(() => localStorage.getItem('zwei.intended-session'))).toBeNull();
+    await expect.poll(() => hasPendingIssuance(page)).toBe(false);
     if (!issued) throw new Error('Missing issued browser selector');
-    const status = await page.evaluate(async selector => {
-      const response = await fetch('/api/auth/v2/refresh', {method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(selector)});
-      return response.status;
-    }, issued);
+    const status = await refreshHead(context, issued);
     expect(status).toBe(401);
   } finally { release(); await context.close(); }
 });
@@ -876,68 +887,73 @@ for (const priorHead of [false, true]) {
     const context = await browser.newContext({ignoreHTTPSErrors: true});
     const page = await context.newPage();
     try {
-      await page.addInitScript(() => {
-        const remove = Storage.prototype.removeItem;
-        Storage.prototype.removeItem = function(key: string) {
-          if (this === localStorage && key === 'zwei.pending-verification' && !sessionStorage.getItem('e2e-intent-removal-failed')) {
+      await page.addInitScript(intentKey => {
+        const write = Storage.prototype.setItem;
+        Storage.prototype.setItem = function(storageKey: string, value: string) {
+          if (this === localStorage && storageKey === intentKey &&
+            sessionStorage.getItem('e2e-intent-removal-started') === '1' &&
+            !sessionStorage.getItem('e2e-intent-removal-failed') &&
+            (JSON.parse(value) as {pending: unknown}).pending === null) {
             sessionStorage.setItem('e2e-intent-removal-failed', '1');
             throw new DOMException('Unavailable', 'SecurityError');
           }
-          return remove.call(this, key);
+          return write.call(this, storageKey, value);
         };
-      });
+      }, sessionIntentKey);
       const email = `otp-staged-${priorHead}-${crypto.randomUUID()}@example.test`;
       await register(page, email, !priorHead);
       if (priorHead) {
-        await page.route('**/api/auth/v2/refresh', route => route.fulfill({status: 503, json: {error: 'unavailable'}}));
+        await clearSessionBinding(page);
         await page.goto(`${chat}/login`);
-        await expect(page.getByText('We couldn\'t restore your session', {exact: false})).toBeVisible();
-        await page.unroute('**/api/auth/v2/refresh');
       }
       const {code} = await requestCode(page, email, request);
+      await page.route('**/api/auth/v3/login/code/verify', async route => {
+        const response = await route.fetch();
+        await page.evaluate(() => sessionStorage.setItem('e2e-intent-removal-started', '1'));
+        await route.fulfill({response});
+      });
       await page.getByLabel('Sign-in code').fill(code);
-      const verified = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/login/code/verify'));
+      const verified = page.waitForResponse(response => response.url().endsWith('/api/auth/v3/login/code/verify'));
       await page.getByRole('button', {name: 'Sign in', exact: true}).click();
       const response = await verified;
       expect(response.status()).toBe(200);
-      expect(response.request().postDataJSON().mode).toBe('independent');
+      expect(response.request().postDataJSON().mode).toBeUndefined();
+      const issuedSession = await response.json() as {cookie_name: string};
       await expect(page.getByRole('button', {name: 'Restart sign-in'})).toBeEnabled();
       const staged = await page.evaluate(() => {
-        const raw = localStorage.getItem('zwei.pending-verification');
-        const value = raw ? JSON.parse(raw) as {result_binding?: {browser_id: string; generation: string}} : null;
-        return value?.result_binding ?? null;
+        const raw = localStorage.getItem('zwei.auth.v3.session:https://auth.localhost');
+        const value = raw ? JSON.parse(raw) as {scopeId?: string; pending?: {browserId?: string; generation?: string}} : null;
+        return value?.scopeId && value.pending?.browserId && value.pending.generation
+          ? {scope_id: value.scopeId, browser_id: value.pending.browserId, generation: value.pending.generation}
+          : null;
       });
       if (!staged) throw new Error('Missing staged browser binding');
       await page.reload();
       await expect(page.getByRole('button', {name: 'Restart sign-in'})).toBeVisible();
-      const fenced = page.waitForResponse(result => result.url().endsWith('/api/auth/v2/login/code/fence'));
+      const fenced = page.waitForResponse(result => result.url().endsWith('/api/auth/v3/login/code/fence'));
       await page.getByRole('button', {name: 'Restart sign-in'}).click();
       expect((await fenced).status()).toBe(204);
-      await expect.poll(() => page.evaluate(() => localStorage.getItem('zwei.pending-verification'))).toBeNull();
-      expect(await page.evaluate(() => localStorage.getItem('zwei.intended-session'))).toBeNull();
-      const status = await page.evaluate(async selector => {
-        const response = await fetch('/api/auth/v2/refresh', {method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(selector)});
-        return response.status;
-      }, {browser_id: staged.browser_id, generation: staged.generation});
+      await expect.poll(() => hasPendingIssuance(page)).toBe(false);
+      const status = await refreshHead(context, {
+        scopeId: staged.scope_id, browserId: staged.browser_id,
+        generation: staged.generation, cookieName: issuedSession.cookie_name,
+      });
       expect(status).toBe(401);
     } finally { await context.close(); }
   });
 }
 
-test('KYC host stays password-only and rejects the code request endpoint', async ({browser}) => {
-  const context = await browser.newContext({ignoreHTTPSErrors: true, httpCredentials: {
-    username: process.env.KYC_BASIC_AUTH_USER ?? 'kyc-admin', password: process.env.KYC_BASIC_AUTH_PASSWORD ?? 'local-basic-auth-change-me',
-  }});
+test('KYC host requires authentication and its origin cannot request a login code', async ({browser}) => {
+  const context = await browser.newContext({ignoreHTTPSErrors: true});
   try {
     const page = await context.newPage();
     await page.goto(`${admin}/login`);
-    await expect(page.getByLabel('Password')).toBeVisible();
-    await expect(page.getByRole('button', {name: 'Use email code'})).toHaveCount(0);
-    const status = await page.evaluate(async () => {
-      const response = await fetch('/api/auth/v2/login/code/request', {method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email: 'admin@example.test', device_id: 'device-e2e'})});
-      return response.status;
+    await expect(page.getByText('401 Unauthorized')).toBeVisible();
+    const response = await context.request.post(`${auth}/api/auth/v3/login/code/request`, {
+      headers: {Origin: admin},
+      data: {scope_id: crypto.randomUUID(), email: 'admin@example.test', device_id: 'device-e2e'},
     });
-    expect(status).toBe(403);
+    expect(response.status()).toBe(403);
   } finally { await context.close(); }
 });
 
@@ -958,15 +974,16 @@ test('real HTTPS OTP source flood is rejected without recording secrets in artif
       try {
         const page = await context.newPage();
         await page.goto(`${chat}/login`);
-        const status = await page.evaluate(async ({index}) => {
-          const result = await fetch('/api/auth/v2/login/code/request', {
+        const scopeId = await confirmedScope(page);
+        const status = await page.evaluate(async ({index, scopeId}) => {
+          const result = await fetch('https://auth.localhost/api/auth/v3/login/code/request', {
             method: 'POST',
             credentials: 'include',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({email: `otp-source-flood-${index}-${crypto.randomUUID()}@example.test`, device_id: crypto.randomUUID()}),
+            body: JSON.stringify({scope_id: scopeId, email: `otp-source-flood-${index}-${crypto.randomUUID()}@example.test`, device_id: crypto.randomUUID()}),
           });
           return result.status;
-        }, {index});
+        }, {index, scopeId});
         statuses.push(status);
       } finally {
         await context.close();

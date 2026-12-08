@@ -5,8 +5,6 @@ import {expect, test} from '@playwright/test';
 // Playwright's automatic failure artifacts; explicit screenshots below are
 // captured only in credential-free UI states.
 test.use({serviceWorkers: 'block', trace: 'off', screenshot: 'off'});
-test.skip(process.env.E2E_FRONTEND_CONFIGURATION !== 'e2e-auth-v3', 'Requires the explicit v3 client build');
-
 function scopeFromBootstrap(bootstrap: string): string {
   const hash = createHash('sha256').update('zwei/browser-cookie-bootstrap\0').update(Buffer.from(bootstrap.replaceAll('-', ''), 'hex')).digest('hex');
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-${hash.slice(12, 16)}-${hash.slice(16, 20)}-${hash.slice(20, 32)}`;

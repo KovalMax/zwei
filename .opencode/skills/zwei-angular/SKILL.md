@@ -84,3 +84,7 @@ If a command differs in the current package scripts, inspect `package.json` and 
 ## Browser Coverage Baseline
 
 Keep Playwright coverage for registration and login happy/error paths, authenticated header/menu visibility, profile navigation, sign-out, conversation empty/selected states, bidirectional live messaging, restored history, and wide desktop layout constraints. Rebuild the `frontend` and `e2e` Docker images before E2E when source is copied into container images.
+
+## Documentation policy
+
+Store every non-README guide, runbook, plan, spec, ADR, decision note, review, handoff, and other documentation only under ignored repository-root `.local/`. Keep only operational agent/skill workflow files in `.opencode/agents/` and `.opencode/skills/`; keep them procedural and point to `.local/` for all other documentation. Never store secrets in `.local/`.

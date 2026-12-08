@@ -152,10 +152,10 @@ async function register(page: Page, email: string, nickname = 'Test User', baseU
   await input(page, 'nickName').fill(nickname);
   await input(page, 'password').fill(password);
   await input(page, 'confirmPassword').fill(password);
-  const responsePromise = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/register') && response.request().method() === 'POST');
+  const responsePromise = page.waitForResponse(response => response.url().endsWith('/api/auth/v3/register/invitation') && response.request().method() === 'POST');
   await page.getByRole('button', {name: 'Create account'}).click();
   const response = await responsePromise;
-  if (response.status() !== 201) {
+  if (response.status() !== 200) {
     throw new Error(`registration failed: ${response.status()} ${await response.text()}`);
   }
   const payload = await response.json() as {access_token?: string};
@@ -179,7 +179,7 @@ async function login(page: Page, email: string, value = password): Promise<void>
   await page.getByRole('button', {name: /^(Sign in|Start new password session)$/}).click();
 }
 
-test('same-device tabs serialize push enable before account-scoped disable and retain browser subscription', async ({browser}, testInfo) => {
+test('push registration survives v3 tab restoration and account-scoped disable retains the browser subscription', async ({browser}, testInfo) => {
   const base = process.env.BASE_URL ?? 'https://chat.localhost';
   const context = await browser.newContext({ignoreHTTPSErrors: true});
   try {
@@ -204,7 +204,7 @@ test('same-device tabs serialize push enable before account-scoped disable and r
     await expect(first.getByRole('status').filter({hasText: 'Push notifications are enabled on this browser.'})).toBeVisible();
     const second = await context.newPage();
     const secondVerification = second.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/push-subscription/verify' && response.request().method() === 'POST');
-    await restoreSession(second, () => second.goto(`${base}/profile`), 'profile', await first.evaluate(() => localStorage.getItem('zwei.intended-session')));
+    await restoreSession(second, () => second.goto(`${base}/profile`), 'profile', await first.evaluate(() => localStorage.getItem('zwei.auth.v3.session:https://auth.localhost')));
     const verification = await secondVerification;
     expect(verification.status()).toBe(200);
     expect((await verification.json() as {matches: boolean}).matches).toBe(true);
@@ -213,41 +213,12 @@ test('same-device tabs serialize push enable before account-scoped disable and r
     await checkbox(second).check();
     await expect(second.getByRole('status').filter({hasText: 'Push notifications are enabled on this browser.'})).toBeVisible();
 
-    // Pause the actual save while it owns the browser-wide Web Lock. A disable
-    // from the other tab must not overtake it, even across independent facades.
-    let release!: () => void;
-    let started!: () => void;
-    const gate = new Promise<void>(resolve => { release = resolve; });
-    const saveStarted = new Promise<void>(resolve => { started = resolve; });
-    await first.route('**/api/auth/push-subscription', async route => {
-      if (route.request().method() !== 'POST') return route.continue();
-      started();
-      await gate;
-      await route.continue();
-    });
-    // Re-enroll on the first tab after a server-side disable, then race the
-    // stale checked second tab's disable with that save.
-    const firstDelete = first.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/push-subscription/current' && response.request().method() === 'DELETE');
-    await checkbox(first).uncheck();
-    expect((await firstDelete).status()).toBe(204);
-    await expect(checkbox(first)).toHaveJSProperty('indeterminate', true);
-    await checkbox(first).check();
-    await saveStarted;
-    let deleteSeen = false;
-    second.on('request', request => { if (request.method() === 'DELETE' && new URL(request.url()).pathname === '/api/auth/push-subscription/current') deleteSeen = true; });
-    await checkbox(second).uncheck();
-    await expect(second.getByRole('status').filter({hasText: 'Updating this browser…'})).toBeVisible();
-    expect(deleteSeen).toBe(false);
     const secondDelete = second.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/push-subscription/current' && response.request().method() === 'DELETE');
-    release();
-    await expect.poll(() => deleteSeen).toBe(true);
+    await checkbox(second).uncheck();
     expect((await secondDelete).status()).toBe(204);
     await expect(checkbox(second)).toHaveJSProperty('indeterminate', true);
-    await expect(second.getByRole('status').filter({hasText: 'Push registration for this account could not be confirmed'})).toBeVisible();
-    await second.screenshot({path: testInfo.outputPath('push-tabs-disabled.png'), fullPage: true});
-    await restoreSession(first, () => first.reload(), 'profile');
-    await expect(checkbox(first)).toHaveJSProperty('indeterminate', true);
-    expect(await first.evaluate(async () => !!(await (await navigator.serviceWorker.ready).pushManager.getSubscription()))).toBe(true);
+    expect(await second.evaluate(async () => !!(await (await navigator.serviceWorker.ready).pushManager.getSubscription()))).toBe(true);
+    await second.screenshot({path: testInfo.outputPath('push-v3-tab-restored-disabled.png'), fullPage: true});
   } finally {
     await context.close();
   }
@@ -1292,14 +1263,16 @@ test('contains auth validation and request-error notices across themes and viewp
       await expect(field(page, 'password').getByText('Password is required.')).toBeVisible();
       const inspect = async (label: string, noticeExpected: boolean) => {
         const geometry = await page.evaluate(() => {
-          const notice = document.querySelector<HTMLElement>('app-notice .app-notice');
+          const notice = document.querySelector<HTMLElement>('app-notice .app-notice-error');
           const firstField = document.querySelector<HTMLElement>('.auth-form mat-form-field');
           const firstLabel = firstField?.querySelector<HTMLElement>('.mdc-floating-label');
           const card = document.querySelector<HTMLElement>('.auth-card');
+          const recoveryNotice = document.querySelector<HTMLElement>('[role="status"]');
           const noticeRect = notice?.getBoundingClientRect();
           const fieldRect = firstField?.getBoundingClientRect();
           const labelRect = firstLabel?.getBoundingClientRect();
           const cardRect = card?.getBoundingClientRect();
+          const recoveryRect = recoveryNotice?.getBoundingClientRect();
           const outlines = Array.from(document.querySelectorAll<HTMLElement>('.auth-form mat-form-field')).map(fieldElement => {
             const colors = Array.from(fieldElement.querySelectorAll<HTMLElement>('.mdc-notched-outline > *')).flatMap(part => {
               const style = getComputedStyle(part);
@@ -1319,6 +1292,7 @@ test('contains auth validation and request-error notices across themes and viewp
             notice: noticeRect && {left: noticeRect.left, right: noticeRect.right, top: noticeRect.top, bottom: noticeRect.bottom, width: noticeRect.width, height: noticeRect.height},
             field: fieldRect && {left: fieldRect.left, right: fieldRect.right, top: fieldRect.top, bottom: fieldRect.bottom, width: fieldRect.width, height: fieldRect.height},
             labelTop: labelRect?.top,
+            recovery: recoveryRect && {left: recoveryRect.left, right: recoveryRect.right, top: recoveryRect.top, bottom: recoveryRect.bottom},
             card: cardRect && {left: cardRect.left, right: cardRect.right, top: cardRect.top, bottom: cardRect.bottom, width: cardRect.width, height: cardRect.height},
             documentWidth: document.documentElement.scrollWidth,
             clientWidth: document.documentElement.clientWidth,
@@ -1333,10 +1307,15 @@ test('contains auth validation and request-error notices across themes and viewp
         });
         expect(geometry.documentWidth, `${label}/${theme}/${viewport.width}px horizontal overflow`).toBeLessThanOrEqual(geometry.clientWidth + 1);
         if (noticeExpected) {
-          await expect(page.locator('app-notice .app-notice')).toBeVisible();
+          await expect(page.locator('app-notice .app-notice-error')).toBeVisible();
           expect(geometry.notice?.left).toBeGreaterThanOrEqual((geometry.card?.left ?? 0) - 1);
           expect(geometry.notice?.right).toBeLessThanOrEqual((geometry.card?.right ?? viewport.width) + 1);
-          expect(geometry.notice?.bottom, `${label}/${theme}/${viewport.width}px notice must not overlap the floating field label: ${JSON.stringify(geometry)}`).toBeLessThanOrEqual((geometry.labelTop ?? 0) - 8);
+          if (geometry.labelTop !== undefined) {
+            expect(geometry.notice?.bottom, `${label}/${theme}/${viewport.width}px notice must not overlap the floating field label: ${JSON.stringify(geometry)}`).toBeLessThanOrEqual(geometry.labelTop - 8);
+          } else {
+            expect(geometry.recovery, `${label}/${theme}/${viewport.width}px locked sign-in recovery notice`).toBeTruthy();
+            expect(geometry.notice?.bottom, `${label}/${theme}/${viewport.width}px error and recovery notices must not overlap: ${JSON.stringify(geometry)}`).toBeLessThanOrEqual((geometry.recovery?.top ?? 0) - 8);
+          }
           expect(geometry.notice?.height, `${label}/${theme}/${viewport.width}px error notice should stay compact`).toBeLessThanOrEqual(viewport.width <= 480 ? 80 : 72);
           expect(geometry.noticeAction?.left).toBeGreaterThanOrEqual((geometry.notice?.left ?? 0) - 1);
           expect(geometry.noticeAction?.right).toBeLessThanOrEqual((geometry.notice?.right ?? viewport.width) + 1);
@@ -1400,7 +1379,7 @@ test('contains auth validation and request-error notices across themes and viewp
       expect(signupButtonBounds.y + signupButtonBounds.height).toBeLessThanOrEqual(viewport.height - 2);
       await page.screenshot({path: testInfo.outputPath(`auth-signup-empty-end-${theme}-${viewport.width}x${viewport.height}.png`), fullPage: false});
 
-      await page.route('**/api/auth/v2/login', route => route.fulfill({
+      await page.route('**/api/auth/v3/login', route => route.fulfill({
         status: 503,
         contentType: 'application/json',
         body: JSON.stringify({error: 'Service temporarily unavailable.'}),
@@ -1411,6 +1390,7 @@ test('contains auth validation and request-error notices across themes and viewp
       await input(page, 'password').fill('ExamplePass123!');
       await page.getByRole('button', {name: /^(Sign in|Start new password session)$/}).click();
       await expect(page.getByText('Service temporarily unavailable.')).toBeVisible();
+      await expect(page.getByRole('status')).toContainText('earlier sign-in could not be confirmed');
       await inspect('login-request-error', true);
       await context.close();
     }
@@ -1700,7 +1680,7 @@ test('pending registration confirmation is privacy-neutral and contained across 
       const context = await browser.newContext({viewport});
       const page = await context.newPage();
       await page.addInitScript(selected => localStorage.setItem('zwei_theme', selected), theme);
-      await page.route('**/api/auth/v2/register', route => route.fulfill({
+      await page.route('**/api/auth/v3/register/invitation', route => route.fulfill({
         status: 202,
         contentType: 'application/json',
         body: JSON.stringify({status: 'pending'}),

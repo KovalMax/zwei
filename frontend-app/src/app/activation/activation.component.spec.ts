@@ -14,9 +14,7 @@ describe('ActivationComponent', () => {
     const token = 'A'.repeat(43);
 
     beforeEach(async () => {
-        localStorage.removeItem('zwei.intended-session');
-        localStorage.removeItem('zwei.pending-logout');
-        localStorage.removeItem('zwei.explicit-otp-policy');
+        localStorage.removeItem('zwei.auth.v3.session:https://auth.localhost');
         await TestBed.configureTestingModule({
             imports: [AppModule],
             providers: [{provide: ActivatedRoute, useValue: {snapshot: {queryParamMap: {get: () => null}}}}],
@@ -26,7 +24,7 @@ describe('ActivationComponent', () => {
         component = fixture.componentInstance;
     });
 
-    afterEach(() => { localStorage.removeItem('zwei.explicit-otp-policy'); history.replaceState(null, '', '/'); });
+    afterEach(() => { localStorage.removeItem('zwei.auth.v3.session:https://auth.localhost'); history.replaceState(null, '', '/'); });
 
     it('submits the fragment token and accepts the returned session before navigating home', () => {
         const auth = TestBed.inject(AuthService);
@@ -74,8 +72,7 @@ describe('ActivationComponent', () => {
         expect(navigate).not.toHaveBeenCalled();
     });
 
-    it('accepts a password-setup independent session when a prior recovery policy exists', () => {
-        localStorage.setItem('zwei.explicit-otp-policy', JSON.stringify({allowed_binding: null}));
+    it('accepts the v3 session returned after password setup', () => {
         const auth = TestBed.inject(AuthService);
         const request = new Subject<PasswordSetupOutcome>();
         vi.spyOn(auth, 'setupPassword').mockReturnValue(request);
@@ -102,7 +99,7 @@ describe('ActivationComponent', () => {
         expect(component.lockUnavailable).toBe(true);
         expect(fixture.nativeElement.querySelector('app-notice [role="alert"]')?.textContent).toContain('cannot safely manage sign-in cookies');
         expect(navigate).not.toHaveBeenCalled();
-        expect(localStorage.getItem('zwei.intended-session')).toBeNull();
+        expect(localStorage.getItem('zwei.auth.v3.session:https://auth.localhost')).toBeNull();
         setup.mockReturnValue(throwError(() => new Error('setup failed')));
         component.error = false;
         component.submitPassword();

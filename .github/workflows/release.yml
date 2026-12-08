@@ -26,10 +26,8 @@ jobs:
 
       - name: Select frontend configuration for this release
         id: frontend
-        env:
-          FRONTEND_AUTH_PROTOCOL: ${{ vars.FRONTEND_AUTH_PROTOCOL }}
         run: |
-          configuration=$(sh infrastructure/scripts/release-frontend-configuration.sh "$FRONTEND_AUTH_PROTOCOL")
+          configuration=$(sh infrastructure/scripts/release-frontend-configuration.sh)
           printf 'configuration=%s\n' "$configuration" >> "$GITHUB_OUTPUT"
 
   verify-ci:
@@ -184,7 +182,7 @@ jobs:
           umask 077
           case "$DEPLOY_HOST" in ''|*[!A-Za-z0-9.-]*) echo 'Invalid deployment host.' >&2; exit 1 ;; esac
           case "$DEPLOY_USER" in ''|*[!A-Za-z0-9._-]*) echo 'Invalid deployment user.' >&2; exit 1 ;; esac
-          case "$FRONTEND_BUILD_CONFIGURATION" in production|production,auth-v3) ;; *) echo 'Invalid frontend configuration.' >&2; exit 1 ;; esac
+          test "$FRONTEND_BUILD_CONFIGURATION" = production,auth-v3 || { echo 'Release requires the production,auth-v3 frontend.' >&2; exit 1; }
           ssh_dir=$(mktemp -d "$RUNNER_TEMP/zwei-ssh.XXXXXX")
           deployment_started=0
           cleanup() {

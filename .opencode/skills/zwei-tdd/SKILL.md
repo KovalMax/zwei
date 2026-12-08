@@ -25,3 +25,7 @@ Use for implementation of an agreed behavior change or bug fix. Load `zwei-quali
 - Local app/build/test commands run through Docker-backed Make targets. Preserve the E2E database/Redis isolation and inspect test side effects before execution.
 
 TDD is a feedback discipline, not a requirement to write a speculative test suite up front. Never use production credentials/data or mutate unrelated development resources for a test.
+
+## Documentation policy
+
+Store every non-README guide, runbook, plan, spec, ADR, decision note, review, handoff, and other documentation only under ignored repository-root `.local/`. Keep only operational agent/skill workflow files in `.opencode/agents/` and `.opencode/skills/`; keep them procedural and point to `.local/` for all other documentation. Never store secrets in `.local/`.

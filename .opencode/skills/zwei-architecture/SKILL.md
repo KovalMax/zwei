@@ -112,3 +112,7 @@ For durable cross-service user-visible events, write an outbox record in the sam
 - Test domain invariants and application orchestration without real infrastructure.
 - Test adapter behavior at its boundary and add an E2E test for user-visible flows.
 - Check for accidental cross-service imports, leakage of secrets, and backwards-incompatible protocol changes.
+
+## Documentation policy
+
+Store every non-README guide, runbook, plan, spec, ADR, decision note, review, handoff, and other documentation only under ignored repository-root `.local/`. Keep only operational agent/skill workflow files in `.opencode/agents/` and `.opencode/skills/`; keep them procedural and point to `.local/` for all other documentation. Never store secrets in `.local/`.

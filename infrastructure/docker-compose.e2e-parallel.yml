@@ -4,7 +4,7 @@ services:
   traefik:
     ports: !reset []
     volumes: !override
-      - ./traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
+      - ${E2E_TRAEFIK_DYNAMIC_FILE:-./traefik/dynamic.yml}:/etc/traefik/dynamic.yml:ro
       - e2e-traefik-certs:/certs:ro
     networks:
       messenger-network:
@@ -39,6 +39,7 @@ services:
     environment:
       KYC_BASIC_AUTH_USER: kyc-admin
       KYC_BASIC_AUTH_PASSWORD: local-basic-auth-change-me
+      E2E_BOOTSTRAP_RATE_LIMIT_RELAXED: "true"
     extra_hosts: !override
       - "host.docker.internal:${E2E_TRAEFIK_IP:?E2E_TRAEFIK_IP is required}"
       - "chat.localhost:${E2E_TRAEFIK_IP:?E2E_TRAEFIK_IP is required}"

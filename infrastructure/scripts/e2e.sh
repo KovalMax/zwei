@@ -19,6 +19,7 @@ TEST_SCRIPT="${2:-test}"
 SPEC="${3:-}"
 TEST_TITLE="${4:-}"
 COMPOSE=(docker compose --env-file .env.dist --env-file .env -p "$NAME_PREFIX" -f docker-compose.yml -f docker-compose.override.yml)
+RESTORE_COMPOSE=("${COMPOSE[@]}")
 TEST_COMPOSE=("${COMPOSE[@]}" -f docker-compose.test.yml)
 MIGRATION_OVERLAY=""
 ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
@@ -27,16 +28,27 @@ source "$SCRIPT_DIR/e2e-env.sh"
 E2E_PHASE="local E2E target validation"
 validate_local_e2e_targets "$SCRIPT_DIR/../.env"
 
-case "${E2E_FRONTEND_CONFIGURATION:-e2e}" in
+case "${E2E_FRONTEND_CONFIGURATION:-e2e-auth-v3}" in
   e2e) ;;
   e2e-auth-v3)
-    if [[ "$TEST_SCRIPT" != test || "$SPEC" != tests/auth-v3-cutover.spec.ts ]]; then
-      printf '%s\n' 'The v3 browser build is only supported for the focused auth-v3 cutover spec' >&2
+    if [[ "$TEST_SCRIPT" != parallel-group && "$TEST_SCRIPT" != test ]]; then
+      printf '%s\n' 'The v3 browser build is only supported for Playwright tests and isolated full-suite groups' >&2
       exit 2
     fi
     ;;
   *) printf '%s\n' 'Unsupported E2E frontend configuration' >&2; exit 2 ;;
 esac
+
+if [[ "${E2E_FRONTEND_CONFIGURATION:-e2e-auth-v3}" == e2e-auth-v3 ]]; then
+  if [[ -z "${E2E_V3_COOKIE_BOOTSTRAP_KEY:-}" ]]; then
+    E2E_V3_COOKIE_BOOTSTRAP_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+    export E2E_V3_COOKIE_BOOTSTRAP_KEY
+  fi
+  if [[ "$TEST_SCRIPT" != parallel-group ]]; then
+    COMPOSE+=( -f docker-compose.e2e-v3.yml )
+    TEST_COMPOSE=("${COMPOSE[@]}" -f docker-compose.test.yml)
+  fi
+fi
 
 case "$TEST_SCRIPT" in
   test|parallel-group) ;;
@@ -99,6 +111,9 @@ if [[ "$TEST_SCRIPT" == parallel-group ]]; then
   validate_local_e2e_targets "$SCRIPT_DIR/../.env"
   source "$SCRIPT_DIR/e2e-groups.sh"
   COMPOSE+=( -f docker-compose.test.yml -f docker-compose.e2e-parallel.yml )
+  if [[ "${E2E_FRONTEND_CONFIGURATION:-e2e-auth-v3}" == e2e-auth-v3 ]]; then
+    COMPOSE+=( -f docker-compose.e2e-v3.yml )
+  fi
   if [[ "$SPEC" == turn ]]; then
     [[ "${E2E_TURN_MODE:-}" == 1 && -n "${E2E_TURN_IMAGE:-}" ]] || { printf '%s\n' 'TURN acceptance requires the dedicated parent harness' >&2; exit 2; }
     COMPOSE+=( -f docker-compose.e2e-turn.yml )
@@ -146,9 +161,9 @@ for ((index = 0; index < ${#TEST_TITLE}; index++)); do
 done
 
 restore_application_services() {
-  "${COMPOSE[@]}" up -d --force-recreate auth chat realtime >/dev/null
-  if [[ "${E2E_FRONTEND_CONFIGURATION:-e2e}" == e2e-auth-v3 ]]; then
-    "${COMPOSE[@]}" up -d --force-recreate frontend >/dev/null
+  "${RESTORE_COMPOSE[@]}" up -d --force-recreate auth chat realtime >/dev/null
+  if [[ "${E2E_FRONTEND_CONFIGURATION:-e2e-auth-v3}" == e2e-auth-v3 ]]; then
+    "${RESTORE_COMPOSE[@]}" up -d --force-recreate frontend >/dev/null
   fi
 }
 
@@ -229,12 +244,21 @@ fi
 
 E2E_PHASE="E2E administrator setup"
 printf '%s\n' 'Password123!' | "${TEST_COMPOSE[@]}" run -T --rm --no-deps auth /usr/bin/service admin create --email e2e-admin@example.test --display-name "E2E Admin"
+if [[ "${E2E_FRONTEND_CONFIGURATION:-e2e-auth-v3}" == e2e-auth-v3 ]]; then
+  E2E_PHASE="browser v3 test cutover"
+  "${TEST_COMPOSE[@]}" stop auth chat realtime >/dev/null
+  "${TEST_COMPOSE[@]}" run -T --rm --no-deps auth /usr/bin/service admin cutover-browser-v3 --confirm-maintenance --confirm-global-signout
+  "${TEST_COMPOSE[@]}" up -d --wait --wait-timeout 60 auth chat realtime >/dev/null
+fi
 E2E_PHASE="Playwright command preparation"
 baseline_mount="$ROOT_DIR/e2e/visual-baselines:/e2e/visual-baselines:ro"
 if [[ "$TEST_SCRIPT" == baseline ]]; then
   baseline_mount="$ROOT_DIR/e2e/visual-baselines:/e2e/visual-baselines:rw"
 fi
 run_args=(--rm -v "$ROOT_DIR/e2e/test-results:/e2e/test-results" -v "$baseline_mount" e2e npm run test --)
+if [[ "${E2E_BOOTSTRAP_LIMIT_TEST:-}" == 1 ]]; then
+  run_args=(--rm -e E2E_BOOTSTRAP_LIMIT_TEST=true -v "$ROOT_DIR/e2e/test-results:/e2e/test-results" -v "$baseline_mount" e2e npm run test --)
+fi
 if [[ "$TEST_SCRIPT" == parallel-group ]]; then
   run_args=(--rm -e "PLAYWRIGHT_RUN_ID=$PLAYWRIGHT_RUN_ID" -v "$ROOT_DIR/e2e/test-results:/e2e/test-results" -v "$baseline_mount" e2e npm run test --)
 fi

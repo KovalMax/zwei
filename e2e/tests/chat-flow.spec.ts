@@ -461,15 +461,15 @@ async function register(page: import('@playwright/test').Page, email: string, ni
   await page.locator('[formControlName="confirmPassword"]').fill('Password123!');
   const submit = page.getByRole('button', { name: 'Create account' });
   await expect(submit).toBeEnabled();
-  const registrationRequestPromise = page.waitForRequest(request => request.url().includes('/api/auth/v2/register'));
-  const responsePromise = page.waitForResponse(response => response.url().includes('/api/auth/v2/register'));
+  const registrationRequestPromise = page.waitForRequest(request => request.url().includes('/api/auth/v3/register/invitation'));
+  const responsePromise = page.waitForResponse(response => response.url().includes('/api/auth/v3/register/invitation'));
   await submit.click();
   const registrationRequest = await registrationRequestPromise;
   const registrationPayload = registrationRequest.postDataJSON() as {email?: unknown; invitation_code?: unknown};
   expect(registrationPayload.email === email).toBe(true);
   expect(registrationPayload.invitation_code === invitationPayload.code).toBe(true);
   const response = await responsePromise;
-  if (response.status() !== 201) {
+  if (response.status() !== 200) {
     throw new Error(`registration failed: ${response.status()} ${await response.text()}`);
   }
   await expect(page).toHaveURL(/\/home$/);
@@ -5210,8 +5210,8 @@ test('message push click selects an authorized conversation and highlights the t
     await recipient.screenshot({path: testInfo.outputPath('push-message-authorized-target-highlighted.png'), fullPage: false});
 
     // A failed refresh must not dispatch the click intent or navigate to its conversation.
-    await recipient.route('**/api/auth/v2/refresh', route => route.fulfill({status: 503, contentType: 'application/json', body: '{"error":"refresh unavailable"}'}));
-    const failedRefresh = recipient.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/v2/refresh' && response.request().method() === 'POST');
+    await recipient.route('**/api/auth/v3/refresh', route => route.fulfill({status: 503, contentType: 'application/json', body: '{"error":"refresh unavailable"}'}));
+    const failedRefresh = recipient.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/v3/refresh' && response.request().method() === 'POST');
     await recipient.reload();
     expect((await failedRefresh).status()).toBe(503);
     await expect(recipient).toHaveURL(/\/login$/);
@@ -5361,7 +5361,7 @@ test('direct-call push click restores an offline recipient to ringing without an
 
     // Closing the page drops the recipient's live socket while preserving the
     // same browser context and its restricted HttpOnly refresh cookie.
-    const recipientBinding = await recipient.evaluate(() => localStorage.getItem('zwei.intended-session'));
+    const recipientBinding = await recipient.evaluate(() => localStorage.getItem('zwei.auth.v3.session:https://auth.localhost'));
     await recipient.close();
     await caller.getByRole('button', {name: 'Start audio call'}).click();
     await expect(caller.getByText('Ringing...', {exact: true})).toBeVisible({timeout: 10_000});

@@ -110,8 +110,7 @@ func main() {
 			}
 		}
 	}
-	browserV2 := http.NewServeMux()
-	dispatcher, err := registerBrowserV2(browserV2, cfg, handler, authService, repository, issuer, validator, emailSender)
+	dispatcher, err := newLoginDispatcher(cfg, emailSender)
 	if err != nil {
 		panic(err)
 	}
@@ -142,7 +141,7 @@ func main() {
 			OTPCrypto: crypto, ChatOrigin: cfg.OTPChatOrigin,
 		}
 	}
-	legacy := httptransport.RequireBrowserV2Epoch(runtime.WithCORS(browserV2, origins), repository.BrowserV2EpochActive)
+	legacy := browserV2Rejection(origins, repository.BrowserV2EpochActive)
 	common := runtime.WithCORS(cacheControl(mux), origins)
 	beforeV3 := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/auth/v2" || strings.HasPrefix(r.URL.Path, "/api/auth/v2/") {
@@ -168,6 +167,16 @@ func validateBrowserV3Bindings(cfg config.Config, origins map[string]struct{}) e
 		}
 	}
 	return nil
+}
+
+func browserV2Rejection(origins map[string]struct{}, epochActive func(context.Context) (bool, error)) http.Handler {
+	upgrade := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":"client upgrade required","reason":"client_upgrade_required"}`))
+	})
+	return httptransport.RequireBrowserV2Epoch(runtime.WithCORS(upgrade, origins), epochActive)
 }
 
 type browserV3Cutover interface {
@@ -201,42 +210,21 @@ func runBrowserV3Cutover(ctx context.Context, repository browserV3Cutover, ready
 	return nil
 }
 
-func registerBrowserV2(mux *http.ServeMux, cfg config.Config, handler *httptransport.Handler, authService *application.Service, repository *postgres.Repository, issuer *token.JWTIssuer, validator *sharedauth.SessionValidator, senders ...application.EmailSender) (*email.LoginDispatcher, error) {
-	browserSessions := application.NewBrowserSessions(repository, issuer, cfg.AccessLifetime, cfg.RefreshLifetime)
-	browser := httptransport.NewBrowserV2Handler(handler, authService, repository, browserSessions, validator)
-	browser.SetPasswordSetup(application.NewPasswordSetupService(authService, browserSessions))
-	registration := application.NewBrowserRegistration(authService, browserSessions, repository)
-	if len(senders) > 0 {
-		registration.SetPasswordSetupEmail(senders[0], cfg.ActivationURL)
-	}
-	browser.SetRegistration(registration)
-	browser.SetCandidateDiscovery(repository)
+func newLoginDispatcher(cfg config.Config, sender application.EmailSender) (*email.LoginDispatcher, error) {
 	var dispatcher *email.LoginDispatcher
-	if len(cfg.OTPVerifierKey) > 0 {
-		crypto, err := otp.NewPrimitives(cfg.OTPVerifierKey, cfg.OTPBudgetKey)
+	if cfg.OTPValidatorsReady && len(cfg.OTPVerifierKey) > 0 {
+		loginSender, ok := sender.(interface {
+			SendLoginCode(context.Context, string, string) error
+		})
+		if !ok {
+			return nil, errors.New("login SMTP unavailable")
+		}
+		var err error
+		dispatcher, err = email.NewLoginDispatcher(loginSender, 8, 32)
 		if err != nil {
 			return nil, err
 		}
-		if !cfg.OTPValidatorsReady {
-			browser.SetLoginOTPRecovery(application.NewLoginOTP(repository, browserSessions, crypto, nil), cfg.OTPChatOrigin)
-		} else {
-			if len(senders) == 0 {
-				return nil, errors.New("login SMTP unavailable")
-			}
-			loginSender, ok := senders[0].(interface {
-				SendLoginCode(context.Context, string, string) error
-			})
-			if !ok {
-				return nil, errors.New("login SMTP unavailable")
-			}
-			dispatcher, err = email.NewLoginDispatcher(loginSender, 8, 32)
-			if err != nil {
-				return nil, err
-			}
-			browser.SetLoginOTP(application.NewLoginOTP(repository, browserSessions, crypto, dispatcher), cfg.OTPChatOrigin)
-		}
 	}
-	browser.Register(mux)
 	return dispatcher, nil
 }
 

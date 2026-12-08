@@ -1,9 +1,4 @@
 services:
-  auth:
-    environment:
-      AUTH_V3_ACTIVATION_READY: "true"
-      AUTH_V3_COOKIE_BOOTSTRAP_KEY: ${E2E_V3_COOKIE_BOOTSTRAP_KEY:?Generate a disposable v3 bootstrap key}
-      AUTH_V3_COOKIE_BINDINGS: "https://auth.localhost=https://chat.localhost"
   e2e:
     environment:
       E2E_V3_PRODUCTION_APP: /production-v3-app

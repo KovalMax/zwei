@@ -1,11 +1,11 @@
 import {ChangeDetectorRef, Component, OnDestroy, OnInit} from '@angular/core';
 import {FormControl, FormGroup, Validators} from '@angular/forms';
-import {AuthService, LegacyVerificationBindingConflictError, LoginCodeWrongError, VerificationRestartPendingError} from '../auth/auth.service';
+import {AuthService, LoginCodeWrongError, VerificationRestartPendingError} from '../auth/auth.service';
 import {BrowserCookieLedgerError} from '../auth/browser-cookie-ledger.model';
 import {BrowserAuthMaintenanceError} from '../auth/browser-v3-auth.facade';
 import {Router} from '@angular/router';
 import {finalize, takeUntil} from 'rxjs/operators';
-import {Subject, Subscription} from 'rxjs';
+import {Subject} from 'rxjs';
 import {HttpErrorResponse} from '@angular/common/http';
 import {ControlsOf} from '../shared/model/controlOf';
 import {getDeviceID, Login} from './login';
@@ -29,16 +29,12 @@ export class LoginComponent implements OnInit, OnDestroy {
     public get pendingVerification() { return this.client.pendingVerification; }
     public get canRetryCode() { return this.mode === 'code' && !!this.challengeId && this.client.canRetryLoginCode(this.challengeId); }
     public get requiresExplicitSession() { return this.client.requiresExplicitSession; }
-    public get v3Selected(): boolean { return this.client.browserV3Selected === true; }
-    public get maintenance(): boolean { return this.client.browserV3Maintenance === true; }
-    public get pendingV3Session(): boolean { return this.client.pendingV3Session === true; }
-    public get capacityRecoveryAvailable(): boolean { return this.client.browserV3CapacityRecovery === true; }
+    public get maintenance(): boolean { return this.client.maintenance; }
+    public get pendingSession(): boolean { return this.client.pendingSession; }
+    public get capacityRecoveryAvailable(): boolean { return this.client.capacityRecoveryAvailable; }
     public verificationRecoveryError = '';
     public verificationRecovered = '';
-    public canForgetLegacyVerification = false;
     public logoutRecoveryError = false;
-    public logoutUnconfirmed = false;
-    public canAbandonLogout = false;
     public errorMessage = '';
     public loginForm: FormGroup<ControlsOf<Login>>;
     public readonly codeForm = new FormGroup({code: new FormControl('', {nonNullable: true, validators: [Validators.required, Validators.pattern(/^[0-9]{8}$/)]})});
@@ -46,8 +42,6 @@ export class LoginComponent implements OnInit, OnDestroy {
     public codeAvailability: 'checking' | 'enabled' | 'disabled' | 'error';
     public verificationInFlight = false;
     public verificationRecoveryInFlight = false;
-    private verificationSubscription?: Subscription;
-    private verificationRecoverySubscription?: Subscription;
     private challengeId = '';
     private readonly destroyed = new Subject<void>();
 
@@ -79,11 +73,11 @@ export class LoginComponent implements OnInit, OnDestroy {
     }
 
     public ngOnInit(): void {
-        if ((!this.isAdminHost || this.v3Selected) && !this.availabilityRequested) this.checkCodeAvailability();
+        if (!this.isAdminHost && !this.availabilityRequested) this.checkCodeAvailability();
     }
 
     public checkCodeAvailability(retry = false): void {
-        if ((this.isAdminHost && !this.v3Selected) || this.codeAvailability === 'checking' && this.availabilityRequested) return;
+        if (this.isAdminHost || this.codeAvailability === 'checking' && this.availabilityRequested) return;
         this.availabilityRequested = true;
         this.codeAvailability = 'checking';
         this.client.loginCodeAvailability(retry).pipe(takeUntil(this.destroyed), finalize(() => this.changeDetector.markForCheck())).subscribe({
@@ -98,7 +92,7 @@ export class LoginComponent implements OnInit, OnDestroy {
     private availabilityRequested = false;
 
     public onSubmit(): void {
-        if (this.maintenance || this.pendingV3Session || this.pendingLogout || (this.pendingVerification && !this.canRetryCode) || this.isLoading) return;
+        if (this.maintenance || this.pendingSession || this.pendingLogout || (this.pendingVerification && !this.canRetryCode) || this.isLoading) return;
         if (this.mode !== 'password' && this.codeAvailability !== 'enabled') return;
         if (this.mode === 'email') {
             this.requestCode();
@@ -110,15 +104,14 @@ export class LoginComponent implements OnInit, OnDestroy {
             this.verificationInFlight = true;
             this.errorMessage = '';
             const subscription = this.client.verifyLoginCode(this.challengeId, this.codeForm.controls.code.value, getDeviceID())
-                .pipe(takeUntil(this.destroyed), finalize(() => { this.isLoading = false; this.verificationInFlight = false; this.verificationSubscription = undefined; this.changeDetector.markForCheck(); }))
+                .pipe(takeUntil(this.destroyed), finalize(() => { this.isLoading = false; this.verificationInFlight = false; this.changeDetector.markForCheck(); }))
                 .subscribe({
                     next: () => { this.clearCode(); void this.router.navigate([this.client.defaultAuthenticatedRoute()]); },
                     error: (error: unknown) => {
-                        if (error instanceof LoginCodeWrongError) { this.errorMessage = this.v3Selected ? 'The code is incorrect. Try again.' : ''; this.changeDetector.markForCheck(); }
+                        if (error instanceof LoginCodeWrongError) { this.errorMessage = 'The code is incorrect. Try again.'; this.changeDetector.markForCheck(); }
                         else this.showError(this.codeErrorMessage(error, 'verify'));
                     },
                 });
-            if (!subscription.closed) this.verificationSubscription = subscription;
             return;
         }
         if (this.loginForm.invalid) {
@@ -147,7 +140,7 @@ export class LoginComponent implements OnInit, OnDestroy {
     }
 
     public requestCode(): void {
-        if (this.maintenance || this.pendingV3Session || this.isLoading || this.pendingLogout || this.pendingVerification || this.codeAvailability !== 'enabled' || this.email.invalid) return;
+        if (this.maintenance || this.pendingSession || this.isLoading || this.pendingLogout || this.pendingVerification || this.codeAvailability !== 'enabled' || this.email.invalid) return;
         this.errorMessage = '';
         this.isLoading = true;
         this.client.requestLoginCode(this.email.value, getDeviceID())
@@ -176,21 +169,16 @@ export class LoginComponent implements OnInit, OnDestroy {
         this.isLoading = true;
         this.verificationRecoveryInFlight = true;
         this.verificationRecoveryError = '';
-        this.canForgetLegacyVerification = false;
-        const subscription = this.client.recoverPendingVerification().pipe(finalize(() => {
+        this.client.recoverPendingVerification().pipe(finalize(() => {
             this.isLoading = false;
             this.verificationRecoveryInFlight = false;
-            this.verificationRecoverySubscription = undefined;
             this.changeDetector.markForCheck();
         })).subscribe({
             next: outcome => this.finishVerificationRecovery(outcome === 'fenced'
                 ? 'The interrupted verification was fenced. Prior sessions may still be active. Choose a sign-in method to continue.'
                 : 'You can request a new code. The interrupted sign-in may still have created a session; this did not sign it out.'),
             error: (error: unknown) => {
-                this.canForgetLegacyVerification = error instanceof LegacyVerificationBindingConflictError;
-                this.verificationRecoveryError = this.canForgetLegacyVerification
-                    ? 'The verification was fenced, but this browser has a different local sign-in. Review the option below before continuing.'
-                    : error instanceof AuthCookieLockUnavailableError ? error.message
+                this.verificationRecoveryError = error instanceof AuthCookieLockUnavailableError ? error.message
                     : error instanceof VerificationRestartPendingError
                         ? `The server is still checking the interrupted sign-in. Retry${error.retryAfterSeconds ? ` after ${error.retryAfterSeconds} ${error.retryAfterSeconds === 1 ? 'second' : 'seconds'}` : ' shortly'}.`
                     : error instanceof HttpErrorResponse && error.status === 401
@@ -198,14 +186,13 @@ export class LoginComponent implements OnInit, OnDestroy {
                         : 'Recovery could not be confirmed. Check your connection and retry; prior sessions may still be active.';
             },
         });
-        if (!subscription.closed) this.verificationRecoverySubscription = subscription;
     }
 
-    public confirmV3Session(): void {
-        if (!this.pendingV3Session || this.isLoading || this.maintenance) return;
+    public confirmPendingSession(): void {
+        if (!this.pendingSession || this.isLoading || this.maintenance) return;
         this.isLoading = true;
         this.errorMessage = '';
-        this.client.recoverV3Session().pipe(takeUntil(this.destroyed), finalize(() => {
+        this.client.recoverPendingSession().pipe(takeUntil(this.destroyed), finalize(() => {
             this.isLoading = false;
             this.changeDetector.markForCheck();
         })).subscribe({
@@ -221,7 +208,7 @@ export class LoginComponent implements OnInit, OnDestroy {
         if (!this.capacityRecoveryAvailable || this.maintenance || this.isLoading) return;
         this.isLoading = true;
         this.errorMessage = '';
-        this.client.recoverV3Capacity().pipe(takeUntil(this.destroyed), finalize(() => {
+        this.client.recoverCapacity().pipe(takeUntil(this.destroyed), finalize(() => {
             this.isLoading = false;
             this.changeDetector.markForCheck();
         })).subscribe({
@@ -230,51 +217,10 @@ export class LoginComponent implements OnInit, OnDestroy {
         });
     }
 
-    public useIndependentPassword(): void {
-        if (this.pendingLogout || !this.pendingVerification || (this.isLoading && !this.verificationInFlight && !this.verificationRecoveryInFlight)) return;
-        this.verificationSubscription?.unsubscribe();
-        this.verificationRecoverySubscription?.unsubscribe();
-        this.isLoading = true;
-        this.verificationRecoveryError = '';
-        this.client.chooseIndependentPassword().pipe(finalize(() => {
-            this.isLoading = false;
-            this.changeDetector.markForCheck();
-        })).subscribe({
-            next: () => {
-                this.clearCode();
-                this.password.reset();
-                this.mode = 'password';
-                this.errorMessage = '';
-                this.canForgetLegacyVerification = false;
-                this.verificationRecovered = 'The earlier code sign-in may still have created a session. This did not sign it out.';
-            },
-            error: (error: unknown) => {
-                this.verificationRecoveryError = error instanceof AuthCookieLockUnavailableError ? error.message
-                    : 'Could not safely continue to password sign-in. The earlier code sign-in may still have created a session. Try again.';
-            },
-        });
-    }
-
-    public forgetLegacyVerification(): void {
-        if (this.isLoading || !this.canForgetLegacyVerification) return;
-        this.isLoading = true;
-        this.client.forgetLegacyVerificationBinding().pipe(finalize(() => {
-            this.isLoading = false;
-            this.changeDetector.markForCheck();
-        })).subscribe({
-            next: () => this.finishVerificationRecovery('The local sign-in was forgotten. Server sessions may still be active. Choose a sign-in method to continue.'),
-            error: () => {
-                this.canForgetLegacyVerification = false;
-                this.verificationRecoveryError = 'The local sign-in changed. Retry recovery before continuing; prior sessions may still be active.';
-            },
-        });
-    }
-
     private finishVerificationRecovery(message: string): void {
         this.clearCode();
         this.mode = this.isAdminHost || this.codeAvailability !== 'enabled' ? 'password' : 'email';
         this.errorMessage = '';
-        this.canForgetLegacyVerification = false;
         this.verificationRecovered = message;
     }
 
@@ -296,19 +242,7 @@ export class LoginComponent implements OnInit, OnDestroy {
         this.client.retryPendingLogout().pipe(finalize(() => {
             this.isLoading = false;
             this.changeDetector.markForCheck();
-        })).subscribe({error: (error: unknown) => {
-            this.logoutRecoveryError = true;
-            this.canAbandonLogout = (error instanceof HttpErrorResponse && error.status === 401) ||
-                (error instanceof Error && error.message === 'Pending sign out unavailable');
-        }});
-    }
-
-    public abandonLogout(): void {
-        this.isLoading = true;
-        this.client.abandonPendingLogout().pipe(finalize(() => {
-            this.isLoading = false;
-            this.changeDetector.markForCheck();
-        })).subscribe({next: () => { this.logoutUnconfirmed = true; this.canAbandonLogout = false; }, error: () => this.logoutRecoveryError = true});
+        })).subscribe({error: () => { this.logoutRecoveryError = true; }});
     }
 
     public retryRestore(): void {

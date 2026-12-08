@@ -43,9 +43,9 @@ async function register(page: Page, email: string, nickname: string): Promise<vo
   await page.locator('[formControlName="nickName"]').fill(nickname);
   await page.locator('[formControlName="password"]').fill(password);
   await page.locator('[formControlName="confirmPassword"]').fill(password);
-  const response = page.waitForResponse(item => item.url().endsWith('/api/auth/v2/register') && item.request().method() === 'POST');
+  const response = page.waitForResponse(item => item.url().endsWith('/api/auth/v3/register/invitation') && item.request().method() === 'POST');
   await page.getByRole('button', {name: 'Create account'}).click();
-  expect((await response).status()).toBe(201);
+  expect((await response).status()).toBe(200);
   await expect(page).toHaveURL(/\/home$/);
 }
 
@@ -596,9 +596,12 @@ test('archive and explicitly restore direct and group chats per user; inbound me
     await expect(alice).toHaveURL(/\/login$/);
     await expect(alice.locator('.conversation-rail')).toHaveCount(0);
     await expect(alice.locator('body')).not.toContainText('Archive Crew');
-    expect(await alice.evaluate(() => localStorage.getItem('zwei.intended-session'))).toBeNull();
+    expect(await alice.evaluate(() => {
+      const raw = localStorage.getItem('zwei.auth.v3.session:https://auth.localhost');
+      return raw === null ? null : (JSON.parse(raw) as {binding: unknown}).binding;
+    })).toBeNull();
     const refreshRequests: string[] = [];
-    alice.on('request', request => { if (new URL(request.url()).pathname === '/api/auth/v2/refresh') refreshRequests.push(request.method()); });
+    alice.on('request', request => { if (new URL(request.url()).pathname === '/api/auth/v3/refresh') refreshRequests.push(request.method()); });
     await alice.goto('/home');
     await expect(alice).toHaveURL(/\/login$/);
     expect(refreshRequests).toEqual([]);

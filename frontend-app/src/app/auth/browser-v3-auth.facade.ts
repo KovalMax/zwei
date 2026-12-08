@@ -1,5 +1,5 @@
 import {HttpErrorResponse} from '@angular/common/http';
-import {Injectable, InjectionToken, OnDestroy, inject} from '@angular/core';
+import {Injectable, OnDestroy, inject} from '@angular/core';
 import {BehaviorSubject, Observable, Subject, catchError, defer, filter, finalize, map, merge, of, pairwise, shareReplay, switchMap} from 'rxjs';
 import {AuthCookieLockUnavailableError} from './auth-cookie-lock.service';
 import {BrowserV3Readiness} from './browser-cookie-ledger.service';
@@ -8,14 +8,6 @@ import {BrowserV3Binding, BrowserV3Invitation, BrowserV3Login, BrowserV3OtpChall
 import {BrowserV3SessionService} from './browser-v3-session.service';
 import {HostService} from './host.service';
 import type {Token} from './token';
-
-declare const ZWEI_V3_AUTH: boolean | undefined;
-
-/** Build-time rollout choice, not a query param, stored preference, or fallback. */
-export const BROWSER_V3_SELECTED = new InjectionToken<boolean>('Browser auth v3 selected', {
-    providedIn: 'root',
-    factory: () => typeof ZWEI_V3_AUTH !== 'undefined' && ZWEI_V3_AUTH === true,
-});
 
 export class BrowserAuthMaintenanceError extends Error {
     override name = 'BrowserAuthMaintenanceError';
@@ -26,7 +18,7 @@ export class BrowserAuthMaintenanceError extends Error {
 export class BrowserV3AuthFacade implements OnDestroy {
     private readonly adapter = inject(BrowserV3SessionService);
     private readonly host = inject(HostService);
-    readonly selected = inject(BROWSER_V3_SELECTED);
+    readonly selected = true;
     readonly token = new BehaviorSubject<Token | null>(null);
     private readonly accepted = new Subject<void>();
     readonly sessionChanges = merge(this.accepted, this.token.pipe(pairwise(), filter(([before, after]) => !!before && !after), map(() => undefined)));
@@ -133,6 +125,10 @@ export class BrowserV3AuthFacade implements OnDestroy {
             if (!challenge || challenge.challengeId !== challengeId || challenge.deviceId !== deviceId) throw new BrowserCookieLedgerError('scope-changed');
             return this.adapter.verifyCode({...challenge, code});
         }, true);
+    }
+
+    canRetryLoginCode(challengeId: string): boolean {
+        return this.challenge?.challengeId === challengeId;
     }
 
     forgetChallenge(): void {

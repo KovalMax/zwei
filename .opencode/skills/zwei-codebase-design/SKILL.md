@@ -28,3 +28,7 @@ Load when deciding module placement, interface shape, refactoring boundaries, ad
 Ports belong with the consuming application/use-case layer in Go. Angular transport and stateful browser adapters remain injected services/facades with deliberate lifecycle scope. Keep domain rules in their owning bounded context. Avoid layers for vocabulary alone; apply KISS/YAGNI and state the trade-off before changing architecture.
 
 This is a design and review lens, not a directive to refactor. For broad architectural surveys, do not turn every observation into a task; identify the smallest valuable opportunity and get scope agreed first.
+
+## Documentation policy
+
+Store every non-README guide, runbook, plan, spec, ADR, decision note, review, handoff, and other documentation only under ignored repository-root `.local/`. Keep only operational agent/skill workflow files in `.opencode/agents/` and `.opencode/skills/`; keep them procedural and point to `.local/` for all other documentation. Never store secrets in `.local/`.

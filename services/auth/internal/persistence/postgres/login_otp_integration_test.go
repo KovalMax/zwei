@@ -4,16 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,7 +25,6 @@ import (
 	"github.com/KovalMax/zwei/services/auth/internal/infrastructure/otp"
 	"github.com/KovalMax/zwei/services/auth/internal/infrastructure/password"
 	"github.com/KovalMax/zwei/services/auth/internal/infrastructure/token"
-	httptransport "github.com/KovalMax/zwei/services/auth/internal/transport/http"
 	sharedauth "github.com/KovalMax/zwei/services/shared/auth"
 )
 
@@ -3361,27 +3355,6 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 		if err != nil || proofA == proofB || len(dispatch.codes) != 2 {
 			t.Fatalf("parallel first-tab setup: %v", err)
 		}
-		allow, err := httptransport.NewIPAllowlist("127.0.0.1/32", "172.30.0.250/32")
-		if err != nil {
-			t.Fatal(err)
-		}
-		base := httptransport.NewHandler(nil, nil, nil, allow, map[string]struct{}{"https://chat.localhost": {}}, "")
-		handler := httptransport.NewBrowserV2Handler(base, nil, nil, nil, nil)
-		handler.SetLoginOTP(service, "https://chat.localhost")
-		request := httptest.NewRequest("POST", "https://auth.localhost/api/auth/v2/login/code/request", strings.NewReader(fmt.Sprintf(`{"email":%q,"device_id":"device-one"}`, email)))
-		request.Host = "auth.localhost"
-		request.RemoteAddr = "172.30.0.250:5000"
-		request.Header.Set("Origin", "https://chat.localhost")
-		request.Header.Set("X-Forwarded-For", "198.51.100.57")
-		request.Header.Set("Content-Type", "application/json")
-		request.AddCookie(&http.Cookie{Name: "zwei_otp_proof", Value: proofB})
-		request.AddCookie(&http.Cookie{Name: "zwei_otp_ch_" + base64.RawURLEncoding.EncodeToString(first), Value: proofA})
-		request.AddCookie(&http.Cookie{Name: "zwei_otp_ch_" + base64.RawURLEncoding.EncodeToString(second), Value: proofB})
-		response := httptest.NewRecorder()
-		handler.RequestLoginOTP(response, request)
-		if response.Code != 429 || response.Header().Get("Retry-After") == "" || len(response.Result().Cookies()) != 0 || len(dispatch.codes) != 2 {
-			t.Fatal("parallel proofs allowed an active challenge to be replaced")
-		}
 		for i, item := range []struct {
 			id          []byte
 			proof, code string
@@ -4100,365 +4073,6 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 		}
 	})
 
-	t.Run("HTTP resend hides real worker settlement behind held account lock", func(t *testing.T) {
-		if _, err := pool.Exec(ctx, `DELETE FROM login_otp_budget_events; DELETE FROM login_otp_delivery_events; DELETE FROM login_otp_recipient_events`); err != nil {
-			t.Fatal(err)
-		}
-		var userID uuid.UUID
-		var address string
-		hasher := password.NewBcryptHasher()
-		hash, err := hasher.Hash("password-123")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := pool.QueryRow(ctx, `INSERT INTO users(email_verified_at,password_hash) VALUES(now(),$1) RETURNING id,email`, hash).Scan(&userID, &address); err != nil {
-			t.Fatal(err)
-		}
-		lock, err := pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer lock.Rollback(ctx)
-		if _, err = lock.Exec(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, userID); err != nil {
-			t.Fatal(err)
-		}
-		crypt, err := otp.NewPrimitives(bytes.Repeat([]byte{61}, 32), bytes.Repeat([]byte{62}, 32))
-		if err != nil {
-			t.Fatal(err)
-		}
-		dispatch, err := email.NewLoginDispatcher(otpCaptureSender{recipients: make(chan otpCapturedCode, 4)}, 2, 4)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() {
-			c, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			_ = dispatch.Close(c)
-		}()
-		allowlist, err := httptransport.NewIPAllowlist("127.0.0.1/32", "172.30.0.250/32")
-		if err != nil {
-			t.Fatal(err)
-		}
-		base := httptransport.NewHandler(nil, nil, nil, allowlist, map[string]struct{}{"https://chat.localhost": {}}, "")
-		issuer := token.NewJWTIssuer(bytes.Repeat([]byte{63}, 32))
-		sessions := application.NewBrowserSessions(repo, issuer, time.Minute, time.Hour)
-		h := httptransport.NewBrowserV2Handler(base, nil, repo, sessions, nil)
-		h.SetLoginOTP(application.NewLoginOTP(repo, sessions, crypt, dispatch), "https://chat.localhost")
-		mux := http.NewServeMux()
-		h.Register(mux)
-		post := func(addr string, cookies []*http.Cookie) (*httptest.ResponseRecorder, time.Duration) {
-			r := httptest.NewRequest("POST", "/api/auth/v2/login/code/request", strings.NewReader(fmt.Sprintf(`{"email":%q,"device_id":"device-http"}`, addr)))
-			r.Host = "auth.localhost"
-			r.RemoteAddr = "172.30.0.250:5000"
-			r.Header.Set("Origin", "https://chat.localhost")
-			r.Header.Set("X-Forwarded-For", "198.51.100.10")
-			r.Header.Set("Content-Type", "application/json")
-			for _, cookie := range cookies {
-				r.AddCookie(cookie)
-			}
-			w := httptest.NewRecorder()
-			start := time.Now()
-			mux.ServeHTTP(w, r)
-			return w, time.Since(start)
-		}
-		real, _ := post(address, nil)
-		decoy, _ := post("settled-decoy@example.test", nil)
-		if real.Code != 202 || decoy.Code != 202 {
-			t.Fatalf("initial HTTP real=%d decoy=%d", real.Code, decoy.Code)
-		}
-		var body struct {
-			ChallengeID string `json:"challenge_id"`
-		}
-		if err = json.Unmarshal(real.Body.Bytes(), &body); err != nil {
-			t.Fatal(err)
-		}
-		realID, err := base64.RawURLEncoding.DecodeString(body.ChallengeID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var pending bool
-		if err = pool.QueryRow(ctx, `SELECT delivery_pending_until IS NOT NULL FROM login_otp_challenges WHERE challenge_id=$1`, realID).Scan(&pending); err != nil || !pending {
-			t.Fatal("held real account unexpectedly settled")
-		}
-		if err = json.Unmarshal(decoy.Body.Bytes(), &body); err != nil {
-			t.Fatal(err)
-		}
-		decoyID, err := base64.RawURLEncoding.DecodeString(body.ChallengeID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		deadline := time.Now().Add(3 * time.Second)
-		for {
-			var settled bool
-			if err = pool.QueryRow(ctx, `SELECT delivery_pending_until IS NULL FROM login_otp_challenges WHERE challenge_id=$1`, decoyID).Scan(&settled); err != nil {
-				t.Fatal(err)
-			}
-			if settled {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("decoy was not settled")
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		rr, realDuration := post(address, real.Result().Cookies())
-		dr, decoyDuration := post("settled-decoy@example.test", decoy.Result().Cookies())
-		realRetry, realErr := strconv.Atoi(rr.Header().Get("Retry-After"))
-		decoyRetry, decoyErr := strconv.Atoi(dr.Header().Get("Retry-After"))
-		if rr.Code != 429 || dr.Code != 429 || realErr != nil || decoyErr != nil || realRetry < 590 || realRetry > 600 || decoyRetry < 590 || decoyRetry > 600 || realRetry-decoyRetry > 1 || decoyRetry-realRetry > 1 || rr.Body.String() != dr.Body.String() {
-			t.Fatalf("resend real=%d/%s decoy=%d/%s", rr.Code, rr.Header().Get("Retry-After"), dr.Code, dr.Header().Get("Retry-After"))
-		}
-		if delta := realDuration - decoyDuration; delta > 500*time.Millisecond || delta < -500*time.Millisecond {
-			t.Fatalf("resend timing differs: %v vs %v", realDuration, decoyDuration)
-		}
-		// Keep the real account locked beyond the actual 25-second pending
-		// deadline; a settled decoy must not reveal that the real job timed out.
-		timer := time.NewTimer(26 * time.Second)
-		defer timer.Stop()
-		<-timer.C
-		afterReal, afterRealTime := post(address, real.Result().Cookies())
-		afterDecoy, afterDecoyTime := post("settled-decoy@example.test", decoy.Result().Cookies())
-		afterRealRetry, realErr := strconv.Atoi(afterReal.Header().Get("Retry-After"))
-		afterDecoyRetry, decoyErr := strconv.Atoi(afterDecoy.Header().Get("Retry-After"))
-		if afterReal.Code != 429 || afterDecoy.Code != 429 || realErr != nil || decoyErr != nil || afterRealRetry < 560 || afterRealRetry > 580 || afterDecoyRetry < 560 || afterDecoyRetry > 580 || afterRealRetry-afterDecoyRetry > 1 || afterDecoyRetry-afterRealRetry > 1 || afterReal.Header().Get("Cache-Control") != afterDecoy.Header().Get("Cache-Control") {
-			t.Fatalf("post-deadline resend disclosed settlement: real=%d decoy=%d", afterReal.Code, afterDecoy.Code)
-		}
-		if afterReal.Code == 202 {
-			var realBody, decoyBody map[string]json.RawMessage
-			if json.Unmarshal(afterReal.Body.Bytes(), &realBody) != nil || json.Unmarshal(afterDecoy.Body.Bytes(), &decoyBody) != nil || len(realBody) != 1 || len(decoyBody) != 1 || len(realBody["challenge_id"]) == 0 || len(decoyBody["challenge_id"]) == 0 {
-				t.Fatal("post-deadline accepted body shapes differ")
-			}
-		} else if afterReal.Body.String() != afterDecoy.Body.String() {
-			t.Fatal("post-deadline error body disclosed settlement")
-		}
-		if delta := afterRealTime - afterDecoyTime; delta > 500*time.Millisecond || delta < -500*time.Millisecond {
-			t.Fatalf("post-deadline timing differs: %v vs %v", afterRealTime, afterDecoyTime)
-		}
-		verifyMalformed := func(challenge string, cookies []*http.Cookie) *httptest.ResponseRecorder {
-			r := httptest.NewRequest("POST", "/api/auth/v2/login/code/verify", strings.NewReader(fmt.Sprintf(`{"challenge_id":%q,"device_id":"device-http","code":"malformed","mode":"independent"}`, challenge)))
-			r.Host = "auth.localhost"
-			r.RemoteAddr = "172.30.0.250:5000"
-			r.Header.Set("Origin", "https://chat.localhost")
-			r.Header.Set("X-Forwarded-For", "198.51.100.10")
-			r.Header.Set("Content-Type", "application/json")
-			for _, cookie := range cookies {
-				r.AddCookie(cookie)
-			}
-			w := httptest.NewRecorder()
-			mux.ServeHTTP(w, r)
-			return w
-		}
-		realWrong := verifyMalformed(base64.RawURLEncoding.EncodeToString(realID), real.Result().Cookies())
-		decoyWrong := verifyMalformed(base64.RawURLEncoding.EncodeToString(decoyID), decoy.Result().Cookies())
-		if realWrong.Code != 422 || decoyWrong.Code != 422 || realWrong.Body.String() != decoyWrong.Body.String() || len(realWrong.Result().Cookies()) != 0 || len(decoyWrong.Result().Cookies()) != 0 {
-			t.Fatal("unsent verifier reclamation disclosed delivery outcome")
-		}
-		if err = lock.Rollback(ctx); err != nil {
-			t.Fatal(err)
-		}
-		login := application.NewService(repo, hasher, issuer, time.Minute, time.Hour)
-		target, err := login.AuthenticateBrowserLogin(ctx, application.Credentials{Email: address, Password: "password-123", DeviceID: "password-device"})
-		if err != nil {
-			t.Fatalf("password fallback during reservation cooldown: %v", err)
-		}
-		result, err := application.NewBrowserSessions(repo, issuer, time.Minute, time.Hour).Create(ctx, application.CreateBrowserSessionCommand{Target: target})
-		if err != nil || result.Tokens.AccessToken == "" {
-			t.Fatalf("password session during reservation cooldown: %v", err)
-		}
-	})
-
-	t.Run("registered HTTP flow issues and fences a session", func(t *testing.T) {
-		if _, err := pool.Exec(ctx, `DELETE FROM login_otp_budget_events`); err != nil {
-			t.Fatal(err)
-		}
-		var email, adminEmail, blockedEmail string
-		if err := pool.QueryRow(ctx, `INSERT INTO users(email_verified_at) VALUES(now()) RETURNING email`).Scan(&email); err != nil {
-			t.Fatal(err)
-		}
-		if err := pool.QueryRow(ctx, `INSERT INTO users(email_verified_at,is_admin) VALUES(now(),true) RETURNING email`).Scan(&adminEmail); err != nil {
-			t.Fatal(err)
-		}
-		if err := pool.QueryRow(ctx, `INSERT INTO users(email_verified_at,kyc_status) VALUES(now(),3) RETURNING email`).Scan(&blockedEmail); err != nil {
-			t.Fatal(err)
-		}
-		crypt, err := otp.NewPrimitives(bytes.Repeat([]byte{61}, 32), bytes.Repeat([]byte{62}, 32))
-		if err != nil {
-			t.Fatal(err)
-		}
-		secret := bytes.Repeat([]byte{63}, 32)
-		sessions := application.NewBrowserSessions(repo, token.NewJWTIssuer(secret), time.Minute, time.Hour)
-		dispatch := &otpIntegrationDispatcher{}
-		allowlist, err := httptransport.NewIPAllowlist("127.0.0.1/32", "172.30.0.250/32")
-		if err != nil {
-			t.Fatal(err)
-		}
-		base := httptransport.NewHandler(nil, nil, nil, allowlist, map[string]struct{}{"https://chat.localhost": {}, "https://kyc.localhost": {}}, "")
-		handler := httptransport.NewBrowserV2Handler(base, nil, repo, sessions, nil)
-		service := application.NewLoginOTP(repo, sessions, crypt, dispatch)
-		handler.SetLoginOTP(service, "https://chat.localhost")
-		mux := http.NewServeMux()
-		handler.Register(mux)
-		post := func(path, body string, cookies []*http.Cookie, host string) *httptest.ResponseRecorder {
-			r := httptest.NewRequest("POST", path, strings.NewReader(body))
-			r.Host = host
-			r.RemoteAddr = "172.30.0.250:5000"
-			r.Header.Set("Origin", "https://chat.localhost")
-			r.Header.Set("X-Forwarded-For", "198.51.100.10")
-			r.Header.Set("Content-Type", "application/json")
-			for _, cookie := range cookies {
-				r.AddCookie(cookie)
-			}
-			w := httptest.NewRecorder()
-			mux.ServeHTTP(w, r)
-			return w
-		}
-		request := func(address string) (*httptest.ResponseRecorder, string) {
-			w := post("/api/auth/v2/login/code/request", fmt.Sprintf(`{"email":%q,"device_id":"device-http"}`, address), nil, "auth.localhost")
-			var body struct {
-				ChallengeID string `json:"challenge_id"`
-			}
-			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-				t.Fatal(err)
-			}
-			if w.Code != 202 || body.ChallengeID == "" {
-				t.Fatalf("request status=%d", w.Code)
-			}
-			return w, body.ChallengeID
-		}
-		adminResponse, adminChallenge := request(adminEmail)
-		absentResponse, absentChallenge := request("absent@example.test")
-		userResponse, challenge := request(email)
-		blockedResponse, blockedChallenge := request(blockedEmail)
-		if len(dispatch.codes) != 1 {
-			t.Fatalf("admin/unknown caused delivery count=%d", len(dispatch.codes))
-		}
-		var restartBody string
-		for i, id := range []string{adminChallenge, absentChallenge, blockedChallenge, challenge} {
-			response := post("/api/auth/v2/login/code/restart", fmt.Sprintf(`{"challenge_id":%q}`, id), nil, "auth.localhost")
-			if response.Code != 409 || response.Header().Get("Retry-After") == "" || len(response.Result().Cookies()) != 0 {
-				t.Fatalf("unexpired restart %d status=%d", i, response.Code)
-			}
-			if i == 0 {
-				restartBody = response.Body.String()
-			} else if response.Body.String() != restartBody {
-				t.Fatalf("restart disclosed account status %d", i)
-			}
-		}
-		adminVerify := post("/api/auth/v2/login/code/verify", fmt.Sprintf(`{"challenge_id":%q,"code":"not-a-code","device_id":"device-http","mode":"independent"}`, adminChallenge), adminResponse.Result().Cookies(), "auth.localhost")
-		if adminVerify.Code != 422 {
-			t.Fatalf("admin OTP status=%d", adminVerify.Code)
-		}
-		wrongUser := post("/api/auth/v2/login/code/verify", fmt.Sprintf(`{"challenge_id":%q,"code":"not-a-code","device_id":"device-http","mode":"independent"}`, challenge), userResponse.Result().Cookies(), "auth.localhost")
-		if wrongUser.Code != 422 || wrongUser.Body.String() != adminVerify.Body.String() || !strings.Contains(wrongUser.Body.String(), `"wrong_code"`) || len(wrongUser.Result().Cookies()) != 0 {
-			t.Fatal("wrong-code real/decoy responses differ or mutate cookies")
-		}
-		body := fmt.Sprintf(`{"challenge_id":%q,"code":%q,"device_id":"device-http","device_name":"Browser","mode":"independent"}`, challenge, dispatch.codes[0])
-		verified := post("/api/auth/v2/login/code/verify", body, userResponse.Result().Cookies(), "auth.localhost")
-		if verified.Code != 200 || strings.Contains(verified.Body.String(), "refresh_token") {
-			t.Fatalf("verify status=%d", verified.Code)
-		}
-		var result struct {
-			AccessToken string `json:"access_token"`
-		}
-		if err := json.Unmarshal(verified.Body.Bytes(), &result); err != nil || result.AccessToken == "" {
-			t.Fatal("missing access token")
-		}
-		cookies := verified.Result().Cookies()
-		if len(cookies) != 1 || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteNoneMode {
-			t.Fatal("missing secure refresh cookie")
-		}
-		validator := sharedauth.NewSessionValidator(pool, secret)
-		identity, err := validator.AuthenticateBearer(ctx, "Bearer "+result.AccessToken)
-		if err != nil {
-			t.Fatalf("new access binding invalid: %v", err)
-		}
-		ticket, err := token.NewJWTIssuer(secret).IssueWebSocketTicket(identity, 30*time.Second)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = validator.AuthenticateWebSocketTicket(ctx, ticket); err != nil {
-			t.Fatal("fresh OTP ticket invalid")
-		}
-		// A rollback/feature disable must preserve proof-bound recovery.
-		handler.SetLoginOTPRecovery(application.NewLoginOTP(repo, sessions, crypt, nil), "https://chat.localhost")
-		fenced := post("/api/auth/v2/login/code/fence", fmt.Sprintf(`{"challenge_id":%q,"device_id":"device-http"}`, challenge), userResponse.Result().Cookies(), "auth.localhost")
-		if fenced.Code != 204 {
-			t.Fatalf("fence status=%d", fenced.Code)
-		}
-		if _, err = pool.Exec(ctx, `DELETE FROM login_otp_recovery_events WHERE kind=4`); err != nil {
-			t.Fatal(err)
-		}
-		for i := 0; i < 31; i++ {
-			w := post("/api/auth/v2/login/code/fence", fmt.Sprintf(`{"challenge_id":%q,"device_id":"device-http"}`, challenge), userResponse.Result().Cookies(), "auth.localhost")
-			if w.Code != 204 || len(w.Result().Cookies()) != 0 {
-				t.Fatalf("fence replay %d status=%d", i, w.Code)
-			}
-		}
-		limited := post("/api/auth/v2/login/code/fence", fmt.Sprintf(`{"challenge_id":%q,"device_id":"device-http"}`, challenge), userResponse.Result().Cookies(), "auth.localhost")
-		if limited.Code != 429 || limited.Header().Get("Retry-After") != "60" || len(limited.Result().Cookies()) != 0 {
-			t.Fatalf("fence replay limit status=%d", limited.Code)
-		}
-		decoyFence := post("/api/auth/v2/login/code/fence", fmt.Sprintf(`{"challenge_id":%q,"device_id":"device-http"}`, absentChallenge), absentResponse.Result().Cookies(), "auth.localhost")
-		if decoyFence.Code != 204 {
-			t.Fatalf("new decoy fence was starved: %d", decoyFence.Code)
-		}
-		decoyReserved := post("/api/auth/v2/login/code/fence", fmt.Sprintf(`{"challenge_id":%q,"device_id":"device-http"}`, absentChallenge), absentResponse.Result().Cookies(), "auth.localhost")
-		if decoyReserved.Code != 204 {
-			t.Fatalf("reserved decoy replay starved: %d", decoyReserved.Code)
-		}
-		decoyReplay := post("/api/auth/v2/login/code/fence", fmt.Sprintf(`{"challenge_id":%q,"device_id":"device-http"}`, absentChallenge), absentResponse.Result().Cookies(), "auth.localhost")
-		if decoyReplay.Code != 429 || decoyReplay.Body.String() != limited.Body.String() || decoyReplay.Header().Get("Retry-After") != limited.Header().Get("Retry-After") {
-			t.Fatal("fence replay disclosed eligible/decoy status")
-		}
-		if _, err = pool.Exec(ctx, `DELETE FROM login_otp_recovery_events WHERE kind=4`); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := validator.AuthenticateBearer(ctx, "Bearer "+result.AccessToken); err == nil {
-			t.Fatal("fenced access remained valid")
-		}
-		if _, err = validator.AuthenticateWebSocketTicket(ctx, ticket); err == nil {
-			t.Fatal("fenced ticket remained valid")
-		}
-		if err = validator.Validate(ctx, identity, true); !errors.Is(err, sharedauth.ErrSessionInvalid) {
-			t.Fatal("periodic fenced socket validation remained valid")
-		}
-		var mismatchBody string
-		for i, item := range []struct {
-			response  *httptest.ResponseRecorder
-			challenge string
-		}{{adminResponse, adminChallenge}, {absentResponse, absentChallenge}, {blockedResponse, blockedChallenge}, {userResponse, challenge}} {
-			wrong := post("/api/auth/v2/login/code/fence", fmt.Sprintf(`{"challenge_id":%q,"device_id":"device-other"}`, item.challenge), item.response.Result().Cookies(), "auth.localhost")
-			if wrong.Code != 401 {
-				t.Fatalf("mismatched fence %d status=%d", i, wrong.Code)
-			}
-			if i == 0 {
-				mismatchBody = wrong.Body.String()
-			} else if wrong.Body.String() != mismatchBody {
-				t.Fatalf("mismatched fence disclosed account status %d", i)
-			}
-			right := post("/api/auth/v2/login/code/fence", fmt.Sprintf(`{"challenge_id":%q,"device_id":"device-http"}`, item.challenge), item.response.Result().Cookies(), "auth.localhost")
-			if right.Code != 204 || right.Body.Len() != 0 {
-				t.Fatalf("matching fence %d status=%d", i, right.Code)
-			}
-		}
-		challengeBytes, err := base64.RawURLEncoding.DecodeString(challenge)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = pool.Exec(ctx, `UPDATE login_otp_challenges SET expires_at=clock_timestamp()-interval '1 second' WHERE challenge_id=$1`, challengeBytes); err != nil {
-			t.Fatal(err)
-		}
-		syncExpiry(challengeBytes)
-		closed := post("/api/auth/v2/login/code/restart", fmt.Sprintf(`{"challenge_id":%q}`, challenge), nil, "auth.localhost")
-		if closed.Code != 204 || len(closed.Result().Cookies()) != 0 {
-			t.Fatal("expired restart changed cookies or failed")
-		}
-		kyc := post("/api/auth/v2/login/code/request", fmt.Sprintf(`{"email":%q,"device_id":"device-http"}`, email), nil, "kyc.localhost")
-		if kyc.Code != 403 {
-			t.Fatalf("KYC allowed OTP status=%d", kyc.Code)
-		}
-	})
-
 	t.Run("refresh expiry survives account lock and issuance waits", func(t *testing.T) {
 		if _, err := pool.Exec(ctx, `DELETE FROM login_otp_budget_events`); err != nil {
 			t.Fatal(err)
@@ -4770,42 +4384,9 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 		service := application.NewLoginOTP(repo, application.NewBrowserSessions(repo, token.NewJWTIssuer(bytes.Repeat([]byte{77}, 32)), time.Minute, time.Hour), crypto, dispatch)
 		quick, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		allowlist, err := httptransport.NewIPAllowlist("127.0.0.1/32", "172.30.0.250/32")
+		challengeA, proofA, err := service.Request(quick, emailA, "198.51.100.101", "device-one", "")
 		if err != nil {
-			t.Fatal(err)
-		}
-		base := httptransport.NewHandler(nil, nil, nil, allowlist, map[string]struct{}{"https://chat.localhost": {}}, "")
-		handler := httptransport.NewBrowserV2Handler(base, nil, nil, nil, nil)
-		handler.SetLoginOTP(service, "https://chat.localhost")
-		requestA := httptest.NewRequest("POST", "/api/auth/v2/login/code/request", strings.NewReader(fmt.Sprintf(`{"email":%q,"device_id":"device-one"}`, emailA))).WithContext(quick)
-		requestA.Host = "auth.localhost"
-		requestA.RemoteAddr = "172.30.0.250:5000"
-		requestA.Header.Set("Origin", "https://chat.localhost")
-		requestA.Header.Set("Content-Type", "application/json")
-		requestA.Header.Set("X-Forwarded-For", "198.51.100.101")
-		responseA := httptest.NewRecorder()
-		handler.RequestLoginOTP(responseA, requestA)
-		if responseA.Code != 202 {
-			t.Fatalf("locked eligible HTTP request status=%d", responseA.Code)
-		}
-		var bodyA struct {
-			ChallengeID string `json:"challenge_id"`
-		}
-		if err = json.Unmarshal(responseA.Body.Bytes(), &bodyA); err != nil {
-			t.Fatal(err)
-		}
-		challengeA, err := base64.RawURLEncoding.DecodeString(bodyA.ChallengeID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var proofA string
-		for _, cookie := range responseA.Result().Cookies() {
-			if strings.HasPrefix(cookie.Name, "zwei_otp_ch_") {
-				proofA = cookie.Value
-			}
-		}
-		if proofA == "" {
-			t.Fatal("missing proof")
+			t.Fatalf("locked eligible request: %v", err)
 		}
 		// The dispatcher bounds each preparation worker to five seconds. Start
 		// unrelated issuance and verification before waiting on worker A so both
@@ -4927,16 +4508,8 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 			t.Fatalf("fence of unresolved account blocked: %v", err)
 		}
 		for i, address := range []string{"unknown@example.test", blocked, adminEmail} {
-			r := httptest.NewRequest("POST", "/api/auth/v2/login/code/request", strings.NewReader(fmt.Sprintf(`{"email":%q,"device_id":"device-one"}`, address))).WithContext(quick)
-			r.Host = "auth.localhost"
-			r.RemoteAddr = "172.30.0.250:5000"
-			r.Header.Set("Origin", "https://chat.localhost")
-			r.Header.Set("Content-Type", "application/json")
-			r.Header.Set("X-Forwarded-For", fmt.Sprintf("198.51.100.%d", 110+i))
-			w := httptest.NewRecorder()
-			handler.RequestLoginOTP(w, r)
-			if w.Code != 202 {
-				t.Fatalf("account-independent HTTP request %d status=%d", i, w.Code)
+			if _, _, err := service.Request(quick, address, fmt.Sprintf("198.51.100.%d", 110+i), "device-one", ""); err != nil {
+				t.Fatalf("account-independent request %d: %v", i, err)
 			}
 		}
 		if err := lock.Rollback(ctx); err != nil {
