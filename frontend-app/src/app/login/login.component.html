@@ -15,12 +15,8 @@
         <p *ngIf="codeAvailability === 'checking'" class="code-message" role="status">Checking sign-in options…</p>
         <app-notice *ngIf="!isAdminHost && codeAvailability === 'disabled'" kind="warning" message="Email code sign-in is unavailable. Use your password."></app-notice>
         <app-notice *ngIf="!isAdminHost && codeAvailability === 'error'" kind="error" message="We could not check email code availability. Retry, or use password if available." actionLabel="Retry options" [actionDisabled]="isLoading" (action)="checkCodeAvailability()"></app-notice>
-        <div *ngIf="pendingLogout && !pendingVerification">
-            <app-notice kind="error" [message]="logoutRecoveryError ? 'Could not complete sign out. Check your connection and try again.' : 'Sign out is not complete. Retry before signing in or restoring a session.'" actionLabel="Retry sign out" [actionDisabled]="isLoading" (action)="retryLogout()"></app-notice>
-        </div>
-        <div *ngIf="restoreFailure === 'temporarily-unavailable' && !pendingVerification">
-            <app-notice kind="error" message="We couldn't restore your session because the service is temporarily unavailable. Check your connection and try again." actionLabel="Retry session" [actionDisabled]="isLoading" (action)="retryRestore()"></app-notice>
-        </div>
+        <app-notice *ngIf="pendingLogout && !pendingVerification" kind="error" [message]="logoutRecoveryError ? 'Could not complete sign out. Check your connection and try again.' : 'Sign out is not complete. Retry before signing in or restoring a session.'" actionLabel="Retry sign out" [actionDisabled]="isLoading" (action)="retryLogout()"></app-notice>
+        <app-notice *ngIf="restoreFailure === 'temporarily-unavailable' && !pendingVerification" kind="error" message="We couldn't restore your session because the service is temporarily unavailable. Check your connection and try again." actionLabel="Retry session" [actionDisabled]="isLoading" (action)="retryRestore()"></app-notice>
         <app-notice *ngIf="restoreFailure === 'lock-unavailable' && !lockRecovery && !pendingVerification" kind="error" message="Session recovery requires browser lock support. Try a supported browser or enable browser locks."></app-notice>
         <form *ngIf="!pendingSession && mode !== 'code' && codeAvailability !== 'checking' && (mode === 'password' || codeAvailability === 'enabled')" (ngSubmit)="onSubmit()" [formGroup]="loginForm" class="auth-form" [attr.aria-busy]="isLoading">
             <mat-form-field appearance="outline"><mat-label>Email address</mat-label><input formControlName="email" matInput type="email" autocomplete="email" placeholder="you@example.com" [readonly]="isLoading"><zwei-icon matPrefix name="mail"></zwei-icon><mat-error *ngIf="email.errors?.['required']">Email is required.</mat-error><mat-error *ngIf="email.errors?.['email']">Enter a valid email.</mat-error></mat-form-field>
@@ -34,7 +30,7 @@
             <button class="auth-text-action" type="button" mat-button (click)="requestCode()" [disabled]="isLoading || pendingLogout || pendingVerification">Resend code</button>
             <button class="auth-text-action" type="button" mat-button (click)="changeMode('email')" [disabled]="isLoading || pendingVerification">Change email</button>
         </form>
-        <div class="auth-switch" *ngIf="!isAdminHost && (codeAvailability === 'enabled' || (codeAvailability === 'error' && mode !== 'password'))"><button class="auth-text-action" type="button" mat-button (click)="changeMode(mode === 'password' ? 'email' : 'password')" [disabled]="isLoading || pendingVerification">{{ mode === 'password' ? 'Use email code' : 'Use password' }}</button></div>
+        <div class="auth-switch" *ngIf="!isAdminHost && (codeAvailability === 'enabled' || (codeAvailability === 'error' && mode !== 'password'))"><button class="auth-mode-action" type="button" (click)="changeMode(mode === 'password' ? 'email' : 'password')" [disabled]="isLoading || pendingVerification">{{ mode === 'password' ? 'Use email code' : 'Use password' }}</button></div>
         <p class="auth-switch" *ngIf="!isAdminHost">Don't have an account? <a routerLink="/sign-up">Create one</a></p>
         </ng-container>
     </section>

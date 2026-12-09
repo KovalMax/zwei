@@ -108,6 +108,14 @@ async function capture(page: Page, info: TestInfo, name: string): Promise<void> 
       const rect = element.getBoundingClientRect();
       return {left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom};
     });
+    const flowItems = Array.from(card.children).filter(element => {
+      const rect = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      return rect.width > 0 && rect.height > 0 && style.display !== 'none';
+    }).map(element => {
+      const rect = element.getBoundingClientRect();
+      return {tag: element.tagName, className: element.className, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom};
+    });
     const title = card.querySelector<HTMLElement>('h1');
     if (!title) throw new Error('Missing heading');
     const color = (value: string): number[] => (value.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
@@ -125,7 +133,7 @@ async function capture(page: Page, info: TestInfo, name: string): Promise<void> 
       scrollRegion: {top: pageRect.top, bottom: pageRect.bottom,
         scrollTop: page.scrollTop, scrollHeight: page.scrollHeight, clientHeight: page.clientHeight,
         scrollWidth: page.scrollWidth, clientWidth: page.clientWidth},
-      controls, actionContrasts, contrast: (Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05),
+      controls, flowItems, actionContrasts, contrast: (Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05),
       disabledSubmitContrast: disabledStyle ? (Math.max(disabledForeground, disabledBackground) + .05) /
         (Math.min(disabledForeground, disabledBackground) + .05) : null};
   });
@@ -147,6 +155,15 @@ async function capture(page: Page, info: TestInfo, name: string): Promise<void> 
   for (let i = 0; i < metrics.controls.length; i++) for (let j = i + 1; j < metrics.controls.length; j++) {
     const a = metrics.controls[i], b = metrics.controls[j];
     expect(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top).toBe(true);
+  }
+  for (let i = 0; i < metrics.flowItems.length; i++) for (let j = i + 1; j < metrics.flowItems.length; j++) {
+    const a = metrics.flowItems[i], b = metrics.flowItems[j];
+    expect(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top,
+      `${a.tag}.${a.className} overlaps ${b.tag}.${b.className}`).toBe(true);
+  }
+  for (const notice of metrics.flowItems.filter(item => item.tag === 'APP-NOTICE')) {
+    const form = metrics.flowItems.find(item => item.tag === 'FORM' && item.className.toString().includes('auth-form'));
+    if (form && notice.bottom <= form.top) expect(form.top - notice.bottom, 'notice-to-form gap').toBeGreaterThanOrEqual(8);
   }
   await page.screenshot({path: info.outputPath(`${name}.png`)});
   const last = card.getByRole('link', {name: 'Create one'});
@@ -198,7 +215,18 @@ for (const theme of ['light', 'dark']) for (const viewport of viewports) {
       try {
         const {page} = passwordFlow;
         await page.goto(`${chat}/login`);
-        await page.getByRole('button', {name: 'Use password', exact: true}).click();
+        const modeAction = page.getByRole('button', {name: 'Use password', exact: true});
+        const modeActionStyle = await modeAction.evaluate(element => {
+          const style = getComputedStyle(element);
+          const rect = element.getBoundingClientRect();
+          return {fontFamily: style.fontFamily, fontSize: style.fontSize, fontWeight: style.fontWeight,
+            letterSpacing: style.letterSpacing, color: style.color, height: rect.height};
+        });
+        expect(modeActionStyle.fontFamily).toContain('Manrope');
+        expect(modeActionStyle.fontSize).toBe('14px');
+        expect(modeActionStyle.letterSpacing).toBe('normal');
+        expect(modeActionStyle.height).toBeGreaterThanOrEqual(44);
+        await modeAction.click();
         await page.getByLabel('Email address').fill('person@example.test');
         await page.getByLabel('Password').fill('Password123!');
         await page.getByRole('button', {name: 'Sign in', exact: true}).click();

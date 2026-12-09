@@ -200,4 +200,23 @@ describe('LoginComponent', () => {
         const notice = fixture.nativeElement.querySelector('app-notice [role="alert"]') as HTMLElement;
         expect(notice.textContent).toContain('Email or password is incorrect.');
     });
+
+    it('keeps simultaneous sign-in and session-restore errors in flow before the form', () => {
+        TestBed.inject(AuthService).restoreFailure = 'temporarily-unavailable';
+        component.changeMode('password');
+        component.errorMessage = 'The app needs an update.';
+        fixture.detectChanges();
+
+        const card = fixture.nativeElement.querySelector('.auth-card') as HTMLElement;
+        const requestNotice = card.querySelector('.auth-request-error') as HTMLElement;
+        const restoreNotice = Array.from(card.querySelectorAll('app-notice'))
+            .find(notice => notice.textContent?.includes("We couldn't restore your session")) as HTMLElement;
+        const form = card.querySelector('form.auth-form') as HTMLElement;
+
+        expect(requestNotice.parentElement).toBe(card);
+        expect(restoreNotice.parentElement).toBe(card);
+        expect(card.children.item(Array.from(card.children).indexOf(requestNotice))).toBe(requestNotice);
+        expect(requestNotice.compareDocumentPosition(restoreNotice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(restoreNotice.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
 });

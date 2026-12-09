@@ -38,7 +38,7 @@ app-home .search-results { max-height: min(36rem, 52dvh); min-height: 0; box-siz
 app-home .search-result { scroll-margin-block: 8px; }
 app-home .search-result:focus-visible { outline: 3px solid var(--zwei-focus); outline-offset: 2px; }
 html, body {
-    font-family: 'Manrope', sans-serif;
+    font-family: var(--zwei-font-body);
     height: 100%;
     overflow: hidden;
 }
@@ -61,6 +61,8 @@ html, body {
 .cdk-overlay-container .account-menu-panel-light .account-menu-email.mat-mdc-menu-item { color: #4c6077 !important; }
 
 :root {
+    --zwei-font-body: 'Manrope', sans-serif;
+    --zwei-font-display: 'DM Sans', sans-serif;
     --zwei-call-card-max-width: 720px;
     --zwei-call-card-height: clamp(620px, 78vh, 760px);
     --zwei-call-card-padding: clamp(22px, 4vw, 42px);
