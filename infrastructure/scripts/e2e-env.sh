@@ -14,7 +14,7 @@ e2e_dotenv_value() {
   if ! environment="$("${compose[@]}")"; then
     return 2
   fi
-  if value="$(printf '%s\n' "$environment" | awk -F= -v key="$key" '$1 == key { print substr($0, index($0, "=") + 1); found = 1; exit } END { if (!found) exit 1 }')"; then
+  if value="$(printf '%s\n' "$environment" | awk -F= -v key="$key" '$1 == key { value = substr($0, index($0, "=") + 1); found = 1 } END { if (!found) exit 1; print value }')"; then
     printf '%s' "$value"
     return 0
   fi
