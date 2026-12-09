@@ -186,6 +186,12 @@ assert serial_runner.index("run -T --rm --no-deps frontend npm run build") < ser
 assert v3_runner.index("run -T --rm --no-deps frontend npm run build") < v3_runner.index(
     'up -d frontend traefik mailpit coturn'
 ), "v3 harness build must finish before the frontend dev server starts"
+frontend_readiness = serial_runner.rindex("wait_for_frontend_application")
+playwright_execution = serial_runner.index('E2E_PHASE="Playwright execution"')
+assert frontend_readiness < playwright_execution, (
+    "isolated v3 suites must wait for Angular to render before starting Playwright"
+)
+assert "Angular frontend did not render after retries" in serial_runner
 assert "exec -T frontend" not in pwa_builder, "PWA builds must not run inside the live frontend container"
 for sensitive_spec in ("auth-v3-cutover.spec.ts", "auth-v3-release-artifact.spec.ts", "auth-v3-real-session.spec.ts"):
     source = (ROOT.parent / "e2e" / "tests" / sensitive_spec).read_text()

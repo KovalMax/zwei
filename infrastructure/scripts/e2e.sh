@@ -205,6 +205,48 @@ async function check(url, accepted) {
 '
 }
 
+wait_for_frontend_application() {
+  if [[ "$TEST_SCRIPT" != parallel-group || "${E2E_FRONTEND_CONFIGURATION:-e2e-auth-v3}" != e2e-auth-v3 ]]; then
+    return
+  fi
+  # A 200 from the Angular shell does not mean Vite's optimized dependencies
+  # are ready. Exercise the app in Chromium and retry navigation while the
+  # first dev-server optimizer pass settles, before the full suite fans out.
+  "${TEST_COMPOSE[@]}" run --rm --no-deps e2e node -e '
+const {chromium} = require("playwright");
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+(async () => {
+  const resolverRules = process.env.PLAYWRIGHT_HOST_RESOLVER_RULES ?? "MAP *.localhost host.docker.internal";
+  const browser = await chromium.launch({
+    headless: true,
+    args: ["--ignore-certificate-errors", `--host-resolver-rules=${resolverRules}`],
+  });
+  try {
+    const page = await browser.newPage({ignoreHTTPSErrors: true, serviceWorkers: "block"});
+    let lastFailure = "Angular auth surface did not render";
+    for (let attempt = 1; attempt <= 8; attempt++) {
+      try {
+        await page.goto("https://chat.localhost/login", {waitUntil: "domcontentloaded", timeout: 15000});
+        await page.locator(".auth-page").waitFor({state: "visible", timeout: 5000});
+        console.log(`Angular frontend ready after ${attempt} attempt(s)`);
+        return;
+      } catch (error) {
+        lastFailure = error instanceof Error ? error.message : String(error);
+        console.warn(`Angular frontend readiness attempt ${attempt}/8 failed: ${lastFailure}`);
+        await delay(1000);
+      }
+    }
+    throw new Error(`Angular frontend did not render after retries: ${lastFailure}`);
+  } finally {
+    await browser.close();
+  }
+})().catch(error => {
+  console.error(error);
+  process.exit(1);
+});
+'
+}
+
 if [[ "$TEST_SCRIPT" != parallel-group ]]; then
   trap restore_application_services EXIT
 fi
@@ -254,6 +296,8 @@ if [[ "${E2E_FRONTEND_CONFIGURATION:-e2e-auth-v3}" == e2e-auth-v3 ]]; then
   "${TEST_COMPOSE[@]}" run -T --rm --no-deps auth /usr/bin/service admin cutover-browser-v3 --confirm-maintenance --confirm-global-signout
   "${TEST_COMPOSE[@]}" up -d --wait --wait-timeout 60 auth chat realtime >/dev/null
 fi
+E2E_PHASE="frontend application readiness"
+wait_for_frontend_application
 E2E_PHASE="Playwright command preparation"
 baseline_mount="$ROOT_DIR/e2e/visual-baselines:/e2e/visual-baselines:ro"
 if [[ "$TEST_SCRIPT" == baseline ]]; then
