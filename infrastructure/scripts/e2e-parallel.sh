@@ -349,24 +349,40 @@ run_group() {
   return "$status"
 }
 
-(
-  run_group "$PROJECT_A" chat 172.30.10.0/24 172.30.10.250 172.30.10.251 "parallel-$RUN_ID-chat"
-) &
-PIDS+=("$!")
+if [[ "${E2E_PARALLEL_SEQUENTIAL:-0}" != 1 ]]; then
+  (
+    run_group "$PROJECT_A" chat 172.30.10.0/24 172.30.10.250 172.30.10.251 "parallel-$RUN_ID-chat"
+  ) &
+  PIDS+=("$!")
 
-(
-  run_group "$PROJECT_B" other 172.30.11.0/24 172.30.11.250 172.30.11.251 "parallel-$RUN_ID-other"
-) &
-PIDS+=("$!")
+  (
+    run_group "$PROJECT_B" other 172.30.11.0/24 172.30.11.250 172.30.11.251 "parallel-$RUN_ID-other"
+  ) &
+  PIDS+=("$!")
+fi
 
-for pid in "${PIDS[@]}"; do
-  if wait "$pid"; then
-    :
+if [[ "${E2E_PARALLEL_SEQUENTIAL:-0}" == 1 ]]; then
+  # Hosted CI runners have less headroom than local development machines.
+  # Keep the second isolated stack stopped while each full browser group runs.
+  if run_group "$PROJECT_A" chat 172.30.10.0/24 172.30.10.250 172.30.10.251 "parallel-$RUN_ID-chat"; then
+    group_compose "$PROJECT_A" 172.30.10.0/24 172.30.10.250 172.30.10.251 \
+      down --timeout 10 --volumes --remove-orphans >/dev/null
+    if ! run_group "$PROJECT_B" other 172.30.11.0/24 172.30.11.250 172.30.11.251 "parallel-$RUN_ID-other"; then
+      EXIT_STATUS=1
+    fi
   else
     EXIT_STATUS=1
   fi
-done
-PIDS=()
+else
+  for pid in "${PIDS[@]}"; do
+    if wait "$pid"; then
+      :
+    else
+      EXIT_STATUS=1
+    fi
+  done
+  PIDS=()
+fi
 if [[ "$EXIT_STATUS" -ne 0 ]]; then
   exit "$EXIT_STATUS"
 fi
