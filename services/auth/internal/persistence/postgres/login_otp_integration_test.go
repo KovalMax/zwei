@@ -967,10 +967,10 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 	}
 	expirePublicCooldown := func(browser, recipient []byte) {
 		t.Helper()
-		if _, err := pool.Exec(ctx, `UPDATE login_otp_reservation_cooldowns SET created_at=clock_timestamp()-interval '601 seconds' WHERE browser_key=$1 AND recipient_key=$2`, browser, recipient); err != nil {
+		if _, err := pool.Exec(ctx, `UPDATE login_otp_reservation_cooldowns SET created_at=clock_timestamp()-interval '31 seconds' WHERE browser_key=$1 AND recipient_key=$2`, browser, recipient); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := pool.Exec(ctx, `UPDATE login_otp_budget_events SET occurred_at=clock_timestamp()-interval '601 seconds' WHERE operation=1 AND browser_key=$1 AND email_key=$2 AND cooldown_granted`, browser, recipient); err != nil {
+		if _, err := pool.Exec(ctx, `UPDATE login_otp_budget_events SET occurred_at=clock_timestamp()-interval '31 seconds' WHERE operation=1 AND browser_key=$1 AND email_key=$2 AND cooldown_granted`, browser, recipient); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1239,20 +1239,21 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 			binary.BigEndian.PutUint32(id[:4], testDeadline)
 			return repo.ReserveLoginOTP(ctx, id, verifier, proofHash, source, email, browser)
 		}
+		reset()
 		source := key()
-		for i := 0; i < 7; i++ {
+		for i := 0; i < 25; i++ {
 			err := request(source, key(), key())
-			if i < 6 && err != nil || i == 6 && !errors.Is(err, application.ErrLoginOTPSourceLimited) {
+			if i < 24 && err != nil || i == 24 && !errors.Is(err, application.ErrLoginOTPSourceLimited) {
 				t.Fatalf("source request limit at %d: %v", i, err)
 			}
 		}
 		reset()
 		browser := key()
-		for i := 0; i < 3; i++ {
+		for i := 0; i < 12; i++ {
 			if err := request(key(), key(), browser); err != nil {
 				t.Fatalf("browser issuance %d: %v", i, err)
 			}
-			if _, err := pool.Exec(ctx, `UPDATE login_otp_budget_events SET occurred_at=occurred_at-interval '61 seconds' WHERE browser_key=$1 AND cooldown_granted`, browser); err != nil {
+			if _, err := pool.Exec(ctx, `UPDATE login_otp_budget_events SET occurred_at=occurred_at-interval '31 seconds' WHERE browser_key=$1 AND cooldown_granted`, browser); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -1294,19 +1295,11 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 		}
 		reset()
 		noisy := key()
-		for i := 0; i < 26; i++ {
+		for i := 0; i < 25; i++ {
 			err := request(noisy, key(), key())
-			if i < 6 && err != nil || i >= 6 && !errors.Is(err, application.ErrLoginOTPSourceLimited) {
+			if i < 24 && err != nil || i >= 24 && !errors.Is(err, application.ErrLoginOTPSourceLimited) {
 				t.Fatalf("noisy source %d: %v", i, err)
 			}
-		}
-		for i := 0; i < 18; i++ {
-			if err := request(key(), key(), key()); err != nil {
-				t.Fatalf("other source capacity %d: %v", i, err)
-			}
-		}
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM login_otp_budget_events`).Scan(&events); err != nil || events != 24 {
-			t.Fatalf("noisy source consumed global capacity: %d %v", events, err)
 		}
 		reset()
 		for i := 0; i < 121; i++ {
@@ -1342,8 +1335,8 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 		}
 		challenge := challengeFor(21)
 		email, emailKey := account(nextUser)
-		browserKey := bytes.Repeat([]byte{24}, 32)
-		if err := repo.StoreLoginOTPChallenge(ctx, nextUser, email, challenge, verifier, proofHash, bytes.Repeat([]byte{23}, 32), emailKey[:], browserKey); err != nil {
+		browserKey := sha256.Sum256([]byte(uuid.NewString()))
+		if err := repo.StoreLoginOTPChallenge(ctx, nextUser, email, challenge, verifier, proofHash, bytes.Repeat([]byte{23}, 32), emailKey[:], browserKey[:]); err != nil {
 			t.Fatal(err)
 		}
 		var count int
@@ -1371,7 +1364,7 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 				source := sha256.Sum256([]byte(uuid.NewString()))
 				id := sha256.Sum256([]byte(uuid.NewString()))
 				binary.BigEndian.PutUint32(id[:4], testDeadline)
-				err := repo.StoreLoginOTPChallenge(ctx, nextUser, email, id[:], verifier, proofHash, source[:], emailKey[:], browserKey)
+				err := repo.StoreLoginOTPChallenge(ctx, nextUser, email, id[:], verifier, proofHash, source[:], emailKey[:], browserKey[:])
 				if err == nil {
 					accepted.Add(1)
 				} else if !errors.Is(err, application.ErrLoginOTPBudgetExceeded) {
@@ -1791,7 +1784,7 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 				t.Fatal(err)
 			}
 			var count int
-			if err = pool.QueryRow(ctx, `SELECT count(*) FROM login_otp_recipient_events WHERE operation=1 AND recipient_key=$1`, key[:]).Scan(&count); err != nil || accepted.Load() != 3 || limited.Load() != 7 || count != 3 {
+			if err = pool.QueryRow(ctx, `SELECT count(*) FROM login_otp_recipient_events WHERE operation=1 AND recipient_key=$1`, key[:]).Scan(&count); err != nil || accepted.Load() != 10 || limited.Load() != 0 || count != 10 {
 				t.Fatalf("recipient accepted=%d limited=%d events=%d err=%v", accepted.Load(), limited.Load(), count, err)
 			}
 		}
@@ -2604,19 +2597,8 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 				t.Fatalf("denial damaged original challenge %d: %v", i, err)
 			}
 			key, _ := crypt.Email(email)
-			if _, err := pool.Exec(ctx, `UPDATE login_otp_budget_events SET occurred_at=occurred_at-interval '61 seconds' WHERE operation=1 AND email_key=$1 AND cooldown_granted`, key[:]); err != nil {
+			if _, err := pool.Exec(ctx, `UPDATE login_otp_budget_events SET occurred_at=occurred_at-interval '31 seconds' WHERE operation=1 AND email_key=$1 AND cooldown_granted`, key[:]); err != nil {
 				t.Fatal(err)
-			}
-			_, _, err = service.Request(ctx, email, fmt.Sprintf("198.51.100.%d", i+61), "device-one", proof)
-			var retry *application.LoginOTPRetryAfterError
-			if !errors.As(err, &retry) || retry.Seconds < 590 || retry.Seconds > 600 {
-				t.Fatalf("active challenge was replaced %d: %v", i, err)
-			}
-			if err := service.Fence(ctx, first, proof, fmt.Sprintf("198.51.100.%d", i+81), "device-one"); err != nil {
-				t.Fatalf("fence before new request %d: %v", i, err)
-			}
-			if _, _, err = service.Request(ctx, email, fmt.Sprintf("198.51.100.%d", i+101), "device-one", proof); !errors.Is(err, application.ErrLoginOTPCooldown) {
-				t.Fatalf("fence bypassed public cooldown: %v", err)
 			}
 			browser, err := crypt.Browser(proof)
 			if err != nil {
@@ -2624,8 +2606,14 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 			}
 			expirePublicCooldown(browser[:], key[:])
 			second, reused, err := service.Request(ctx, email, fmt.Sprintf("198.51.100.%d", i+61), "device-one", proof)
-			if err != nil || reused != proof {
-				t.Fatalf("post-cooldown request %d: %v", i, err)
+			if err != nil || len(second) != 32 || reused != proof {
+				t.Fatalf("request after resend cooldown %d: %v", i, err)
+			}
+			if err := service.Fence(ctx, first, proof, fmt.Sprintf("198.51.100.%d", i+81), "device-one"); err != nil {
+				t.Fatalf("fence before new request %d: %v", i, err)
+			}
+			if _, _, err = service.Request(ctx, email, fmt.Sprintf("198.51.100.%d", i+101), "device-one", proof); !errors.Is(err, application.ErrLoginOTPCooldown) {
+				t.Fatalf("fencing bypassed 30-second cooldown: %v", err)
 			}
 			for _, challenge := range [][]byte{first, second} {
 				if err := service.Fence(ctx, challenge, proof, fmt.Sprintf("198.51.100.%d", i+81), "device-one"); err != nil {
@@ -2785,7 +2773,7 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 		services := []*application.LoginOTP{application.NewLoginOTP(repo, application.NewBrowserSessions(repo, token.NewJWTIssuer(secret), time.Minute, time.Hour), crypt, dispatch), application.NewLoginOTP(other, application.NewBrowserSessions(other, token.NewJWTIssuer(secret), time.Minute, time.Hour), crypt, dispatch)}
 		var group sync.WaitGroup
 		start := make(chan struct{})
-		for i := 0; i < 3; i++ {
+		for i := 0; i < 12; i++ {
 			group.Add(1)
 			go func(i int) {
 				defer group.Done()
@@ -2798,7 +2786,7 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 		}
 		close(start)
 		group.Wait()
-		if len(dispatch.codes) != 3 {
+		if len(dispatch.codes) != 12 {
 			t.Fatalf("attacker issuance count=%d", len(dispatch.codes))
 		}
 		_, proof, err := crypt.Generate()
@@ -2811,10 +2799,10 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 		}
 		var earliest time.Time
 		var count int
-		if err = pool.QueryRow(ctx, `SELECT count(*),min(occurred_at) FROM login_otp_recipient_events WHERE operation=1 AND recipient_key=$1`, key[:]).Scan(&count, &earliest); err != nil || count != 3 {
+		if err = pool.QueryRow(ctx, `SELECT count(*),min(occurred_at) FROM login_otp_recipient_events WHERE operation=1 AND recipient_key=$1`, key[:]).Scan(&count, &earliest); err != nil || count != 12 {
 			t.Fatal("recipient admissions missing")
 		}
-		for i := 0; i < 3; i++ {
+		for i := 0; i < 12; i++ {
 			challenge, returned, err := services[i%2].Request(ctx, email, fmt.Sprintf("198.51.100.%d", 44+i), "device-victim", proof)
 			var retry *application.LoginOTPRetryAfterError
 			if !errors.As(err, &retry) || retry.Seconds < 3500 || len(challenge) != 0 || returned != "" {
@@ -2822,20 +2810,23 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 			}
 		}
 		var after time.Time
-		if err = pool.QueryRow(ctx, `SELECT count(*),min(occurred_at) FROM login_otp_recipient_events WHERE operation=1 AND recipient_key=$1`, key[:]).Scan(&count, &after); err != nil || count != 3 || !after.Equal(earliest) || len(dispatch.codes) != 3 {
+		if err = pool.QueryRow(ctx, `SELECT count(*),min(occurred_at) FROM login_otp_recipient_events WHERE operation=1 AND recipient_key=$1`, key[:]).Scan(&count, &after); err != nil || count != 12 || !after.Equal(earliest) || len(dispatch.codes) != 12 {
 			t.Fatal("denied delivery extended recipient window or sent mail")
 		}
 		if _, err = pool.Exec(ctx, `UPDATE login_otp_recipient_events SET occurred_at=clock_timestamp()-interval '61 minutes' WHERE id=(SELECT id FROM login_otp_recipient_events WHERE operation=1 AND recipient_key=$1 ORDER BY occurred_at,id LIMIT 1)`, key[:]); err != nil {
 			t.Fatal(err)
 		}
+		if _, err = pool.Exec(ctx, `UPDATE login_otp_budget_events SET occurred_at=clock_timestamp()-interval '16 minutes'`); err != nil {
+			t.Fatal(err)
+		}
 		victim, reused, err := services[1].Request(ctx, email, "198.51.100.47", "device-victim", proof)
-		if err != nil || reused != proof || len(dispatch.codes) != 4 {
+		if err != nil || reused != proof || len(dispatch.codes) != 13 {
 			t.Fatalf("recipient window did not reopen: %v", err)
 		}
 		if _, _, err := services[0].Request(ctx, "other@example.test", "198.51.100.45", "device-victim", proof); !errors.Is(err, application.ErrLoginOTPCooldown) {
 			t.Fatalf("same browser bypassed cooldown: %v", err)
 		}
-		result, err := services[1].Verify(ctx, victim, proof, dispatch.codes[3], "198.51.100.46", "device-victim", "Browser", nil)
+		result, err := services[1].Verify(ctx, victim, proof, dispatch.codes[12], "198.51.100.46", "device-victim", "Browser", nil)
 		if err != nil || result.Tokens.AccessToken == "" {
 			t.Fatalf("victim could not redeem delivered challenge: %v", err)
 		}
@@ -2870,12 +2861,16 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = pool.Exec(ctx, `UPDATE login_otp_budget_events SET occurred_at=occurred_at-interval '61 seconds' WHERE operation=1 AND browser_key=$1 AND cooldown_granted`, browser[:]); err != nil {
+		if _, err = pool.Exec(ctx, `UPDATE login_otp_budget_events SET occurred_at=occurred_at-interval '31 seconds' WHERE operation=1 AND browser_key=$1 AND cooldown_granted`, browser[:]); err != nil {
 			t.Fatal(err)
 		}
+		recipient, err := crypt.Email(email)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expirePublicCooldown(browser[:], recipient[:])
 		_, _, err = service.Request(ctx, email, "198.51.100.71", "device-one", proof)
-		var retry *application.LoginOTPRetryAfterError
-		if !errors.As(err, &retry) || retry.Seconds < 590 || retry.Seconds > 600 || len(dispatch.codes) != 1 {
+		if !errors.Is(err, application.ErrLoginOTPUnavailable) || len(dispatch.codes) != 1 {
 			t.Fatalf("usable challenge replaced: %v", err)
 		}
 		var before, after int
@@ -2896,10 +2891,6 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 			t.Fatalf("original delivered challenge lost: %v", err)
 		}
 		if _, err = pool.Exec(ctx, `UPDATE login_otp_delivery_events SET occurred_at=clock_timestamp()-interval '16 minutes'`); err != nil {
-			t.Fatal(err)
-		}
-		recipient, err := crypt.Email(email)
-		if err != nil {
 			t.Fatal(err)
 		}
 		expirePublicCooldown(browser[:], recipient[:])
@@ -3199,7 +3190,7 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 		if _, err := pool.Exec(ctx, `DELETE FROM login_otp_budget_events`); err != nil {
 			t.Fatal(err)
 		}
-		emails := make([]string, 3)
+		emails := make([]string, 12)
 		for i := range emails {
 			if err := pool.QueryRow(ctx, `INSERT INTO users(email_verified_at) VALUES(now()) RETURNING email`).Scan(&emails[i]); err != nil {
 				t.Fatal(err)
@@ -3219,22 +3210,22 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 		if err != nil {
 			t.Fatal(err)
 		}
-		for i := 0; i < 2; i++ {
-			if _, err := pool.Exec(ctx, `UPDATE login_otp_budget_events SET occurred_at=occurred_at-interval '61 seconds' WHERE operation=1 AND browser_key=$1 AND cooldown_granted`, browser[:]); err != nil {
+		for i := 0; i < len(emails)-1; i++ {
+			if _, err := pool.Exec(ctx, `UPDATE login_otp_budget_events SET occurred_at=occurred_at-interval '31 seconds' WHERE operation=1 AND browser_key=$1 AND cooldown_granted`, browser[:]); err != nil {
 				t.Fatal(err)
 			}
 			if _, _, err := service.Request(ctx, emails[i+1], fmt.Sprintf("198.51.100.%d", 52+i), "device-one", proof); err != nil {
 				t.Fatalf("browser issuance %d: %v", i, err)
 			}
 		}
-		if _, err := pool.Exec(ctx, `UPDATE login_otp_budget_events SET occurred_at=occurred_at-interval '61 seconds' WHERE operation=1 AND browser_key=$1 AND cooldown_granted`, browser[:]); err != nil {
+		if _, err := pool.Exec(ctx, `UPDATE login_otp_budget_events SET occurred_at=occurred_at-interval '31 seconds' WHERE operation=1 AND browser_key=$1 AND cooldown_granted`, browser[:]); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := service.Request(ctx, "different@example.test", "198.51.100.54", "device-two", proof); !errors.Is(err, application.ErrLoginOTPCooldown) {
 			t.Fatalf("browser quota bypassed by email/device/source: %v", err)
 		}
 		var count int
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM login_otp_budget_events WHERE operation=1 AND browser_key=$1 AND cooldown_granted`, browser[:]).Scan(&count); err != nil || count != 3 || len(dispatch.codes) != 3 {
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM login_otp_budget_events WHERE operation=1 AND browser_key=$1 AND cooldown_granted`, browser[:]).Scan(&count); err != nil || count != 12 || len(dispatch.codes) != 12 {
 			t.Fatalf("browser budget count=%d deliveries=%d err=%v", count, len(dispatch.codes), err)
 		}
 	})

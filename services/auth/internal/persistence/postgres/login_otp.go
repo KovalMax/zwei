@@ -144,7 +144,7 @@ func (r *Repository) ReserveLoginOTP(ctx context.Context, challenge, verifier, p
 	if publicRetry == 0 {
 		// Admission is serialized under the global request lock. The cooldown
 		// is independent of challenge, fence, queue and account outcome.
-		err = tx.QueryRow(ctx, `SELECT GREATEST(1,CEIL(EXTRACT(EPOCH FROM (created_at+interval '10 minutes'-clock_timestamp())))::integer) FROM login_otp_reservation_cooldowns WHERE browser_key=ANY($1::bytea[]) AND recipient_key=$2 AND created_at>clock_timestamp()-interval '10 minutes' ORDER BY created_at DESC LIMIT 1`, keys, emailKey).Scan(&publicRetry)
+		err = tx.QueryRow(ctx, `SELECT GREATEST(1,CEIL(EXTRACT(EPOCH FROM (created_at+interval '30 seconds'-clock_timestamp())))::integer) FROM login_otp_reservation_cooldowns WHERE browser_key=ANY($1::bytea[]) AND recipient_key=$2 AND created_at>clock_timestamp()-interval '30 seconds' ORDER BY created_at DESC LIMIT 1`, keys, emailKey).Scan(&publicRetry)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -174,7 +174,7 @@ func (r *Repository) ReserveLoginOTP(ctx context.Context, challenge, verifier, p
 		}
 		return application.ErrLoginOTPUnavailable
 	}
-	recipientRetry, err := loginOTPRecipientRetry(ctx, tx, application.LoginOTPRequest, emailKey, 3)
+	recipientRetry, err := loginOTPRecipientRetry(ctx, tx, application.LoginOTPRequest, emailKey, 12)
 	if err != nil {
 		return err
 	}
@@ -210,7 +210,7 @@ func (r *Repository) ReserveLoginOTP(ctx context.Context, challenge, verifier, p
 		}
 		return &application.LoginOTPRetryAfterError{Seconds: seconds}
 	}
-	if browserCount >= 3 || (last != nil && last.After(now.Add(-time.Minute))) {
+	if browserCount >= 12 || (last != nil && last.After(now.Add(-30*time.Second))) {
 		if _, err = tx.Exec(ctx, `INSERT INTO login_otp_budget_events(operation,source_key,email_key,browser_key,admitted,cooldown_granted,occurred_at) VALUES(1,$1,$2,$3,false,false,$4)`, sourceKey, emailKey, browserKey, now); err != nil {
 			return err
 		}

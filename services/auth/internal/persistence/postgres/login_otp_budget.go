@@ -202,7 +202,7 @@ func preflightLoginOTP(ctx context.Context, tx pgx.Tx, operation application.Log
 	var globalLimit, sourceLimit int
 	switch operation {
 	case application.LoginOTPRequest:
-		globalLimit, sourceLimit = 24, 6
+		globalLimit, sourceLimit = 24, 24
 	case application.LoginOTPVerify:
 		globalLimit, sourceLimit = 120, 30
 	default:

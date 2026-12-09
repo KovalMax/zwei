@@ -285,6 +285,7 @@ for (const theme of ['light', 'dark']) for (const viewport of viewports) {
   test(`login code states ${theme} ${viewport.width}`, async ({browser}, info) => {
     const context = await newBrowserContext(browser, {viewport, ignoreHTTPSErrors: true});
     const page = await context.newPage();
+    await page.clock.install();
     let releaseRequest: () => void = () => {};
     let releaseVerification: () => void = () => {};
     try {
@@ -333,7 +334,7 @@ for (const theme of ['light', 'dark']) for (const viewport of viewports) {
       await page.goto(`${chat}/login`);
       await expect(page.locator('html')).toHaveClass(new RegExp(`${theme}-theme`));
       await expect(page.getByRole('button', {name: 'Send sign-in code'})).toBeDisabled();
-      await expect(page.locator('.auth-text-action')).toHaveCount(1);
+      await expect(page.locator('.auth-mode-action')).toHaveCount(1);
       await page.getByRole('button', {name: 'Use password'}).click();
       await expect(page.getByLabel('Password')).toBeVisible();
       await capture(page, info, 'password');
@@ -358,8 +359,11 @@ for (const theme of ['light', 'dark']) for (const viewport of viewports) {
       const code = page.getByLabel('Sign-in code');
       await expect(code).toHaveAttribute('inputmode', 'numeric');
       await expect(code).toHaveAttribute('autocomplete', 'one-time-code');
-      await expect(page.getByRole('status')).toHaveText('If an eligible account exists for person@example.test, we’ll try to email a code. If it doesn’t arrive, use your password or try again after 10 minutes.');
-      await expect(page.locator('.auth-text-action')).toHaveCount(3);
+      await expect(page.getByRole('status')).toHaveText('If an eligible account exists for person@example.test, we’ll try to email a code. If it doesn’t arrive, use your password or request another after the cooldown.');
+      await expect(page.locator('.auth-text-action')).toHaveCount(2);
+      const resend = page.getByRole('button', {name: /Resend code/});
+      await expect(resend).toBeDisabled();
+      await expect(resend).toHaveText(/Resend code \(\d+s\)/);
       await capture(page, info, 'code');
       await code.fill('01234567');
       const signIn = page.getByRole('button', {name: 'Sign in', exact: true});
@@ -370,6 +374,7 @@ for (const theme of ['light', 'dark']) for (const viewport of viewports) {
       releaseVerification();
       await verifying;
       await expect(page.getByText('The code is incorrect. Try again.', {exact: false})).toBeVisible();
+      await page.clock.runFor(30_000);
       await expect(page.getByRole('button', {name: 'Sign in', exact: true})).toBeEnabled();
       await expect(page.getByRole('button', {name: 'Resend code'})).toBeEnabled();
       await capture(page, info, 'wrong-code');
@@ -387,6 +392,7 @@ for (const theme of ['light', 'dark']) for (const viewport of viewports) {
       await page.getByRole('button', {name: 'Send sign-in code'}).click();
       expect((await fresh).status()).toBe(202);
       await code.fill('12345678');
+      await page.clock.runFor(30_000);
       const resent = page.waitForResponse(response => response.url().endsWith('/api/auth/v3/login/code/request') && response.request().method() === 'POST');
       await page.getByRole('button', {name: 'Resend code'}).click();
       expect((await resent).status()).toBe(429);
