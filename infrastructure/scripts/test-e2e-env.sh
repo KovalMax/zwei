@@ -16,7 +16,11 @@ if [[ "${E2E_TEST_DOCKER_EXIT:-0}" != 0 ]]; then
 fi
 printf '%s\n' \
   'BASE_URL=https://chat.localhost' \
-  'ADMIN_BASE_URL=https://kyc.localhost'
+  'ADMIN_BASE_URL=https://kyc.localhost' \
+  'APP_DB_NAME=messenger' \
+  'DATABASE_URL=postgres://messenger:example@database:5432/messenger' \
+  'REDIS_URL=redis://redis:6379/0'
+printf 'COMPOSE_PADDING=%1000000s\n' ''
 DOCKER
 chmod +x "$TEMP_DIR/bin/docker"
 
@@ -26,6 +30,7 @@ export PATH
 
 source "$SCRIPT_DIR/e2e-env.sh"
 validate_local_e2e_targets "$TEMP_DIR/.env"
+validate_development_e2e_targets "$TEMP_DIR/.env"
 
 if error_output="$(
   E2E_TEST_DOCKER_EXIT=19 PATH="$TEMP_DIR/bin:$PATH" bash -euc \

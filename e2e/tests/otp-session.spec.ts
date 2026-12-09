@@ -125,7 +125,7 @@ async function paceOTPRequest(page: Page): Promise<void> {
   const minimumGapUntil = lastOTPRequestAt + 10_100;
   // Leave two slots for other authenticated/browser setup paths that may hit
   // the same HTTPS source budget without going through this spec's helper.
-  const sourceWindowUntil = otpSourceRequestTimes.length >= 4 ? otpSourceRequestTimes[0] + 60_100 : 0;
+  const sourceWindowUntil = otpSourceRequestTimes.length >= 22 ? otpSourceRequestTimes[0] + 60_100 : 0;
   const waitUntil = Math.max(minimumGapUntil, sourceWindowUntil, otpRequestCooldownUntil);
   const wait = waitUntil - Date.now();
   if (lastOTPRequestAt && wait > 0) await page.waitForTimeout(wait);
@@ -144,9 +144,9 @@ async function sendOTPRequest(page: Page, trigger: () => Promise<void>): Promise
 }
 
 async function requestCode(page: Page, email: string, request: APIRequestContext, seen?: Set<string>): Promise<{challenge: string; code: string}> {
-  // The production source budget allows six requests per rolling minute. The
+  // The production source budget allows 24 requests per rolling minute. The
   // shared local HTTPS edge gives every browser the same source IP, so pace
-  // every request, including expected 429s, rather than weakening that control.
+  // requests to leave two slots for setup paths that use the same source.
   await page.getByLabel('Email address').fill(email);
   const response = await sendOTPRequest(page, () => page.getByRole('button', {name: 'Send sign-in code'}).click());
   expect(response.status()).toBe(202);
@@ -233,10 +233,6 @@ test('real HTTPS email code signs in, restores, signs out and cannot be replayed
     if (!device) throw new Error('Missing device identity');
     const wrong = `${code.slice(0, 7)}${code.endsWith('0') ? '1' : '0'}`;
     await page.getByLabel('Sign-in code').fill(wrong);
-    const limited = await sendOTPRequest(page, () => page.getByRole('button', {name: 'Resend code'}).click());
-    expect(limited.status()).toBe(429);
-    expect(Number(limited.headers()['retry-after'])).toBeGreaterThan(0);
-    await expect(page.getByLabel('Sign-in code')).toHaveValue(wrong);
     const rejected = page.waitForResponse(response => response.url().endsWith('/api/auth/v3/login/code/verify'));
     await page.getByRole('button', {name: 'Sign in', exact: true}).click();
     expect((await rejected).status()).toBe(422);
@@ -330,7 +326,7 @@ test('recipient-wide OTP delivery and proof-valid attempt cooldown preserves pas
     const oldBinding = await browserBinding(oldPage);
     const seen = new Set<string>();
     const attempts: Array<{page: Page; code: string}> = [];
-    for (let index = 0; index < 3; index++) {
+    for (let index = 0; index < 12; index++) {
       const context = await browser.newContext({ignoreHTTPSErrors: true});
       contexts.push(context);
       const page = await context.newPage();
@@ -958,7 +954,7 @@ test('KYC host requires authentication and its origin cannot request a login cod
 });
 
 test('real HTTPS OTP source flood is rejected without recording secrets in artifacts', async ({browser}) => {
-  test.setTimeout(120_000);
+  test.setTimeout(240_000);
   // Every E2E browser shares one source IP. Wait for the database's actual
   // rolling window rather than relying on this spec's incomplete request timer.
   const database = new Client(fixtureDatabaseConfig(process.env));
@@ -966,7 +962,7 @@ test('real HTTPS OTP source flood is rejected without recording secrets in artif
     await database.connect();
     await waitForCleanOTPRequestWindow(database);
     const statuses: number[] = [];
-    for (let index = 0; index < 7; index++) {
+    for (let index = 0; index < 25; index++) {
       // The browser limiter permits only one OTP request per browser binding
       // per minute. Use fresh isolated browser jars so this verifies the
       // shared source-IP limiter rather than the per-browser guard.
@@ -994,8 +990,8 @@ test('real HTTPS OTP source flood is rejected without recording secrets in artif
     lastOTPRequestAt = Date.now();
     otpSourceRequestTimes.push(lastOTPRequestAt);
     otpRequestCooldownUntil = lastOTPRequestAt + 60_100;
-    expect(statuses.slice(0, 6)).toEqual(Array(6).fill(202));
-    expect(statuses[6]).toBe(429);
+    expect(statuses.slice(0, 24)).toEqual(Array(24).fill(202));
+    expect(statuses[24]).toBe(429);
   } finally {
     await database.end();
   }

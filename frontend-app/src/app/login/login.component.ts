@@ -4,8 +4,8 @@ import {AuthService, LoginCodeWrongError, VerificationRestartPendingError} from 
 import {BrowserCookieLedgerError} from '../auth/browser-cookie-ledger.model';
 import {BrowserAuthMaintenanceError} from '../auth/browser-v3-auth.facade';
 import {Router} from '@angular/router';
-import {finalize, takeUntil} from 'rxjs/operators';
-import {Subject} from 'rxjs';
+import {finalize, take, takeUntil} from 'rxjs/operators';
+import {interval, Subject, Subscription} from 'rxjs';
 import {HttpErrorResponse} from '@angular/common/http';
 import {ControlsOf} from '../shared/model/controlOf';
 import {getDeviceID, Login} from './login';
@@ -21,7 +21,9 @@ import {browserSessionErrorMessage} from '../auth/browser-session-error';
 })
 
 export class LoginComponent implements OnInit, OnDestroy {
+    private static readonly resendCooldownSeconds = 30;
     public isLoading = false;
+    public resendCooldownSeconds = 0;
     public readonly isAdminHost: boolean;
     public readonly lockRecovery = typeof navigator === 'undefined' || typeof navigator.locks?.request !== 'function' ? AUTH_LOCK_RECOVERY : '';
     public get restoreFailure() { return this.client.restoreFailure; }
@@ -44,6 +46,7 @@ export class LoginComponent implements OnInit, OnDestroy {
     public verificationRecoveryInFlight = false;
     private challengeId = '';
     private readonly destroyed = new Subject<void>();
+    private resendCooldownSubscription?: Subscription;
 
     constructor(
         private client: AuthService,
@@ -93,6 +96,7 @@ export class LoginComponent implements OnInit, OnDestroy {
 
     public onSubmit(): void {
         if (this.maintenance || this.pendingSession || this.pendingLogout || (this.pendingVerification && !this.canRetryCode) || this.isLoading) return;
+        if (this.mode === 'email' && this.resendCooldownSeconds > 0) return;
         if (this.mode !== 'password' && this.codeAvailability !== 'enabled') return;
         if (this.mode === 'email') {
             this.requestCode();
@@ -140,19 +144,26 @@ export class LoginComponent implements OnInit, OnDestroy {
     }
 
     public requestCode(): void {
-        if (this.maintenance || this.pendingSession || this.isLoading || this.pendingLogout || this.pendingVerification || this.codeAvailability !== 'enabled' || this.email.invalid) return;
+        if (this.maintenance || this.pendingSession || this.isLoading || this.pendingLogout || this.pendingVerification || this.resendCooldownSeconds > 0 || this.codeAvailability !== 'enabled' || this.email.invalid) return;
         this.errorMessage = '';
         this.isLoading = true;
         this.client.requestLoginCode(this.email.value, getDeviceID())
             .pipe(takeUntil(this.destroyed), finalize(() => { this.isLoading = false; this.changeDetector.markForCheck(); }))
             .subscribe({
                 next: challenge => {
+                    this.startResendCooldown(LoginComponent.resendCooldownSeconds);
                     this.challengeId = challenge;
                     this.codeForm.reset();
                     this.verificationRecovered = '';
                     this.mode = 'code';
                 },
-                error: (error: unknown) => this.showError(this.codeErrorMessage(error, 'request')),
+                error: (error: unknown) => {
+                    if (error instanceof HttpErrorResponse && error.status === 429) {
+                        const retryAfter = Number(error.headers.get('Retry-After'));
+                        if (Number.isInteger(retryAfter) && retryAfter > 0 && retryAfter <= 3600) this.startResendCooldown(retryAfter);
+                    }
+                    this.showError(this.codeErrorMessage(error, 'request'));
+                },
             });
     }
 
@@ -231,9 +242,20 @@ export class LoginComponent implements OnInit, OnDestroy {
     }
 
     public ngOnDestroy(): void {
+        this.resendCooldownSubscription?.unsubscribe();
         this.destroyed.next();
         this.destroyed.complete();
         this.clearCode();
+    }
+
+    private startResendCooldown(seconds: number): void {
+        this.resendCooldownSubscription?.unsubscribe();
+        this.resendCooldownSeconds = seconds;
+        if (seconds <= 0) return;
+        this.resendCooldownSubscription = interval(1000).pipe(take(seconds), takeUntil(this.destroyed)).subscribe(() => {
+            this.resendCooldownSeconds = Math.max(0, this.resendCooldownSeconds - 1);
+            this.changeDetector.markForCheck();
+        });
     }
 
     public retryLogout(): void {

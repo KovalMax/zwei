@@ -31,7 +31,7 @@ validate_local_e2e_targets "$SCRIPT_DIR/../.env"
 case "${E2E_FRONTEND_CONFIGURATION:-e2e-auth-v3}" in
   e2e) ;;
   e2e-auth-v3)
-    if [[ "$TEST_SCRIPT" != parallel-group && "$TEST_SCRIPT" != test ]]; then
+    if [[ "$TEST_SCRIPT" != parallel-group && "$TEST_SCRIPT" != test && "$TEST_SCRIPT" != baseline ]]; then
       printf '%s\n' 'The v3 browser build is only supported for Playwright tests and isolated full-suite groups' >&2
       exit 2
     fi

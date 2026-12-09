@@ -26,7 +26,7 @@ describe('LoginComponent', () => {
         component.checkCodeAvailability();
     });
 
-    afterEach(() => { localStorage.removeItem('zwei.auth.v3.session:https://auth.localhost'); });
+    afterEach(() => { vi.useRealTimers(); localStorage.removeItem('zwei.auth.v3.session:https://auth.localhost'); });
 
     it('should create', () => {
         expect(component).toBeTruthy();
@@ -57,7 +57,8 @@ describe('LoginComponent', () => {
         fixture.detectChanges();
         const code = fixture.nativeElement.querySelector('input[autocomplete="one-time-code"]') as HTMLInputElement;
         expect(code.inputMode).toBe('numeric');
-        expect(fixture.nativeElement.querySelector('.code-message')?.textContent).toContain('If an eligible account exists for person@example.com, we’ll try to email a code. If it doesn’t arrive, use your password or try again after 10 minutes.');
+        expect(fixture.nativeElement.querySelector('.code-message')?.textContent).toContain('If an eligible account exists for person@example.com, we’ll try to email a code. If it doesn’t arrive, use your password or request another after the cooldown.');
+        expect(component.resendCooldownSeconds).toBe(30);
         code.value = '01234567';
         code.dispatchEvent(new Event('input'));
         fixture.nativeElement.querySelector('form').dispatchEvent(new Event('submit'));
@@ -69,6 +70,7 @@ describe('LoginComponent', () => {
     });
 
     it('resends a fresh challenge, clears the code, reports errors and allows changing email', () => {
+        vi.useFakeTimers();
         const auth = TestBed.inject(AuthService);
         const request = vi.spyOn(auth, 'requestLoginCode').mockReturnValueOnce(of('first')).mockReturnValueOnce(of('second'));
         vi.spyOn(auth, 'verifyLoginCode').mockReturnValue(throwError(() => new HttpErrorResponse({status: 401})));
@@ -77,6 +79,7 @@ describe('LoginComponent', () => {
         component.codeForm.controls.code.setValue('01234567');
         component.onSubmit();
         expect(component.errorMessage).toContain('invalid or expired');
+        vi.advanceTimersByTime(30_000);
         component.requestCode();
         expect(request).toHaveBeenCalledTimes(2);
         expect(component.codeForm.controls.code.value).toBe('');
@@ -86,7 +89,38 @@ describe('LoginComponent', () => {
         expect(component.codeForm.controls.code.value).toBe('');
     });
 
+    it('disables resend for 30 seconds, then enables it and honors server Retry-After', () => {
+        vi.useFakeTimers();
+        try {
+            const auth = TestBed.inject(AuthService);
+            vi.spyOn(auth, 'requestLoginCode')
+                .mockReturnValueOnce(of('first'))
+                .mockReturnValueOnce(throwError(() => new HttpErrorResponse({status: 429, headers: new HttpHeaders({'Retry-After': '60'})})));
+            component.email.setValue('person@example.com');
+            component.onSubmit();
+            fixture.detectChanges();
+            const resend = fixture.nativeElement.querySelector('button.auth-text-action') as HTMLButtonElement;
+            expect(resend.disabled).toBe(true);
+            expect(resend.textContent).toContain('30s');
+            component.requestCode();
+            expect(auth.requestLoginCode).toHaveBeenCalledTimes(1);
+
+            vi.advanceTimersByTime(30_000);
+            fixture.detectChanges();
+            expect(component.resendCooldownSeconds).toBe(0);
+            expect(resend.disabled).toBe(false);
+            component.requestCode();
+            fixture.detectChanges();
+            expect(component.resendCooldownSeconds).toBe(60);
+            expect(resend.disabled).toBe(true);
+            expect(resend.textContent).toContain('60s');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('retains the active challenge and entered code after a rate-limited resend', () => {
+        vi.useFakeTimers();
         const auth = TestBed.inject(AuthService);
         vi.spyOn(auth, 'requestLoginCode').mockReturnValueOnce(of('original')).mockReturnValueOnce(throwError(() => new HttpErrorResponse({status: 429, headers: new HttpHeaders({'Retry-After': '45'})})));
         const verify = vi.spyOn(auth, 'verifyLoginCode').mockReturnValue(throwError(() => new HttpErrorResponse({status: 401})));
@@ -95,6 +129,7 @@ describe('LoginComponent', () => {
         component.onSubmit();
         expect(component.verificationRecovered).toBe('');
         component.codeForm.controls.code.setValue('01234567');
+        vi.advanceTimersByTime(30_000);
         component.requestCode();
         expect(component.mode).toBe('code');
         expect(component.codeForm.controls.code.value).toBe('01234567');
@@ -122,12 +157,14 @@ describe('LoginComponent', () => {
     });
 
     it('retains the original challenge if a resend cannot queue an email', () => {
+        vi.useFakeTimers();
         const auth = TestBed.inject(AuthService);
         vi.spyOn(auth, 'requestLoginCode').mockReturnValueOnce(of('original')).mockReturnValueOnce(throwError(() => new HttpErrorResponse({status: 503})));
         const verify = vi.spyOn(auth, 'verifyLoginCode').mockReturnValue(throwError(() => new HttpErrorResponse({status: 401})));
         component.email.setValue('person@example.com');
         component.onSubmit();
         component.codeForm.controls.code.setValue('01234567');
+        vi.advanceTimersByTime(30_000);
         component.requestCode();
         expect(component.mode).toBe('code');
         expect(component.codeForm.controls.code.value).toBe('01234567');
@@ -199,5 +236,24 @@ describe('LoginComponent', () => {
         fixture.detectChanges();
         const notice = fixture.nativeElement.querySelector('app-notice [role="alert"]') as HTMLElement;
         expect(notice.textContent).toContain('Email or password is incorrect.');
+    });
+
+    it('keeps simultaneous sign-in and session-restore errors in flow before the form', () => {
+        TestBed.inject(AuthService).restoreFailure = 'temporarily-unavailable';
+        component.changeMode('password');
+        component.errorMessage = 'The app needs an update.';
+        fixture.detectChanges();
+
+        const card = fixture.nativeElement.querySelector('.auth-card') as HTMLElement;
+        const requestNotice = card.querySelector('.auth-request-error') as HTMLElement;
+        const restoreNotice = Array.from(card.querySelectorAll('app-notice'))
+            .find(notice => notice.textContent?.includes("We couldn't restore your session")) as HTMLElement;
+        const form = card.querySelector('form.auth-form') as HTMLElement;
+
+        expect(requestNotice.parentElement).toBe(card);
+        expect(restoreNotice.parentElement).toBe(card);
+        expect(card.children.item(Array.from(card.children).indexOf(requestNotice))).toBe(requestNotice);
+        expect(requestNotice.compareDocumentPosition(restoreNotice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(restoreNotice.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 });
