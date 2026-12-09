@@ -94,9 +94,9 @@ PY
 python3 "$SCRIPT_DIR/ensure-local-push-secrets.py"
 "${COMPOSE[@]}" build frontend e2e
 "${COMPOSE[@]}" up -d --wait --wait-timeout 60 database redis
-"${COMPOSE[@]}" up -d frontend traefik mailpit coturn
-"${COMPOSE[@]}" exec -T frontend npm run build -- --configuration production --output-path dist/e2e-v3-harness
+"${COMPOSE[@]}" run -T --rm --no-deps frontend npm run build -- --configuration production --output-path dist/e2e-v3-harness
 bash "$SCRIPT_DIR/e2e-pwa-build.sh" "${COMPOSE[@]}"
+"${COMPOSE[@]}" up -d frontend traefik mailpit coturn
 "${COMPOSE[@]}" stop auth chat realtime >/dev/null
 bash "$SCRIPT_DIR/migrate-test.sh" "$PROJECT" docker-compose.e2e-parallel.yml
 "${COMPOSE[@]}" exec -T redis redis-cli -n 1 FLUSHDB >/dev/null

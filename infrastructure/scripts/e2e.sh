@@ -213,16 +213,20 @@ E2E_PHASE="Compose service startup"
 if [[ "$TEST_SCRIPT" == parallel-group ]]; then
   "${TEST_COMPOSE[@]}" up -d database frontend traefik mailpit redis coturn >/dev/null
 else
-  "${TEST_COMPOSE[@]}" up -d database frontend traefik mailpit redis >/dev/null
+  "${TEST_COMPOSE[@]}" up -d database redis >/dev/null
 fi
 E2E_PHASE="database and Redis readiness"
 "${TEST_COMPOSE[@]}" up -d --wait --wait-timeout 60 database redis >/dev/null
 if [[ -z "$SPEC" || "$SPEC" == tests/pwa-offline.spec.ts ]] && [[ "${E2E_SKIP_FRONTEND_BUILD:-0}" != 1 ]]; then
-  # Build the exact production artifact in the running frontend container. The
-  # frontend source bind mount makes this output available to the E2E container.
+  # Build before starting ng serve. Both commands share Angular's cache, so
+  # concurrent cache writers can leave Vite's optimized modules returning 504.
   E2E_PHASE="production frontend build"
-  "${TEST_COMPOSE[@]}" exec -T frontend npm run build -- --configuration production
+  "${TEST_COMPOSE[@]}" run -T --rm --no-deps frontend npm run build -- --configuration production
   bash "$SCRIPT_DIR/e2e-pwa-build.sh" "${TEST_COMPOSE[@]}"
+fi
+if [[ "$TEST_SCRIPT" != parallel-group ]]; then
+  E2E_PHASE="frontend service startup"
+  "${TEST_COMPOSE[@]}" up -d frontend traefik mailpit >/dev/null
 fi
 E2E_PHASE="application service stop and test migration"
 "${COMPOSE[@]}" stop auth chat realtime >/dev/null || true

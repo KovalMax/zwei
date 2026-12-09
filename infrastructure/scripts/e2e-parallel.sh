@@ -331,11 +331,11 @@ fi
 group_compose "$PROJECT_A" 172.30.10.0/24 172.30.10.250 172.30.10.251 build frontend e2e
 group_compose "$PROJECT_B" 172.30.11.0/24 172.30.11.250 172.30.11.251 build frontend
 group_compose "$PROJECT_A" 172.30.10.0/24 172.30.10.250 172.30.10.251 \
-  up -d database frontend traefik mailpit redis coturn
-group_compose "$PROJECT_A" 172.30.10.0/24 172.30.10.250 172.30.10.251 \
-  exec -T frontend npm run build -- --configuration production
+  run -T --rm --no-deps frontend npm run build -- --configuration production
 E2E_NETWORK_SUBNET=172.30.10.0/24 E2E_TRAEFIK_IP=172.30.10.250 E2E_COTURN_IP=172.30.10.251 \
   TURN_EXTERNAL_IP=172.30.10.251 bash "$SCRIPT_DIR/e2e-pwa-build.sh" docker compose -p "$PROJECT_A" "${COMPOSE_FILES[@]}"
+group_compose "$PROJECT_A" 172.30.10.0/24 172.30.10.250 172.30.10.251 \
+  up -d database frontend traefik mailpit redis coturn
 
 run_group() {
   local project="$1" group="$2" subnet="$3" proxy_ip="$4" coturn_ip="$5" run_id="$6" status

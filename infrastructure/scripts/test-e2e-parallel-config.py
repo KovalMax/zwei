@@ -167,6 +167,26 @@ assert "set -Eeuo pipefail" in runner, "v3 runner must fail closed on a stop err
 assert "secrets.token_hex(32)" in runner, "v3 E2E must use an ephemeral bootstrap key"
 assert "--output-path dist/e2e-v3-harness" in runner, "harness build must not overwrite supplied production artifact"
 assert "tests/auth-v3-real-session.spec.ts" in runner, "v3 artifact acceptance must include the real-session flow"
+
+# Production builds must not run inside a live `ng serve` container. Both
+# commands share Angular's `.angular` cache; concurrent cache writers can make
+# Vite return 504 for every optimized dependency and leave a blank browser page.
+parallel_runner = (ROOT / "scripts" / "e2e-parallel.sh").read_text()
+serial_runner = (ROOT / "scripts" / "e2e.sh").read_text()
+pwa_builder = (ROOT / "scripts" / "e2e-pwa-build.sh").read_text()
+v3_runner = (ROOT / "scripts" / "e2e-v3-artifact.sh").read_text()
+assert 'run -T --rm --no-deps frontend npm run build -- --configuration production' in parallel_runner
+assert parallel_runner.index('run -T --rm --no-deps frontend npm run build') < parallel_runner.index(
+    'up -d database frontend traefik mailpit redis coturn'
+), "parallel production build must finish before the frontend dev server starts"
+assert 'run -T --rm --no-deps frontend npm run build' in pwa_builder
+assert serial_runner.index("run -T --rm --no-deps frontend npm run build") < serial_runner.index(
+    "up -d frontend traefik mailpit"
+), "serial production build must finish before the frontend dev server starts"
+assert v3_runner.index("run -T --rm --no-deps frontend npm run build") < v3_runner.index(
+    'up -d frontend traefik mailpit coturn'
+), "v3 harness build must finish before the frontend dev server starts"
+assert "exec -T frontend" not in pwa_builder, "PWA builds must not run inside the live frontend container"
 for sensitive_spec in ("auth-v3-cutover.spec.ts", "auth-v3-release-artifact.spec.ts", "auth-v3-real-session.spec.ts"):
     source = (ROOT.parent / "e2e" / "tests" / sensitive_spec).read_text()
     assert "trace: 'off'" in source and "screenshot: 'off'" in source, (
