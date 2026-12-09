@@ -212,7 +212,7 @@ wait_for_frontend_application() {
   # A 200 from the Angular shell does not mean Vite's optimized dependencies
   # are ready. Exercise the app in Chromium and retry navigation while the
   # first dev-server optimizer pass settles, before the full suite fans out.
-  "${TEST_COMPOSE[@]}" run --rm --no-deps e2e node -e '
+  if "${TEST_COMPOSE[@]}" run --rm --no-deps e2e node -e '
 const {chromium} = require("playwright");
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 (async () => {
@@ -223,6 +223,24 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   });
   try {
     const page = await browser.newPage({ignoreHTTPSErrors: true, serviceWorkers: "block"});
+    const diagnostics = [];
+    const record = value => {
+      if (diagnostics.length < 50) diagnostics.push(value);
+    };
+    page.on("pageerror", error => record({type: "pageerror", message: error.message}));
+    page.on("console", message => {
+      if (message.type() === "error") record({type: "console", message: message.text()});
+    });
+    page.on("requestfailed", request => record({
+      type: "requestfailed",
+      url: request.url(),
+      error: request.failure()?.errorText,
+    }));
+    page.on("response", response => {
+      if (response.status() >= 400) {
+        record({type: "http-error", status: response.status(), url: response.url()});
+      }
+    });
     let lastFailure = "Angular auth surface did not render";
     for (let attempt = 1; attempt <= 8; attempt++) {
       try {
@@ -236,6 +254,14 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
         await delay(1000);
       }
     }
+    const state = await page.evaluate(() => ({
+      url: location.href,
+      title: document.title,
+      readyState: document.readyState,
+      body: document.body?.innerText.slice(0, 2000) ?? "",
+      html: document.body?.innerHTML.slice(0, 2000) ?? "",
+    })).catch(error => ({diagnosticError: error.message}));
+    console.error("Angular frontend diagnostics:", JSON.stringify({state, diagnostics}, null, 2));
     throw new Error(`Angular frontend did not render after retries: ${lastFailure}`);
   } finally {
     await browser.close();
@@ -245,6 +271,14 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   process.exit(1);
 });
 '
+  then
+    return 0
+  else
+    local status=$?
+    printf '%s\n' 'Frontend container logs after failed Angular readiness:' >&2
+    "${TEST_COMPOSE[@]}" logs --no-color frontend >&2 || true
+    return "$status"
+  fi
 }
 
 if [[ "$TEST_SCRIPT" != parallel-group ]]; then
