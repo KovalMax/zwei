@@ -461,21 +461,22 @@ async function register(page: import('@playwright/test').Page, email: string, ni
   await page.locator('[formControlName="confirmPassword"]').fill('Password123!');
   const submit = page.getByRole('button', { name: 'Create account' });
   await expect(submit).toBeEnabled();
-  const registrationRequestPromise = page.waitForRequest(request => request.url().includes('/api/auth/v2/register'));
-  const responsePromise = page.waitForResponse(response => response.url().includes('/api/auth/v2/register'));
+  const registrationRequestPromise = page.waitForRequest(request => request.url().includes('/api/auth/v3/register/invitation'));
+  const responsePromise = page.waitForResponse(response => response.url().includes('/api/auth/v3/register/invitation'));
   await submit.click();
   const registrationRequest = await registrationRequestPromise;
   const registrationPayload = registrationRequest.postDataJSON() as {email?: unknown; invitation_code?: unknown};
   expect(registrationPayload.email === email).toBe(true);
   expect(registrationPayload.invitation_code === invitationPayload.code).toBe(true);
   const response = await responsePromise;
-  if (response.status() !== 201) {
+  if (response.status() !== 200) {
     throw new Error(`registration failed: ${response.status()} ${await response.text()}`);
   }
   await expect(page).toHaveURL(/\/home$/);
 }
 
 async function login(page: import('@playwright/test').Page, email: string): Promise<void> {
+  await page.getByRole('button', {name: 'Use password'}).click();
   await page.locator('[formControlName="email"]').fill(email);
   await page.locator('[formControlName="password"]').fill('Password123!');
   await page.getByRole('button', { name: 'Sign in' }).click();
@@ -778,9 +779,10 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
     const actionRow = requestedEdge === 'top'
       ? listItems.find(row => row.querySelector('.member-actions button'))
       : [...listItems].reverse().find(row => row.querySelector('.member-actions button'));
-    const heading = settings.closest<HTMLElement>('.group-manager')?.querySelector<HTMLElement>('.group-manager-heading');
+    const manager = settings.closest<HTMLElement>('.group-manager');
+    const heading = manager?.querySelector<HTMLElement>('.group-manager-heading');
     const access = settings.querySelector<HTMLElement>('.group-danger-zone');
-    if (!members || !target || !heading || !access) throw new Error('Member scroller, edge row, heading, or Group access was not rendered');
+    if (!members || !target || !manager || !heading || !access) throw new Error('Member scroller, edge row, heading, or Group access was not rendered');
     settings.scrollTop = 0;
     if (requestedEdge === 'top') {
       members.scrollTop = 0;
@@ -794,16 +796,22 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
     await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
     const listRect = members.getBoundingClientRect();
     const rowRect = target.getBoundingClientRect();
+    const managerRect = manager.getBoundingClientRect();
+    const settingsRect = settings.getBoundingClientRect();
     const headingRect = heading.getBoundingClientRect();
     const accessRect = access.getBoundingClientRect();
     const actionRowRect = actionRow?.getBoundingClientRect();
     const actionStyle = actionRow?.querySelector<HTMLElement>('.member-actions');
+    const fullyInsideList = (rect: {top: number; bottom: number; left: number; right: number}) => rect.top >= listRect.top - 1 && rect.bottom <= listRect.bottom + 1 && rect.left >= listRect.left - 1 && rect.right <= listRect.right + 1;
+    const targetActions = Array.from(target.querySelectorAll<HTMLElement>('.member-actions button')).map(button => {
+      const rect = button.getBoundingClientRect();
+      return {label: button.getAttribute('aria-label'), top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, fullyVisible: fullyInsideList(rect) && rect.top >= 0 && rect.bottom <= window.innerHeight};
+    });
     const actions = Array.from(actionRow?.querySelectorAll<HTMLElement>('.member-actions button') ?? []).map(button => {
       const rect = button.getBoundingClientRect();
       const style = getComputedStyle(button);
       return {label: button.getAttribute('aria-label'), width: rect.width, height: rect.height, top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, visible: rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden', inViewport: rect.top >= 0 && rect.bottom <= window.innerHeight, containedInRow: !!actionRowRect && rect.top >= actionRowRect.top - 1 && rect.bottom <= actionRowRect.bottom + 1 && rect.left >= actionRowRect.left - 1 && rect.right <= actionRowRect.right + 1, clearOfHeading: rect.top >= headingRect.bottom + 7, clearOfAccess: rect.bottom <= accessRect.top + 1};
     });
-    const fullyInsideList = (rect: {top: number; bottom: number; left: number; right: number}) => rect.top >= listRect.top - 1 && rect.bottom <= listRect.bottom + 1 && rect.left >= listRect.left - 1 && rect.right <= listRect.right + 1;
     const visibleRows = listItems.filter(row => {
       const rect = row.getBoundingClientRect();
       return rect.bottom > listRect.top && rect.top < listRect.bottom;
@@ -818,16 +826,17 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
         return {name: button.getAttribute('aria-label'), width: actionRect.width, height: actionRect.height, top: actionRect.top, bottom: actionRect.bottom, left: actionRect.left, right: actionRect.right, fullyVisible: fullyInsideList(actionRect) && actionRect.top >= 0 && actionRect.bottom <= window.innerHeight};
       });
       const style = getComputedStyle(row);
-      return {name: row.querySelector('.member-identity')?.textContent?.trim(), top: rect.top, bottom: rect.bottom, fullyVisible: fullyInsideList(rect) && rect.top >= 0 && rect.bottom <= window.innerHeight, surface: style.backgroundColor, color: style.color, border: style.borderColor, borderTopColor: style.borderTopColor, borderStyle: style.borderStyle, radius: style.borderRadius, text, actions: rowActions};
+      return {name: row.querySelector('.member-identity')?.textContent?.trim(), role: row.querySelector('.member-identity small')?.textContent?.trim(), top: rect.top, bottom: rect.bottom, fullyVisible: fullyInsideList(rect) && rect.top >= 0 && rect.bottom <= window.innerHeight, surface: style.backgroundColor, color: style.color, border: style.borderColor, borderTopColor: style.borderTopColor, borderStyle: style.borderStyle, radius: style.borderRadius, text, actions: rowActions};
     });
     return {
       edge: requestedEdge,
-      memberScroller: {scrollTop: members.scrollTop, scrollHeight: members.scrollHeight, clientHeight: members.clientHeight, scrollWidth: members.scrollWidth, clientWidth: members.clientWidth, paddingBottom: Number.parseFloat(getComputedStyle(members).paddingBottom), overflowY: getComputedStyle(members).overflowY},
-       panel: {scrollTop: settings.scrollTop, scrollHeight: settings.scrollHeight, clientHeight: settings.clientHeight, surface: getComputedStyle(settings).backgroundColor},
-      list: {top: listRect.top, bottom: listRect.bottom},
-      row: {name: target.textContent?.trim(), top: rowRect.top, bottom: rowRect.bottom, left: rowRect.left, right: rowRect.right, inViewport: rowRect.top >= 0 && rowRect.bottom <= window.innerHeight, contained: fullyInsideList(rowRect)},
+      memberScroller: {scrollTop: members.scrollTop, scrollHeight: members.scrollHeight, clientHeight: members.clientHeight, scrollWidth: members.scrollWidth, clientWidth: members.clientWidth, paddingBottom: Number.parseFloat(getComputedStyle(members).paddingBottom), overflowY: getComputedStyle(members).overflowY, top: listRect.top, bottom: listRect.bottom, left: listRect.left, right: listRect.right},
+      panel: {scrollTop: settings.scrollTop, scrollHeight: settings.scrollHeight, clientHeight: settings.clientHeight, scrollWidth: settings.scrollWidth, clientWidth: settings.clientWidth, top: settingsRect.top, bottom: settingsRect.bottom, left: settingsRect.left, right: settingsRect.right, surface: getComputedStyle(settings).backgroundColor},
+      manager: {top: managerRect.top, bottom: managerRect.bottom, left: managerRect.left, right: managerRect.right, scrollWidth: manager.scrollWidth, clientWidth: manager.clientWidth, scrollHeight: manager.scrollHeight, clientHeight: manager.clientHeight},
+      list: {top: listRect.top, bottom: listRect.bottom, left: listRect.left, right: listRect.right},
+      row: {name: target.textContent?.trim(), top: rowRect.top, bottom: rowRect.bottom, left: rowRect.left, right: rowRect.right, inViewport: rowRect.top >= 0 && rowRect.bottom <= window.innerHeight, contained: fullyInsideList(rowRect), actions: targetActions},
       actionRow: actionRowRect ? {name: actionRow?.textContent?.trim(), top: actionRowRect.top, bottom: actionRowRect.bottom, height: actionRowRect.height, display: actionRow ? getComputedStyle(actionRow).display : undefined, direction: actionRow ? getComputedStyle(actionRow).flexDirection : undefined, cssHeight: actionRow ? getComputedStyle(actionRow).height : undefined, overflow: actionRow ? getComputedStyle(actionRow).overflow : undefined, actionsTop: actionStyle?.getBoundingClientRect().top, actionsBottom: actionStyle?.getBoundingClientRect().bottom, actionsHeight: actionStyle?.getBoundingClientRect().height, actionsPosition: actionStyle ? getComputedStyle(actionStyle).position : undefined, inViewport: actionRowRect.top >= 0 && actionRowRect.bottom <= window.innerHeight, contained: fullyInsideList(actionRowRect)} : undefined,
-      heading: {top: headingRect.top, bottom: headingRect.bottom},
+      heading: {top: headingRect.top, bottom: headingRect.bottom, left: headingRect.left, right: headingRect.right},
       access: {top: accessRect.top, bottom: accessRect.bottom},
       actions,
       visibleRows,
@@ -839,6 +848,15 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
   expect(memberTop.memberScroller.scrollHeight, JSON.stringify({theme, viewport, memberScroller: memberTop.memberScroller})).toBeGreaterThan(memberTop.memberScroller.clientHeight);
   expect(memberTop.memberScroller.scrollTop).toBe(0);
   expect(memberTop.panel.scrollTop).toBe(0);
+  expect(memberTop.heading.top, JSON.stringify({theme, viewport, memberTop})).toBeGreaterThanOrEqual(memberTop.manager.top - 1);
+  expect(memberTop.heading.bottom, JSON.stringify({theme, viewport, memberTop})).toBeLessThanOrEqual(memberTop.manager.bottom + 1);
+  expect(memberTop.list.top, JSON.stringify({theme, viewport, memberTop})).toBeGreaterThanOrEqual(memberTop.panel.top - 1);
+  expect(memberTop.list.bottom, JSON.stringify({theme, viewport, memberTop})).toBeLessThanOrEqual(memberTop.panel.bottom + 1);
+  expect(memberTop.manager.top).toBeGreaterThanOrEqual(0);
+  expect(memberTop.manager.bottom).toBeLessThanOrEqual(viewport.height + 1);
+  expect(memberTop.memberScroller.scrollWidth).toBeLessThanOrEqual(memberTop.memberScroller.clientWidth + 1);
+  expect(memberTop.panel.scrollWidth).toBeLessThanOrEqual(memberTop.panel.clientWidth + 1);
+  expect(memberTop.manager.scrollWidth).toBeLessThanOrEqual(memberTop.manager.clientWidth + 1);
   expect(memberTop.row.contained, JSON.stringify({theme, viewport, memberTop})).toBeTruthy();
   expect(memberTop.row.inViewport, JSON.stringify({theme, viewport, memberTop})).toBeTruthy();
   expect(memberTop.row.name).toBeTruthy();
@@ -852,9 +870,8 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
   expect(memberTop.actions.every(action => action.width >= 44 && action.height >= 44 && !!action.label?.trim()), JSON.stringify({theme, viewport, memberTop})).toBeTruthy();
   expect(memberTop.actionsContained, JSON.stringify({theme, viewport, memberTop})).toBeTruthy();
   expect(memberTop.visibleRows.length).toBeGreaterThan(0);
-  const fullyVisibleTopRows = memberTop.visibleRows.filter(row => row.fullyVisible);
-  expect(fullyVisibleTopRows.length).toBeGreaterThan(0);
-  expect(fullyVisibleTopRows.every(row => row.actions.every(action => action.fullyVisible)), JSON.stringify({theme, viewport, visibleRows: memberTop.visibleRows})).toBeTruthy();
+  expect(memberTop.visibleRows[0]?.name, JSON.stringify({theme, viewport, memberTop})).toBe(memberTop.row.name);
+  expect(memberTop.visibleRows[0]?.fullyVisible && memberTop.visibleRows[0]?.actions.every(action => action.fullyVisible), JSON.stringify({theme, viewport, memberTop})).toBeTruthy();
   expect(memberTop.memberScroller.scrollWidth).toBeLessThanOrEqual(memberTop.memberScroller.clientWidth + 1);
   if (theme === 'light' && viewport.width === 1440) {
     const measured = top.adminActionMember;
@@ -1142,8 +1159,20 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
   const memberEnd = await inspectMemberEdge('end');
   expect(memberEnd.memberScroller.scrollTop + memberEnd.memberScroller.clientHeight).toBeGreaterThanOrEqual(memberEnd.memberScroller.scrollHeight - memberEnd.memberScroller.paddingBottom - 1);
   expect(memberEnd.panel.scrollTop).toBe(0);
+  expect(memberEnd.heading.top, JSON.stringify({theme, viewport, memberEnd})).toBeGreaterThanOrEqual(memberEnd.manager.top - 1);
+  expect(memberEnd.heading.bottom, JSON.stringify({theme, viewport, memberEnd})).toBeLessThanOrEqual(memberEnd.manager.bottom + 1);
+  expect(memberEnd.list.top, JSON.stringify({theme, viewport, memberEnd})).toBeGreaterThanOrEqual(memberEnd.panel.top - 1);
+  expect(memberEnd.list.bottom, JSON.stringify({theme, viewport, memberEnd})).toBeLessThanOrEqual(memberEnd.panel.bottom + 1);
+  expect(memberEnd.manager.top).toBeGreaterThanOrEqual(0);
+  expect(memberEnd.manager.bottom).toBeLessThanOrEqual(viewport.height + 1);
+  expect(memberEnd.memberScroller.scrollWidth).toBeLessThanOrEqual(memberEnd.memberScroller.clientWidth + 1);
+  expect(memberEnd.panel.scrollWidth).toBeLessThanOrEqual(memberEnd.panel.clientWidth + 1);
+  expect(memberEnd.manager.scrollWidth).toBeLessThanOrEqual(memberEnd.manager.clientWidth + 1);
   expect(memberEnd.row.contained, JSON.stringify({theme, viewport, memberEnd})).toBeTruthy();
   expect(memberEnd.row.inViewport, JSON.stringify({theme, viewport, memberEnd})).toBeTruthy();
+  // The final data row can be the owner, which intentionally has no member
+  // actions. `memberEnd.actionRow`/`memberEnd.actionsContained` verify the last
+  // actionable member row independently while this checks the actual list end.
   expect(memberEnd.row.name).toBeTruthy();
   expect(memberEnd.row.top, JSON.stringify({theme, viewport, memberEnd})).toBeGreaterThanOrEqual(memberEnd.heading.bottom + 7);
   expect(memberEnd.row.bottom, JSON.stringify({theme, viewport, memberEnd})).toBeLessThanOrEqual(memberEnd.access.top + 1);
@@ -1151,9 +1180,11 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
   expect(memberEnd.actionRow?.inViewport, JSON.stringify({theme, viewport, memberEnd})).toBeTruthy();
   expect(memberEnd.actionRow?.top, JSON.stringify({theme, viewport, memberEnd})).toBeGreaterThanOrEqual(memberEnd.heading.bottom + 7);
   expect(memberEnd.actionRow?.bottom, JSON.stringify({theme, viewport, memberEnd})).toBeLessThanOrEqual(memberEnd.access.top + 1);
+  expect(memberEnd.actions.length, `${theme} ${viewport.width}px last actionable member row must expose actions`).toBeGreaterThan(0);
   expect(memberEnd.actions.every(action => action.inViewport), JSON.stringify({theme, viewport, memberEnd})).toBeTruthy();
   expect(memberEnd.actionsContained, JSON.stringify({theme, viewport, memberEnd})).toBeTruthy();
   expect(memberEnd.visibleRows.length).toBeGreaterThan(0);
+  expect(memberEnd.visibleRows.at(-1)?.name, JSON.stringify({theme, viewport, memberEnd})).toBe(memberEnd.row.name);
   for (const row of memberEnd.visibleRows) {
     expect(row.borderStyle, `${theme} ${viewport.width}px member row must have a complete visible border: ${JSON.stringify(row)}`).toBe('solid');
     expect(row.border).not.toBe(row.surface);
@@ -1176,14 +1207,13 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
     expect(row.border, `${theme} ${viewport.width}px member row border must contrast with its row surface`).not.toBe(row.surface);
     expect(row.surface, `${theme} ${viewport.width}px member row surface must differ from settings surface`).not.toBe(settingsSurface);
   }
-   const fullyVisibleEndRows = memberEnd.visibleRows.filter(row => row.fullyVisible);
-   expect(fullyVisibleEndRows.length).toBeGreaterThan(0);
-   expect(memberEnd.visibleRows.every(row => row.fullyVisible), `${theme} ${viewport.width}px member list should rest on complete rows at its end: ${JSON.stringify(memberEnd.visibleRows)}`).toBeTruthy();
-   expect(fullyVisibleEndRows.every(row => row.actions.every(action => action.fullyVisible)), JSON.stringify({theme, viewport, visibleRows: memberEnd.visibleRows})).toBeTruthy();
-   // At the end edge, a preceding row may be partially visible at the top of
-   // the scrollport. Assert the actual last data row and all of its actions
-   // above; do not require the previous row to be moved fully into view too.
-  expect(memberEnd.memberScroller.scrollWidth).toBeLessThanOrEqual(memberEnd.memberScroller.clientWidth + 1);
+  const lastVisibleMemberRow = memberEnd.visibleRows.at(-1);
+  expect(lastVisibleMemberRow?.fullyVisible, `${theme} ${viewport.width}px last member row must be fully visible at the list end: ${JSON.stringify(memberEnd.visibleRows)}`).toBeTruthy();
+  if (lastVisibleMemberRow?.role?.toLowerCase() !== 'owner') {
+    expect(lastVisibleMemberRow?.actions.length, `${theme} ${viewport.width}px last non-owner member row must expose actions: ${JSON.stringify(lastVisibleMemberRow)}`).toBeGreaterThan(0);
+  }
+  expect(lastVisibleMemberRow?.actions.every(action => action.fullyVisible), JSON.stringify({theme, viewport, lastVisibleMemberRow})).toBeTruthy();
+   expect(memberEnd.memberScroller.scrollWidth).toBeLessThanOrEqual(memberEnd.memberScroller.clientWidth + 1);
   console.log(`GROUP_MEMBER_END_GEOMETRY ${JSON.stringify({theme, viewport, memberScroller: memberEnd.memberScroller, list: memberEnd.list, visibleRows: memberEnd.visibleRows})}`);
   await expect(visibleTooltips).toHaveCount(0);
   await page.screenshot({path: testInfo.outputPath(`group-settings-${theme}-${viewport.width}-members-end-no-tooltip.png`), fullPage: false, timeout: 15_000});
@@ -1224,9 +1254,16 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
   await page.screenshot({path: testInfo.outputPath(`group-settings-${theme}-${viewport.width}-end.png`), fullPage: false, timeout: 15_000});
 }
 
+async function openGroupSettings(page: Page): Promise<void> {
+  const settings = page.getByRole('region', {name: 'Group settings'});
+  if (!(await settings.isVisible())) await page.getByRole('button', {name: 'Manage group'}).click();
+  await expect(settings).toBeVisible();
+}
+
 async function assertGroupLayout(page: Page, testInfo: import('@playwright/test').TestInfo, theme: 'light' | 'dark', viewport: {width: number; height: number}): Promise<void> {
   await page.setViewportSize(viewport);
   await setTheme(page, theme);
+  await openGroupSettings(page);
   await expect(page.locator('.group-members')).toBeVisible();
   await expect(page.locator('.message-history')).toBeVisible();
   const composer = page.locator('.composer textarea');
@@ -1357,6 +1394,7 @@ async function assertGroupLayout(page: Page, testInfo: import('@playwright/test'
   await assertConversationTitleAvoidsTimestamp(page, theme, viewport);
   if (viewport.width === 390) {
     await page.locator('.person-option').filter({hasText: 'Browser acceptance group renamed'}).click();
+    await openGroupSettings(page);
     await expect(page.locator('.group-members')).toBeVisible();
   }
 }
@@ -1407,10 +1445,7 @@ async function assertMobileGroupRail(page: Page, testInfo: import('@playwright/t
   if (end.exhaustedStatusBottom !== undefined) expect(end.exhaustedStatusBottom).toBeLessThanOrEqual(end.railBottom + 1);
   await page.screenshot({path: testInfo.outputPath(`group-rail-${theme}-390-end.png`), fullPage: false, timeout: 15_000});
   await page.locator('.person-option').filter({hasText: 'Browser acceptance group renamed'}).click();
-  const settingsToggle = page.locator('.group-manager-heading button');
-  await expect(settingsToggle).toBeVisible();
-  if (await settingsToggle.textContent() === 'Manage group') await settingsToggle.click();
-  await expect(settingsToggle).toHaveText('Close');
+  await openGroupSettings(page);
   await expect(page.locator('.group-members')).toBeVisible();
 }
 
@@ -1575,7 +1610,7 @@ async function assertChatPresenceContrast(page: Page, theme: 'light' | 'dark', e
 async function assertGroupPresenceContrast(page: Page, testInfo: import('@playwright/test').TestInfo, theme: 'light' | 'dark'): Promise<void> {
   await setTheme(page, theme);
   const presenceText = await page.locator('.chat-header .chat-presence').textContent();
-  if (!presenceText || !/[1-9]\d* members online/.test(presenceText)) throw new Error(`Expected online group presence, received ${presenceText}`);
+  if (!presenceText || !/^(?:1 member|[1-9]\d* members) online$/.test(presenceText)) throw new Error(`Expected online group presence, received ${presenceText}`);
   await assertChatPresenceContrast(page, theme, presenceText);
   await page.screenshot({path: testInfo.outputPath(`group-presence-${theme}-selected.png`), fullPage: false, timeout: 15_000});
 }
@@ -5175,8 +5210,8 @@ test('message push click selects an authorized conversation and highlights the t
     await recipient.screenshot({path: testInfo.outputPath('push-message-authorized-target-highlighted.png'), fullPage: false});
 
     // A failed refresh must not dispatch the click intent or navigate to its conversation.
-    await recipient.route('**/api/auth/v2/refresh', route => route.fulfill({status: 503, contentType: 'application/json', body: '{"error":"refresh unavailable"}'}));
-    const failedRefresh = recipient.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/v2/refresh' && response.request().method() === 'POST');
+    await recipient.route('**/api/auth/v3/refresh', route => route.fulfill({status: 503, contentType: 'application/json', body: '{"error":"refresh unavailable"}'}));
+    const failedRefresh = recipient.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/v3/refresh' && response.request().method() === 'POST');
     await recipient.reload();
     expect((await failedRefresh).status()).toBe(503);
     await expect(recipient).toHaveURL(/\/login$/);
@@ -5326,7 +5361,7 @@ test('direct-call push click restores an offline recipient to ringing without an
 
     // Closing the page drops the recipient's live socket while preserving the
     // same browser context and its restricted HttpOnly refresh cookie.
-    const recipientBinding = await recipient.evaluate(() => localStorage.getItem('zwei.intended-session'));
+    const recipientBinding = await recipient.evaluate(() => localStorage.getItem('zwei.auth.v3.session:https://auth.localhost'));
     await recipient.close();
     await caller.getByRole('button', {name: 'Start audio call'}).click();
     await expect(caller.getByText('Ringing...', {exact: true})).toBeVisible({timeout: 10_000});
@@ -6792,6 +6827,7 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
       for (const viewport of [{width: 1440, height: 900}, {width: 390, height: 844}]) {
         await owner.setViewportSize(viewport);
         await setTheme(owner, theme);
+        await openGroupSettings(owner);
         await expect(owner.locator('.group-members > li')).toHaveCount(1);
         const ownerOnlyGeometry = await ownerOnlyRow.evaluate(row => {
           const rowRect = row.getBoundingClientRect();
@@ -6892,6 +6928,7 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
     await owner.setViewportSize({width: 2560, height: 1440});
     await owner.getByRole('button', {name: 'Browser acceptance group', exact: true}).click();
     await expect(owner.getByRole('heading', {name: 'Browser acceptance group'})).toBeVisible();
+    await openGroupSettings(owner);
     await owner.screenshot({path: testInfo.outputPath('group-manager-light-desktop.png'), fullPage: false});
     const firstGroupMessage = `group-message-${Date.now()}`;
     await owner.getByPlaceholder('Write a message…').fill(firstGroupMessage);
@@ -6902,6 +6939,7 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
     const memberIDs = new Map<string, string>();
     for (const email of [memberEmail, removedEmail]) memberIDs.set(email, await userID(ownerContext, ownerToken, email));
     await setTheme(owner, 'dark');
+    await openGroupSettings(owner);
     const memberSearch = owner.getByLabel('Find a person');
     await memberSearch.fill(memberEmail);
     await expect(owner.getByRole('option', {name: new RegExp(memberEmail)})).toBeVisible();
@@ -6974,7 +7012,7 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
     await expect(member.locator('.group-manager')).toHaveCount(0);
     await expect.poll(() => memberPresenceSnapshots.length, {timeout: 10_000}).toBeGreaterThan(0);
     expect(memberPresenceSnapshots.some(userIDs => userIDs.includes(ownerID)), `presence snapshot peer counts: ${memberPresenceSnapshots.map(userIDs => userIDs.length).join(',')}`).toBe(true);
-    await expect(member.locator('.chat-presence')).toHaveText('1 members online', {timeout: 10_000});
+    await expect(member.locator('.chat-presence')).toHaveText('2 members online', {timeout: 10_000});
     await expect(member.getByText('Owner added Member to the group.', {exact: true})).toBeVisible();
     const attributedGroupMessage = `group-attribution-${Date.now()}`;
     await member.getByPlaceholder('Write a message…').fill(attributedGroupMessage);
@@ -7005,15 +7043,19 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
       expect(await ownerMemberRow.locator('.member-action-button').evaluateAll(buttons => buttons.every(button => (button as HTMLButtonElement).disabled))).toBe(true);
       const loadingStatus = owner.locator('.group-settings-loading');
       await expect(loadingStatus).toHaveText('Saving group settings…');
+      await setTheme(owner, 'light');
+      await openGroupSettings(owner);
       const lightLoadingContrast = await measureRenderedTextContrast(loadingStatus);
       expect(lightLoadingContrast.ratio, `light loading status contrast: ${JSON.stringify(lightLoadingContrast)}`).toBeGreaterThanOrEqual(4.5);
       await owner.setViewportSize({width: 1440, height: 900});
       await owner.screenshot({path: testInfo.outputPath('group-member-actions-loading-disabled-light-1440.png'), fullPage: false});
       await setTheme(owner, 'dark');
+      await openGroupSettings(owner);
       const darkLoadingContrast = await measureRenderedTextContrast(loadingStatus);
       expect(darkLoadingContrast.ratio, `dark loading status contrast: ${JSON.stringify(darkLoadingContrast)}`).toBeGreaterThanOrEqual(4.5);
       await owner.screenshot({path: testInfo.outputPath('group-member-actions-loading-disabled-dark-1440.png'), fullPage: false});
       await setTheme(owner, 'light');
+      await openGroupSettings(owner);
       await owner.setViewportSize({width: 2560, height: 1440});
     } finally {
       releaseRoleMutation();
@@ -7030,7 +7072,7 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
     await expect(owner.locator('.group-members li')).toHaveCount(3);
     await expect(member.getByText('Owner added Removed to the group.', {exact: true})).toBeVisible({timeout: 10_000});
     await expect(member.getByRole('heading', {name: 'Browser acceptance group'})).toBeVisible();
-    await expect(member.locator('.chat-presence')).toHaveText('1 members online', {timeout: 10_000});
+    await expect(member.locator('.chat-presence')).toHaveText('2 members online', {timeout: 10_000});
 
     await owner.route(`**/api/chat/groups/${groupID}`, async route => {
       if (route.request().method() === 'GET') {
@@ -7120,6 +7162,7 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
     await expect(adminTargetRow.getByRole('button', {name: 'Remove Removed'})).toBeVisible();
     await expect(adminTargetRow.getByRole('button', {name: /Transfer ownership/})).toHaveCount(0);
     await setTheme(member, 'dark');
+    await openGroupSettings(member);
     await member.screenshot({path: testInfo.outputPath('group-settings-admin-dark-owner-target-hidden.png'), fullPage: false});
 
     const removedMemberRow = owner.locator('.group-members > li').filter({has: owner.locator('strong').filter({hasText: /^Removed$/})});
@@ -7145,6 +7188,78 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
   } finally {
     await Promise.allSettled([ownerContext.close(), memberContext.close()]);
   }
+});
+
+test('dismisses account and group panels when clicking outside', async ({page}, testInfo) => {
+  test.setTimeout(90_000);
+  const email = uniqueEmail('panel-dismissal');
+  await register(page, email, 'Panel Owner');
+  await waitForLiveConnection(page);
+  const accountTrigger = page.getByRole('button', {name: 'Account menu'});
+  const accountMenu = page.getByRole('menu');
+  const dismissAccountMenu = async () => {
+    // Click the page to the left of the menu (Material's transparent backdrop
+    // takes the click), not a menu item or the opening button.
+    await expect(page.locator('.cdk-overlay-backdrop-showing')).toBeVisible();
+    const box = await accountMenu.boundingBox();
+    if (!box) throw new Error('Account menu is missing its rendered bounds');
+    expect(box.x).toBeGreaterThan(1);
+    await page.mouse.click(box.x / 2, box.y + box.height / 2);
+    await expect(accountMenu).toBeHidden();
+    await expect(accountTrigger).toBeFocused();
+  };
+  await accountTrigger.click();
+  await expect(accountMenu).toBeVisible();
+  await dismissAccountMenu();
+
+  const token = await authenticatedToken(page.context(), email, 'panel-dismissal');
+  const created = await page.context().request.post(`${chatBase}/api/chat/groups`, {
+    headers: {Authorization: `${token.token_type} ${token.access_token}`}, data: {name: 'Panel dismissal group', member_ids: []},
+  });
+  expect(created.status()).toBe(201);
+  await reloadSession(page);
+  await waitForLiveConnection(page);
+  await page.getByRole('button', {name: 'Panel dismissal group', exact: true}).click();
+
+  const composer = page.getByRole('textbox', {name: 'Message', exact: true});
+  for (const viewport of [{width: 2560, height: 1440}, {width: 1440, height: 900}, {width: 1024, height: 900}, {width: 390, height: 844}]) {
+    await page.setViewportSize(viewport);
+    for (const theme of ['dark', 'light'] as const) {
+      await setTheme(page, theme);
+      for (const [kind, trigger, panel, inside] of [
+        ['settings', page.locator('.group-manage-trigger'), page.getByRole('region', {name: 'Group settings'}), 'Panel dismissal group'],
+        ['members', page.getByRole('button', {name: 'Show group member online status'}), page.getByRole('region', {name: 'Group members online status'}), 'Members'],
+      ] as const) {
+        await trigger.click();
+        await expect(panel).toBeVisible();
+        await panel.getByText(inside, {exact: true}).click();
+        await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+        await expect(panel).toBeInViewport();
+        await page.screenshot({path: testInfo.outputPath(`${kind}-open-${theme}-${viewport.width}.png`)});
+        await composer.click();
+        await expect(panel).toBeHidden();
+        await expect(composer).toBeFocused();
+        await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+        const {scrollWidth, clientWidth} = await page.evaluate(() => {
+          const {scrollWidth, clientWidth} = document.documentElement;
+          return {scrollWidth, clientWidth};
+        });
+        expect(scrollWidth).toBeLessThanOrEqual(clientWidth + 1);
+
+        await trigger.click();
+        await expect(panel).toBeVisible();
+        await accountTrigger.click();
+        await expect(accountMenu).toBeVisible();
+        await expect(panel).toBeHidden();
+        if (kind === 'members') await page.screenshot({path: testInfo.outputPath(`account-open-${theme}-${viewport.width}.png`)});
+        await dismissAccountMenu();
+      }
+    }
+  }
+  await accountTrigger.click();
+  await page.getByRole('menuitem', {name: 'Sign out'}).click();
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(accountTrigger).toHaveCount(0);
 });
 
 test('attributes group messages and system actions to their members', async ({browser}, testInfo) => {
@@ -7177,7 +7292,7 @@ test('attributes group messages and system actions to their members', async ({br
     await expect(member.locator('.person-option').filter({hasText: 'Attribution group'})).toBeVisible({timeout: 10_000});
     await waitForLiveConnection(member);
     await member.locator('.person-option').filter({hasText: 'Attribution group'}).click();
-    await expect(member.locator('.chat-presence')).toHaveText('1 members online', {timeout: 10_000});
+    await expect(member.locator('.chat-presence')).toHaveText('2 members online', {timeout: 10_000});
     await expect(member.getByText('Owner added Member to the group.', {exact: true})).toBeVisible();
     await owner.locator('.group-manager-heading').getByRole('button', {name: 'Close group settings'}).click();
     const systemMessages = async (page: Page, participant: 'actor' | 'recipient', theme: 'light' | 'dark', viewport: {width: number; height: number}, expectedCopy: readonly string[]): Promise<void> => {
@@ -7230,7 +7345,7 @@ test('attributes group messages and system actions to their members', async ({br
         await page.locator('.message-history').evaluate(element => { const scroller = element as HTMLElement; scroller.scrollTop = scroller.scrollHeight; });
         await page.screenshot({path: testInfo.outputPath(`group-system-messages-${participant}-${theme}-${viewport.width}-end.png`), fullPage: false});
     };
-    for (const viewport of [{width: 2560, height: 1440}, {width: 1440, height: 900}, {width: 1024, height: 900}, {width: 390, height: 844}]) {
+    for (const viewport of [{width: 2560, height: 1440}, {width: 1440, height: 900}, {width: 1024, height: 768}, {width: 390, height: 844}]) {
       for (const theme of ['light', 'dark'] as const) {
         await systemMessages(owner, 'actor', theme, viewport, ['Owner added Member to the group.']);
         await systemMessages(member, 'recipient', theme, viewport, ['Owner added Member to the group.']);
@@ -7302,9 +7417,14 @@ test('attributes group messages and system actions to their members', async ({br
 
     await setTheme(owner, 'light');
     await setTheme(member, 'dark');
-    await assertChatPresenceContrast(owner, 'light', '1 members online');
-    await assertChatPresenceContrast(member, 'dark', '1 members online');
+    await member.setViewportSize({width: 390, height: 844});
+    await assertChatPresenceContrast(owner, 'light', '2 members online');
+    await assertChatPresenceContrast(member, 'dark', '2 members online');
     for (const page of [owner, member]) {
+      await page.getByRole('button', {name: 'Show group member online status'}).click();
+      const panel = page.getByRole('region', {name: 'Group members online status'});
+      await expect(panel.locator('.group-presence-heading small')).toHaveText('2 members online');
+      await expect(panel.locator('.group-presence-state')).toHaveText(['Online', 'Online']);
       const viewport = await page.evaluate(() => ({scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth}));
       expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth + 1);
     }
@@ -7314,11 +7434,14 @@ test('attributes group messages and system actions to their members', async ({br
     // Finish all owner-side interactions before disconnecting it; the member view should then
     // converge from the already-verified online projection to the offline count.
     await ownerContext.close();
-    await expect(member.locator('.chat-presence')).toHaveText('0 members online', {timeout: 10_000});
-    await assertChatPresenceContrast(member, 'dark', '0 members online');
+    await assertChatPresenceContrast(member, 'dark', '1 member online');
+    const memberPanel = member.getByRole('region', {name: 'Group members online status'});
+    await expect(memberPanel.locator('.group-presence-heading small')).toHaveText('1 member online');
+    await expect(memberPanel.locator('.group-presence-state')).toHaveText(['Online', 'Offline']);
     await member.screenshot({path: testInfo.outputPath('group-attribution-dark-390-owner-offline.png'), fullPage: false});
     await setTheme(member, 'light');
-    await assertChatPresenceContrast(member, 'light', '0 members online');
+    await member.getByRole('button', {name: 'Show group member online status'}).click();
+    await assertChatPresenceContrast(member, 'light', '1 member online');
     await member.screenshot({path: testInfo.outputPath('group-attribution-light-390-owner-offline.png'), fullPage: false});
   } finally {
     await Promise.allSettled([ownerContext.close(), memberContext.close()]);
@@ -7549,6 +7672,7 @@ test('contains group member, message, and rail lists across the required viewpor
         for (const theme of ['dark', 'light'] as const) {
           await groupAdmin.setViewportSize(viewport);
           await setTheme(groupAdmin, theme);
+          await openGroupSettings(groupAdmin);
           const adminList = groupAdmin.locator('.group-members');
           const adminGapMetrics = await adminList.evaluate(list => {
             const scroller = list as HTMLElement;
@@ -9158,6 +9282,400 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
   }
 });
 
+test('formats selected messages and restores code after reload', async ({browser}, testInfo) => {
+  test.setTimeout(180_000);
+  const senderContext = await browser.newContext({viewport: {width: 1440, height: 900}});
+  const recipientContext = await browser.newContext({viewport: {width: 1440, height: 900}});
+  const sender = await senderContext.newPage();
+  const recipient = await recipientContext.newPage();
+  try {
+    const senderEmail = uniqueEmail('format-sender');
+    const recipientEmail = uniqueEmail('format-recipient');
+    await register(sender, senderEmail, 'Format sender');
+    await register(recipient, recipientEmail, 'Format recipient');
+    await Promise.all([waitForLiveConnection(sender), waitForLiveConnection(recipient)]);
+    await sender.getByPlaceholder('Name or email').fill(recipientEmail);
+    await sender.locator('.search-result').filter({hasText: recipientEmail}).click();
+    await recipient.locator('.person-option').filter({hasText: 'Format sender'}).click();
+    const input = sender.getByRole('textbox', {name: 'Message'});
+    await input.fill('hello *literal*');
+    await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.setSelectionRange(0, 5); });
+    await sender.getByRole('button', {name: 'Bold selection'}).click();
+    await input.press('Enter');
+    const delivered = recipient.locator('.message-bubble').filter({hasText: 'hello *literal*'});
+    await expect(delivered.locator('.message-bold')).toHaveText('hello');
+    await input.fill('line one\nhttps://example.test');
+    await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
+    await sender.getByRole('button', {name: 'Code selection'}).click();
+    await sender.getByRole('button', {name: 'Send message'}).click();
+    const code = recipient.locator('.message-bubble').filter({hasText: 'line one'});
+    await expect(code.locator('.message-code-block')).toHaveText('line one\nhttps://example.test');
+    await expect(code.getByRole('link')).toHaveCount(0);
+    await reloadSession(recipient);
+    await expect(code.locator('.message-code-block')).toHaveText('line one\nhttps://example.test');
+    for (const viewport of [{width: 1440, height: 900}, {width: 390, height: 844}]) {
+      await recipient.setViewportSize(viewport);
+      const bounds = await code.evaluate(element => {
+        const rect = element.getBoundingClientRect();
+        return {left: rect.left, right: rect.right, width: document.documentElement.clientWidth, overflow: document.documentElement.scrollWidth};
+      });
+      expect(bounds.left).toBeGreaterThanOrEqual(0);
+      expect(bounds.right).toBeLessThanOrEqual(bounds.width);
+      expect(bounds.overflow).toBeLessThanOrEqual(bounds.width);
+      await recipient.screenshot({path: testInfo.outputPath(`formatted-${viewport.width}.png`)});
+    }
+  } finally {
+    await senderContext.close();
+    await recipientContext.close();
+  }
+});
+
+test('preserves formatted links and exact code copy across direct and group chats', async ({browser}, testInfo) => {
+  test.setTimeout(240_000);
+  const desktop = {width: 1440, height: 900};
+  const senderContext = await browser.newContext({viewport: desktop});
+  const recipientContext = await browser.newContext({viewport: desktop});
+  const sender = await senderContext.newPage();
+  const recipient = await recipientContext.newPage();
+  try {
+    let order: {first: string; second: string; held?: string; secondDelivered: boolean; delivered: string[]} | undefined;
+    await sender.routeWebSocket('**/ws/v4?ticket=*', socket => {
+      const server = socket.connectToServer();
+      server.onMessage(message => {
+        if (typeof message !== 'string' || !order) { socket.send(message); return; }
+        let event: unknown;
+        try { event = JSON.parse(message); } catch { socket.send(message); return; }
+        if (!isRecord(event) || event.type !== 'message.accepted' || !isRecord(event.payload) || typeof event.payload.body !== 'string') { socket.send(message); return; }
+        if (event.payload.body.includes(order.first)) {
+          if (!order.secondDelivered) order.held = message;
+          else { socket.send(message); order.delivered.push('first'); }
+          return;
+        }
+        if (event.payload.body.includes(order.second)) {
+          socket.send(message);
+          order.delivered.push('second');
+          order.secondDelivered = true;
+          if (order.held) { socket.send(order.held); order.delivered.push('first'); order.held = undefined; }
+          return;
+        }
+        socket.send(message);
+      });
+    });
+    await recipientContext.grantPermissions(['clipboard-read', 'clipboard-write'], {origin: chatBase});
+    const senderEmail = uniqueEmail('format-regression-sender');
+    const recipientEmail = uniqueEmail('format-regression-recipient');
+    const groupName = 'Formatting regression group';
+    await register(sender, senderEmail, 'Format regression sender');
+    await register(recipient, recipientEmail, 'Format*`😀');
+    await Promise.all([waitForLiveConnection(sender), waitForLiveConnection(recipient)]);
+    const token = await authenticatedToken(senderContext, senderEmail, 'format-regression');
+    const recipientID = await userID(senderContext, token, recipientEmail);
+    const created = await senderContext.request.post(`${chatBase}/api/chat/groups`, {headers: {Authorization: `${token.token_type} ${token.access_token}`}, data: {name: groupName, member_ids: [recipientID]}});
+    expect(created.status()).toBe(201);
+    for (const page of [sender, recipient]) await reloadSession(page);
+    await sender.getByPlaceholder('Name or email').fill(recipientEmail);
+    await sender.locator('.search-result').filter({hasText: recipientEmail}).click();
+    await recipient.locator('.person-option').filter({hasText: 'Format regression sender'}).click();
+    const input = sender.getByRole('textbox', {name: 'Message'});
+    const expectProtectedDelimiters = async (value: string): Promise<void> => {
+      for (const index of [0, value.length - 1]) {
+        await input.evaluate((element: HTMLTextAreaElement, offset) => { element.focus(); element.setSelectionRange(offset, offset + 1); }, index);
+        await sender.getByRole('button', {name: 'Open emoji picker'}).click();
+        await sender.getByRole('button', {name: 'Insert Smiling face', exact: true}).click();
+        await expect(sender.locator('.send-status')).toContainText('cannot be edited');
+        await expect(input).toHaveValue(value);
+      }
+    };
+
+    for (const chat of ['direct', 'group'] as const) {
+      if (chat === 'group') {
+        await recipient.setViewportSize(desktop);
+        for (const page of [sender, recipient]) await page.locator('.person-option').filter({hasText: groupName}).click();
+      }
+      order = {first: `correlation-${chat}-first`, second: `correlation-${chat}-second`, secondDelivered: false, delivered: []};
+      for (const value of [order.first, order.second]) {
+        await input.fill(value);
+        await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
+        await sender.getByRole('button', {name: 'Bold selection'}).click();
+        await input.press('Enter');
+      }
+      await expect.poll(() => order?.delivered).toEqual(['second', 'first']);
+      for (const value of [order.first, order.second]) {
+        const bubble = sender.locator('.message-bubble').filter({hasText: value});
+        await expect(bubble.locator('.message-bold')).toHaveText(value);
+        await expect(bubble).not.toHaveClass(/message-pending/);
+      }
+      order = undefined;
+      await input.fill('one\ntwo');
+      await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
+      await sender.getByRole('button', {name: 'Bold selection'}).focus();
+      await sender.keyboard.press('Enter');
+      await expect(sender.locator('.send-status')).toContainText('cannot span multiple lines');
+      await expect(input).toHaveValue('one\ntwo');
+
+      const url = `https://example.test/a*b?chat=${chat}`;
+      const text = `${url} note 😀`;
+      await input.fill(text);
+      await input.evaluate((element: HTMLTextAreaElement) => { const start = element.value.indexOf('note'); element.focus(); element.setSelectionRange(start, start + 4); });
+      await sender.getByRole('button', {name: 'Bold selection'}).focus();
+      await sender.keyboard.press('Enter');
+      await input.press('Enter');
+      const linkMessage = recipient.locator('.message-bubble').filter({hasText: url});
+      const link = linkMessage.getByRole('link', {name: url, exact: true});
+      await expect(link).toHaveAttribute('href', url);
+      await expect(linkMessage.locator('.message-bold')).toHaveText('note');
+      await expect(linkMessage.locator('.message-emoji')).toHaveText('😀');
+
+      const inlineText = `inline-${chat}\\`;
+      await input.fill(inlineText);
+      await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
+      await sender.getByRole('button', {name: 'Code selection'}).click();
+      await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.setSelectionRange(2, 2); });
+      await sender.keyboard.insertText('`');
+      await expect(sender.locator('.send-status')).toContainText('backticks cannot be edited');
+      await expect(input).toHaveValue(`\`${inlineText}\``);
+      await expectProtectedDelimiters(`\`${inlineText}\``);
+      await sender.getByRole('button', {name: 'Send message'}).click();
+
+      const blockText = `block-${chat}\nend\\`;
+      await input.fill(blockText);
+      await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
+      await sender.getByRole('button', {name: 'Code selection'}).click();
+      await expectProtectedDelimiters(`\`\`\`${blockText}\`\`\``);
+      await sender.getByRole('button', {name: 'Send message'}).click();
+      const inlineEdits = [
+        {name: 'Bold selection', selector: '.message-bold', value: `newline-${chat}-bold`, delimiter: '**'},
+        {name: 'Italic selection', selector: '.message-italic', value: `newline-${chat}-italic`, delimiter: '*'},
+        {name: 'Code selection', selector: '.message-code', value: `newline-${chat}-code`, delimiter: '`'},
+      ];
+      for (const edit of inlineEdits) {
+        await input.fill(edit.value);
+        await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
+        await sender.getByRole('button', {name: edit.name}).click();
+        await expectProtectedDelimiters(`${edit.delimiter}${edit.value}${edit.delimiter}`);
+        await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.setSelectionRange(3, 3); });
+        await sender.keyboard.insertText('paste\nline');
+        await expect(sender.getByRole('status').filter({hasText: 'Inline formatting cannot contain line breaks.'})).toBeVisible();
+        await expect(input).toHaveValue(`${edit.delimiter}${edit.value}${edit.delimiter}`);
+        await sender.getByRole('button', {name: 'Send message'}).click();
+      }
+      await input.fill('a*b');
+      await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
+      await sender.getByRole('button', {name: 'Italic selection'}).click();
+      await expect(input).toHaveValue('*a\\*b*');
+      await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.setSelectionRange(2, 3); });
+      await input.press('Backspace');
+      await expect(sender.locator('.send-status')).toContainText('cannot be edited');
+      await expect(input).toHaveValue('*a\\*b*');
+      await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.setSelectionRange(2, 3); });
+      await sender.getByRole('button', {name: 'Open emoji picker'}).click();
+      await sender.getByRole('button', {name: 'Insert Smiling face', exact: true}).click();
+      await expect(input).toHaveValue('*a\\*b*');
+      await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
+      const replacement = `replace-${chat}-one\nreplace-${chat}-two`;
+      await sender.keyboard.insertText(replacement);
+      await expect(input).toHaveValue(replacement);
+      await sender.getByRole('button', {name: 'Send message'}).click();
+      const replacementMessage = recipient.locator('.message-bubble').filter({hasText: `replace-${chat}-one`});
+      await expect(replacementMessage.locator('p')).toHaveText(replacement);
+      await input.fill('ab');
+      await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
+      await sender.getByRole('button', {name: 'Italic selection'}).click();
+      await expect(input).toHaveValue('*ab*');
+      await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
+      await sender.keyboard.insertText('*abc\nx');
+      await expect(input).toHaveValue('\\*abc\nx');
+      await sender.getByRole('button', {name: 'Send message'}).click();
+      const sharedPrefix = recipient.locator('.message-bubble').filter({hasText: '*abc'});
+      await expect(sharedPrefix.locator('p')).toHaveText('*abc\nx');
+      await input.fill('hello @For');
+      await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
+      await sender.getByRole('button', {name: 'Italic selection'}).click();
+      await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.setSelectionRange(element.value.length - 1, element.value.length - 1); });
+      await sender.keyboard.insertText('m');
+      await sender.getByRole('option', {name: 'Format*`😀'}).click();
+      await expect(input).toHaveValue('*hello @Format\\*\\`😀 *');
+      await sender.getByRole('button', {name: 'Send message'}).click();
+      const mention = recipient.locator('.message-bubble').filter({hasText: 'hello @Format*`😀'});
+      await expect.poll(async () => (await mention.locator('.message-mention').allTextContents()).join('')).toBe('@Format*`😀');
+
+      await input.fill('hello @For');
+      await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
+      await sender.getByRole('button', {name: 'Code selection'}).click();
+      await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.setSelectionRange(element.value.length - 1, element.value.length - 1); });
+      await sender.keyboard.insertText('m');
+      await sender.getByRole('option', {name: 'Format*`😀'}).click();
+      await expect(sender.locator('.send-status')).toContainText('cannot be edited');
+      await expect(input).toHaveValue('`hello @Form`');
+      await input.fill('');
+      const inline = recipient.locator('.message-bubble').filter({hasText: `inline-${chat}`});
+      const block = recipient.locator('.message-bubble').filter({hasText: `block-${chat}`});
+      for (const phase of ['live', 'history']) {
+        if (phase === 'history') await reloadSession(recipient);
+        await expect(link).toHaveAttribute('href', url);
+        await expect(inline.locator('.message-code')).toHaveText(inlineText);
+        await expect(block.locator('.message-code-block')).toHaveText(blockText);
+        await expect(replacementMessage.locator('p')).toHaveText(replacement);
+        await expect(sharedPrefix.locator('p')).toHaveText('*abc\nx');
+        await expect.poll(async () => (await mention.locator('.message-mention').allTextContents()).join('')).toBe('@Format*`😀');
+        for (const edit of inlineEdits) await expect(recipient.locator('.message-bubble').filter({hasText: edit.value}).locator(edit.selector)).toHaveText(edit.value);
+        for (const [bubble, expected] of [[inline, inlineText], [block, blockText]] as const) {
+          const copy = bubble.getByRole('button', {name: 'Copy code'});
+          await copy.focus();
+          await recipient.keyboard.press('Enter');
+          await expect(recipient.getByRole('status').filter({hasText: 'Code copied.'})).toBeVisible();
+          expect(await recipient.evaluate(() => navigator.clipboard.readText())).toBe(expected);
+        }
+      }
+      for (const theme of ['light', 'dark'] as const) {
+        await setTheme(recipient, theme);
+        for (const viewport of [{width: 2560, height: 1440}, desktop, {width: 1024, height: 768}, {width: 390, height: 844}]) {
+          await recipient.setViewportSize(viewport);
+          await block.scrollIntoViewIfNeeded();
+          const copy = block.getByRole('button', {name: 'Copy code'});
+          await copy.focus();
+          await recipient.keyboard.press('Tab');
+          await recipient.keyboard.press('Shift+Tab');
+          await expect(copy).toBeFocused();
+          await expect(copy).toHaveCSS('outline-style', 'solid');
+          const bounds = await block.evaluate(element => {
+            const rect = element.getBoundingClientRect();
+            return {left: rect.left, right: rect.right, width: document.documentElement.clientWidth, overflow: document.documentElement.scrollWidth};
+          });
+          expect(bounds.left).toBeGreaterThanOrEqual(0);
+          expect(bounds.right).toBeLessThanOrEqual(bounds.width + 1);
+          expect(bounds.overflow).toBeLessThanOrEqual(bounds.width + 1);
+          await recipient.screenshot({path: testInfo.outputPath(`formatted-code-${chat}-${theme}-${viewport.width}.png`)});
+        }
+      }
+    }
+  } finally { await Promise.allSettled([senderContext.close(), recipientContext.close()]); }
+});
+
+test('opens ordinary HTTP links from live and reloaded direct and group messages without previews', async ({browser}, testInfo) => {
+  test.setTimeout(180_000);
+  const desktop = {width: 1440, height: 900};
+  const senderContext = await browser.newContext({viewport: desktop});
+  const recipientContext = await browser.newContext({viewport: desktop});
+  const sender = await senderContext.newPage();
+  const recipient = await recipientContext.newPage();
+  const senderEmail = uniqueEmail('link-sender');
+  const recipientEmail = uniqueEmail('link-recipient');
+  const groupName = 'Links acceptance group';
+  const destination = 'https://chat-link.example.test';
+  const destinationRequests: (string | undefined)[] = [];
+
+  try {
+    for (const context of [senderContext, recipientContext]) {
+      await context.route(`${destination}/**`, async route => {
+        destinationRequests.push(route.request().headers().referer);
+        await route.fulfill({contentType: 'text/html', body: '<title>Link destination</title>'});
+      });
+    }
+    await register(sender, senderEmail, 'Link sender');
+    await register(recipient, recipientEmail, 'Link recipient');
+    await Promise.all([waitForLiveConnection(sender), waitForLiveConnection(recipient)]);
+    await expect(recipient.locator('.message-link')).toHaveCount(0);
+    const token = await authenticatedToken(senderContext, senderEmail, 'link-sender');
+    const recipientID = await userID(senderContext, token, recipientEmail);
+    const created = await senderContext.request.post(`${chatBase}/api/chat/groups`, {
+      headers: {Authorization: `${token.token_type} ${token.access_token}`},
+      data: {name: groupName, member_ids: [recipientID]},
+    });
+    expect(created.status()).toBe(201);
+    for (const page of [sender, recipient]) {
+      await reloadSession(page);
+      await expect(page.locator('.person-option').filter({hasText: groupName})).toBeVisible();
+    }
+    await sender.getByPlaceholder('Name or email').fill(recipientEmail);
+    await sender.locator('.search-result').filter({hasText: recipientEmail}).click();
+    await recipient.locator('.person-option').filter({hasText: 'Link sender'}).click();
+
+    for (const chat of ['direct', 'group'] as const) {
+      if (chat === 'group') {
+        await recipient.setViewportSize(desktop);
+        for (const page of [sender, recipient]) await page.locator('.person-option').filter({hasText: groupName}).click();
+      }
+      const url = `${destination}/${chat}/${'longsegment'.repeat(13)}?x=1&y=2`;
+      const text = `😊 See (${url}). ftp://chat-link.example.test`;
+      const composer = sender.getByLabel('Message composer').getByRole('textbox', {name: 'Message'});
+      await expect(composer).toBeEnabled();
+      const sent = sender.locator('.message-bubble').filter({hasText: url});
+      const delivered = recipient.locator('.message-bubble').filter({hasText: url});
+      const link = delivered.getByRole('link', {name: url, exact: true});
+      await expect(link).toHaveCount(0);
+      await expect(recipient.getByLabel('Message composer').getByRole('textbox', {name: 'Message'})).toBeEnabled();
+      await composer.fill(text);
+      await composer.press('Enter');
+      await expect(sent.locator('p')).toHaveText(text);
+      await expect(sent.getByRole('link')).toHaveAttribute('href', url);
+      for (const phase of ['live', 'history']) {
+        if (phase === 'history') await reloadSession(recipient);
+        await expect(delivered.locator('p')).toHaveText(text);
+        await expect(delivered.getByRole('link')).toHaveCount(1);
+        await expect(link).toHaveAttribute('href', url);
+        await expect(link).toHaveAttribute('target', '_blank');
+        await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+        await expect(delivered.locator('img, iframe, video')).toHaveCount(0);
+      }
+      // Both selected-chat histories: light/dark × wide, desktop, medium, mobile.
+      for (const theme of ['light', 'dark'] as const) {
+        await setTheme(recipient, theme);
+        for (const viewport of [{width: 2560, height: 1440}, desktop, {width: 1024, height: 900}, {width: 390, height: 844}]) {
+          await recipient.setViewportSize(viewport);
+          await delivered.getByRole('button', {name: 'Reply to message'}).focus();
+          await recipient.keyboard.press('Tab');
+          await expect(link).toBeFocused();
+          await expect(link).toHaveCSS('outline-style', 'solid');
+          await expect(link).toHaveCSS('text-decoration-line', 'underline');
+          const contrast = await measureRenderedTextContrastAtSurface(link);
+          expect(contrast.ratio, `${chat}/${theme}/${viewport.width}: ${JSON.stringify(contrast)}`).toBeGreaterThanOrEqual(4.5);
+          const geometry = await link.evaluate(anchor => {
+            const bubble = anchor.closest('.message-bubble');
+            const history = anchor.closest('.message-history');
+            const composer = document.querySelector('.composer');
+            if (!bubble || !history || !composer) throw new Error('Expected selected conversation surfaces');
+            const frame = bubble.getBoundingClientRect();
+            const scroller = history.getBoundingClientRect();
+            const lines = [...anchor.getClientRects()];
+            return {
+              lines: lines.length,
+              inside: lines.every(line => line.left >= Math.max(0, frame.left, scroller.left) - 1
+                && line.right <= Math.min(innerWidth, frame.right, scroller.right) + 1
+                && line.top >= Math.max(frame.top, scroller.top) - 1
+                && line.bottom <= Math.min(frame.bottom, scroller.bottom, composer.getBoundingClientRect().top) + 1),
+              overflow: [document.documentElement, history, bubble].map(element => element.scrollWidth - element.clientWidth),
+            };
+          });
+          expect(geometry.inside, JSON.stringify({chat, theme, viewport, geometry})).toBe(true);
+          expect(Math.max(...geometry.overflow)).toBeLessThanOrEqual(1);
+          if (viewport.width === 390) expect(geometry.lines).toBeGreaterThan(1);
+          await recipient.screenshot({path: testInfo.outputPath(`chat-link-${chat}-${theme}-${viewport.width}.png`)});
+        }
+      }
+      expect(destinationRequests).toHaveLength(chat === 'direct' ? 0 : 2);
+      const [popup] = await Promise.all([recipientContext.waitForEvent('page'), recipient.keyboard.press('Enter')]);
+      await expect(popup).toHaveURL(url);
+      await expect(popup).toHaveTitle('Link destination');
+      expect(await popup.evaluate(() => ({noOpener: window.opener === null, referrer: document.referrer})))
+        .toEqual({noOpener: true, referrer: ''});
+      expect(destinationRequests).toHaveLength(chat === 'direct' ? 1 : 3);
+      expect(destinationRequests.every(referer => referer === undefined)).toBe(true);
+      await popup.close();
+      const [pointerPopup] = await Promise.all([recipientContext.waitForEvent('page'), link.click()]);
+      await expect(pointerPopup).toHaveURL(url);
+      await expect(pointerPopup).toHaveTitle('Link destination');
+      expect(await pointerPopup.evaluate(() => ({noOpener: window.opener === null, referrer: document.referrer})))
+        .toEqual({noOpener: true, referrer: ''});
+      expect(destinationRequests).toHaveLength(chat === 'direct' ? 2 : 4);
+      expect(destinationRequests.every(referer => referer === undefined)).toBe(true);
+      await pointerPopup.close();
+     }
+  } finally {
+    await Promise.allSettled([senderContext.close(), recipientContext.close()]);
+  }
+});
+
 test('offers chat-scoped @mentions and renders only selected mentions in direct and group messages', async ({browser}, testInfo) => {
   test.setTimeout(180_000);
   const users = [
@@ -9167,8 +9685,22 @@ test('offers chat-scoped @mentions and renders only selected mentions in direct 
   ];
   const contexts = await Promise.all(users.map(() => browser.newContext({viewport: {width: 1440, height: 900}})));
   const pages = await Promise.all(contexts.map(context => context.newPage()));
-  const [owner, bob, charlie] = pages;
-  if (!owner || !bob || !charlie) throw new Error('Mention browser pages were not created');
+  const [owner, initialBob, charlie] = pages;
+  if (!owner || !initialBob || !charlie) throw new Error('Mention browser pages were not created');
+  let bob = initialBob;
+  const offlineReplayBody = '@Mention Bob offline mention replay';
+  let bobReplayMentions: unknown;
+  const observeBobSocket = (page: Page) => page.on('websocket', socket => {
+    if (new URL(socket.url()).pathname !== '/ws/v4') return;
+    socket.on('framereceived', frame => {
+      if (typeof frame.payload !== 'string') return;
+      try {
+        const event = JSON.parse(frame.payload);
+        if (event.type === 'message.created' && event.payload?.body === offlineReplayBody) bobReplayMentions = event.payload.mentions;
+      } catch { /* Ignore unrelated frames. */ }
+    });
+  });
+  observeBobSocket(bob);
   await installNotificationStubs(charlie);
 
   try {
@@ -9281,7 +9813,9 @@ test('offers chat-scoped @mentions and renders only selected mentions in direct 
     }
     await owner.setViewportSize({width: 1440, height: 900});
     await setTheme(owner, 'dark');
-    await composer.fill(`${await composer.inputValue()}hello from a selected mention`);
+    await composer.focus();
+    await composer.press('End');
+    await composer.pressSequentially('hello from a selected mention');
     await owner.getByRole('button', {name: 'Send message'}).click();
     const directMessage = owner.locator('.message-bubble').filter({hasText: 'hello from a selected mention'}).last();
     await expect(directMessage.locator('.message-mention')).toHaveText(`@${users[1].name}`);
@@ -9350,26 +9884,32 @@ test('offers chat-scoped @mentions and renders only selected mentions in direct 
     await expect(plainDirect.locator('.message-mention')).toHaveCount(0);
     await expect(bob.locator('.message-bubble').filter({hasText: 'plain @not-a-member text'}).last().locator('.message-mention')).toHaveCount(0);
 
-    // A mentioned recipient disconnected before send receives the persisted
-    // message on reconnect, with the normal unread cursor behavior.
-    await bob.setViewportSize({width: 390, height: 844});
-    await bob.getByRole('button', {name: 'Back to chats'}).click();
-    await bob.getByRole('button', {name: 'Account menu'}).click();
-  await bob.getByRole('menuitem', {name: 'Profile'}).click();
-    await expect(bob.getByRole('heading', {name: 'Profile'})).toBeVisible();
+    // Close the recipient page and wait for the sender's server-backed
+    // presence state to become offline before sending the replay-only message.
+    await bob.close();
+    await expect(owner.locator('.chat-presence')).toHaveText('Offline', {timeout: 10_000});
     await owner.setViewportSize({width: 1440, height: 900});
     await composer.fill('@Bo');
     await expect(picker.getByRole('option')).toHaveText([users[1].name]);
     await composer.press('ArrowDown');
     await composer.press('Enter');
     await expect(composer).toHaveValue(`@${users[1].name} `);
-    await composer.fill(`${await composer.inputValue()}offline mention replay`);
+    await composer.pressSequentially('offline mention replay');
     await owner.getByRole('button', {name: 'Send message'}).click();
-    await bob.getByRole('link', {name: 'Back to chats'}).click();
+    const offlineReplayMessage = owner.locator('.message-bubble').filter({hasText: 'offline mention replay'}).last();
+    await expect(offlineReplayMessage.locator('.message-mention')).toHaveText(`@${users[1].name}`);
+    bob = await contexts[1].newPage();
+    bobReplayMentions = undefined;
+    observeBobSocket(bob);
+    // Keep the recipient conversation unselected so replay is observed before
+    // history selection can advance the read cursor.
+    await bob.addInitScript(() => localStorage.removeItem('zwei_selected_conversation'));
+    await bob.goto(`${chatBase}/home`);
     await waitForLiveConnection(bob);
     const bobDirectRow = bob.locator('.person-option').filter({hasText: users[0].name});
     await expect(bobDirectRow.locator('.unread-count')).toBeVisible({timeout: 10_000});
     expect(Number(await bobDirectRow.locator('.unread-count').textContent())).toBeGreaterThan(0);
+    await expect.poll(() => bobReplayMentions).toEqual([{user_id: bobID, start: 0, end: `@${users[1].name}`.length}]);
     await bobDirectRow.click();
     await expect(bob.locator('.message-bubble').filter({hasText: 'offline mention replay'}).last().locator('.message-mention')).toHaveText(`@${users[1].name}`);
 
@@ -9379,7 +9919,6 @@ test('offers chat-scoped @mentions and renders only selected mentions in direct 
     const ownerGroup = owner.locator('.person-option').filter({hasText: 'Mention acceptance group'});
     await expect(ownerGroup).toBeVisible({timeout: 10_000});
     await ownerGroup.click();
-    await bob.getByRole('button', {name: 'Back to chats'}).click();
     for (const page of [bob, charlie]) {
       const group = page.locator('.person-option').filter({hasText: 'Mention acceptance group'});
       await group.click();
@@ -9391,7 +9930,7 @@ test('offers chat-scoped @mentions and renders only selected mentions in direct 
     await expect(groupPicker.getByRole('option')).toHaveText([users[1].name]);
     await groupComposer.press('Enter');
     await expect(selectedMentionChips).toHaveText([users[1].name]);
-    await groupComposer.fill(`${await groupComposer.inputValue()}@Ch`);
+    await groupComposer.pressSequentially('@Ch');
     await expect(groupPicker.getByRole('option')).toHaveText([users[2].name]);
     await groupComposer.press('Enter');
     await expect(groupComposer).toHaveValue(`@${users[1].name} @${users[2].name} `);
@@ -9421,25 +9960,25 @@ test('offers chat-scoped @mentions and renders only selected mentions in direct 
 
     await owner.setViewportSize({width: 1440, height: 900});
     await setTheme(owner, 'dark');
-    await groupComposer.fill(`${await groupComposer.inputValue()}two-selected mentions verified`);
+    await groupComposer.pressSequentially('two-selected mentions verified');
     await owner.getByRole('button', {name: 'Send message'}).click();
     const multiMentionMessage = owner.locator('.message-bubble').filter({hasText: 'two-selected mentions verified'}).last();
     const expectedMentionText = [`@${users[1].name}`, `@${users[2].name}`];
     await expect(multiMentionMessage.locator('.message-mention')).toHaveText(expectedMentionText);
     await expect(bob.locator('.message-bubble').filter({hasText: 'two-selected mentions verified'}).last().locator('.message-mention')).toHaveText(expectedMentionText);
     await expect(charlie.locator('.message-bubble').filter({hasText: 'two-selected mentions verified'}).last().locator('.message-mention')).toHaveText(expectedMentionText);
-    await expect(owner.locator('.chat-presence')).toContainText(/members online/);
+    await expect(owner.locator('.chat-presence')).toHaveText(/^\d+ members? online$/);
     await expect(owner.locator('.send-status')).toHaveCount(0);
 
     await groupComposer.fill('@Bo');
     await groupComposer.press('Enter');
     await expect(groupComposer).toHaveValue(`@${users[1].name} `);
-    await groupComposer.fill(`${await groupComposer.inputValue()}@Bo`);
+    await groupComposer.pressSequentially('@Bo');
     await expect(groupPicker.getByRole('option')).toHaveText([users[1].name]);
     await groupComposer.press('Enter');
     await expect(groupComposer).toHaveValue(`@${users[1].name} @${users[1].name} `);
     await expect(selectedMentionChips).toHaveText([users[1].name, users[1].name]);
-    await groupComposer.fill(`${await groupComposer.inputValue()}repeated group mention`);
+    await groupComposer.pressSequentially('repeated group mention');
     await owner.getByRole('button', {name: 'Send message'}).click();
     const repeatedMentionMessage = owner.locator('.message-bubble').filter({hasText: 'repeated group mention'}).last();
     const expectedRepeatedMentions = [`@${users[1].name}`, `@${users[1].name}`];
@@ -9500,10 +10039,10 @@ test('offers chat-scoped @mentions and renders only selected mentions in direct 
     await charlieNotificationMode.click();
     await expect(charlieNotificationMode).toHaveAttribute('aria-checked', 'true');
     await charlie.getByRole('link', {name: 'Back to chats'}).click();
-    await expect(charlie.locator('.chat-presence')).toHaveText(/members online/, {timeout: 10_000});
+    await expect(charlie.locator('.chat-presence')).toHaveText(/^\d+ members? online$/, {timeout: 10_000});
     await charlie.evaluate(() => Object.defineProperty(document, 'hasFocus', {configurable: true, value: () => false}));
 
-    await groupComposer.fill(`${await groupComposer.inputValue()}group mention delivery`);
+    await groupComposer.pressSequentially('group mention delivery');
     await owner.getByRole('button', {name: 'Send message'}).click();
     await expect(owner.locator('.message-bubble').filter({hasText: 'group mention delivery'}).last().locator('.message-mention')).toHaveText(`@${users[2].name}`);
     const charlieMessage = charlie.locator('.message-bubble').filter({hasText: 'group mention delivery'}).last();
@@ -9564,7 +10103,7 @@ test('offers chat-scoped @mentions and renders only selected mentions in direct 
     await groupComposer.press('ArrowDown');
     await groupComposer.press('Enter');
     await expect(groupComposer).toHaveValue(`@${users[1].name} `);
-    await groupComposer.fill(`${await groupComposer.inputValue()}offline group mention replay`);
+    await groupComposer.pressSequentially('offline group mention replay');
     await owner.getByRole('button', {name: 'Send message'}).click();
     await bob.getByRole('link', {name: 'Back to chats'}).click();
     await waitForLiveConnection(bob);

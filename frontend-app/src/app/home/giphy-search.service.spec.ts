@@ -38,14 +38,14 @@ describe('GiphySearchService', () => {
             ],
         });
         auth = TestBed.inject(AuthService);
-        auth.acceptToken({browser_id: 'browser', generation: 'one', token_type: 'Bearer', access_token: accessToken('first'), expires_in: 3600});
+        auth.token.next({token_type: 'Bearer', access_token: accessToken('first'), expires_in: Date.now() + 3600_000});
         service = TestBed.inject(GiphySearchService);
         http = TestBed.inject(HttpTestingController);
     });
 
     afterEach(() => {
         http.verify();
-        localStorage.removeItem('zwei.intended-session');
+        localStorage.removeItem('zwei.auth.v3.session:https://auth.localhost');
         vi.unstubAllGlobals();
         vi.restoreAllMocks();
     });
@@ -209,7 +209,7 @@ describe('GiphySearchService', () => {
         service.search('first').subscribe();
         grantKey();
         await flushFetch();
-        auth.acceptToken({browser_id: 'browser', generation: 'one', token_type: 'Bearer', access_token: accessToken('replacement'), expires_in: 3600});
+        auth.token.next({token_type: 'Bearer', access_token: accessToken('replacement'), expires_in: Date.now() + 3600_000});
         service.search('after-change').subscribe();
         const request = http.expectOne(KEY_URL);
         expect(request.request.headers.get('Authorization')).toBe(`Bearer ${accessToken('replacement')}`);
@@ -233,7 +233,7 @@ describe('GiphySearchService', () => {
         expect(staleError).toBe('GIPHY search was interrupted. Try again.');
         expect(staleSearchCompleted).toBe(false);
 
-        auth.acceptToken({browser_id: 'browser', generation: 'one', token_type: 'Bearer', access_token: accessToken('new-account'), expires_in: 3600});
+        auth.token.next({token_type: 'Bearer', access_token: accessToken('new-account'), expires_in: Date.now() + 3600_000});
         service.search('after-login').subscribe();
         const freshGrant = http.expectOne(KEY_URL);
         expect(freshGrant.request.headers.get('Authorization')).toBe(`Bearer ${accessToken('new-account')}`);

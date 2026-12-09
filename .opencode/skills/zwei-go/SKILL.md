@@ -56,3 +56,7 @@ make exec auth sh -lc 'go test -race ./services/...'
 ```
 
 GitHub-hosted CI runs Go formatting, vet, and race tests directly on runners with PostgreSQL/Redis supplied by Compose. The security workflow runs `go mod verify` and the pinned `govulncheck`. Do not add a tool to the repository merely to silence a finding; fix the design or document a justified suppression.
+
+## Documentation policy
+
+Store every non-README guide, runbook, plan, spec, ADR, decision note, review, handoff, and other documentation only under ignored repository-root `.local/`. Keep only operational agent/skill workflow files in `.opencode/agents/` and `.opencode/skills/`; keep them procedural and point to `.local/` for all other documentation. Never store secrets in `.local/`.

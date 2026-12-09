@@ -36,6 +36,8 @@
 .search-result zwei-icon { color: var(--chat-accent); }
 .message-bubble { background-color: var(--chat-surface-raised); }
 .message-bubble p { color: var(--chat-text-strong); }
+.message-link { color: inherit; overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: .15em; }
+.message-link:focus-visible { outline: 3px solid var(--zwei-focus); outline-offset: 2px; }
 .composer { border-color: var(--chat-line-strong); background-color: var(--chat-surface-control); }
 .composer ::ng-deep textarea, .composer ::ng-deep .mdc-floating-label { color: var(--chat-text-strong) !important; }
 .composer ::ng-deep textarea::placeholder { color: var(--chat-placeholder) !important; opacity: 1 !important; }
@@ -128,9 +130,20 @@
 
 .chat-header { border-bottom: 1px solid var(--chat-line); background: var(--chat-surface); }
 .composer { border: 1px solid var(--chat-line-strong); }
+.message-bold { font-weight: 700; }
+.message-italic { font-style: italic; }
+.message-code { font-family: monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--chat-surface-control); border-radius: 4px; padding: 2px 4px; }
+.message-code-block { display: block; max-width: 100%; }
+.copy-code { margin-inline-start: 4px; }
+.copy-code:focus-visible { outline: 3px solid var(--zwei-focus); outline-offset: 2px; }
+.copy-code-status { align-self: center; margin: 0 12px; }
+.composer { flex-wrap: wrap; }
+.format-toolbar { display: flex; flex-basis: 100%; gap: 4px; padding: 2px 6px 0; }
+.format-toolbar button { min-width: 32px; min-height: 28px; color: inherit; background: transparent; border: 1px solid var(--chat-line-strong); border-radius: 6px; cursor: pointer; }
+.composer mat-form-field { min-width: 0; }
 
 
-.chat-panel > .group-manager { bottom: 88px; max-height: calc(100dvh - 168px); display: flex; min-height: 0; flex-direction: column; overflow: hidden; }
+.chat-panel > .group-manager { bottom: 118px; max-height: calc(100dvh - 168px); display: flex; min-height: 0; flex-direction: column; overflow: hidden; }
 .chat-panel > .group-manager .group-manager-heading { position: relative; z-index: 1; flex: 0 0 auto; }
 .chat-panel > .group-manager .group-settings-panel { min-height: 0; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; }
 :host-context(.light-theme) .chat-panel > .group-manager .group-manager-heading strong, :host-context(.light-theme) .chat-panel > .group-manager .group-settings-section h3, :host-context(.light-theme) .chat-panel > .group-manager .group-settings-section label, :host-context(.light-theme) .chat-panel > .group-manager .group-member-results strong { color:#172033; }

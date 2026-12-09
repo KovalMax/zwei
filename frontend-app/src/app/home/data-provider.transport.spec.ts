@@ -139,6 +139,21 @@ describe('DataProviderService transport', () => {
         expect(received.filter(event => event.type === 'message.created')).toHaveLength(1);
     });
 
+    it('sends formatted commands with the marker and rejects malformed or legacy-marker combinations', () => {
+        service.getObservable().subscribe();
+        const socket = requestTicket('formatted');
+        open(socket.config);
+        socket.socket.emit({version: WEBSOCKET_PROTOCOL_VERSION, type: 'presence.snapshot', payload: {user_ids: []}});
+        const command = {type: 'message.formatted.send' as const, request_id: 'r', payload: {conversation_id: 'c', client_message_id: 'm', body: '**hello**', content_type: 'text' as const, body_format: 'basic_v1' as const}};
+        expect(service.send(command)).toBe(true);
+        expect(socket.socket.sent.at(-1)).toEqual({...command, version: WEBSOCKET_PROTOCOL_VERSION});
+        expect(service.send({...command, payload: {...command.payload, body_format: 'unknown'}} as never)).toBe(false);
+        expect(service.send({...command, type: 'message.send'} as never)).toBe(false);
+        const reply = {...command, type: 'message.formatted.reply.send' as const, payload: {...command.payload, reply_to_message_id: '00000000-0000-4000-8000-000000000001'}};
+        expect(service.send(reply)).toBe(true);
+        expect(service.send({...reply, payload: {...reply.payload, reply_to_message_id: 'invalid'}})).toBe(false);
+    });
+
     it('sends reply commands and rejects malformed reply targets on send and receive', () => {
         const received: MessageSocketEvent[] = [];
         service.getObservable().subscribe(event => received.push(event));

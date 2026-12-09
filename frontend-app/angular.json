@@ -42,7 +42,8 @@
                             },
                             "fonts": false
                         },
-                        "scripts": []
+                        "scripts": [],
+                        "define": {}
                     },
                     "configurations": {
                         "development": {},
@@ -81,9 +82,18 @@
                                 }
                             ]
                         },
+                        "auth-v3": {},
                         "e2e": {
                             "fileReplacements": [
                                 {"replace": "src/environments/environment.ts", "with": "src/environments/environment.e2e.ts"}
+                            ],
+                            "serviceWorker": "ngsw-config.json",
+                            "optimization": false,
+                            "sourceMap": true
+                        },
+                        "e2e-auth-v3": {
+                            "fileReplacements": [
+                                {"replace": "src/environments/environment.ts", "with": "src/environments/environment.e2e-auth-v3.ts"}
                             ],
                             "serviceWorker": "ngsw-config.json",
                             "optimization": false,
@@ -100,6 +110,9 @@
                     "configurations": {
                         "e2e": {
                             "buildTarget": "messenger:build:e2e"
+                        },
+                        "e2e-auth-v3": {
+                            "buildTarget": "messenger:build:e2e-auth-v3,auth-v3"
                         },
                         "production": {
                             "buildTarget": "messenger:build:production"

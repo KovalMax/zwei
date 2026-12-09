@@ -24,4 +24,9 @@ describe('message mentions', () => {
         expect(updateMentionRanges('Say @Alice', 'Say more @Alice', mention)).toEqual([{userId: 'alice', start: 9, end: 15}]);
         expect(updateMentionRanges('Say @Alice', 'Say @Ally', mention)).toEqual([]);
     });
+
+    it('does not retain an old mention when the whole selection is replaced with shared text', () => {
+        const mention = [{userId: 'alice', start: 0, end: 6}];
+        expect(updateMentionRanges('@Alice x', '@Alice\nnew', mention, {start: 0, oldEnd: 8})).toEqual([]);
+    });
 });

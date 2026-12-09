@@ -36,9 +36,9 @@ async function register(page: Page, email: string, name: string): Promise<void> 
   await page.locator('[formControlName="nickName"]').fill(name);
   await page.locator('[formControlName="password"]').fill(password);
   await page.locator('[formControlName="confirmPassword"]').fill(password);
-  const response = page.waitForResponse(item => item.url().endsWith('/api/auth/v2/register') && item.request().method() === 'POST');
+  const response = page.waitForResponse(item => item.url().endsWith('/api/auth/v3/register/invitation') && item.request().method() === 'POST');
   await page.getByRole('button', {name: 'Create account'}).click();
-  expect((await response).status()).toBe(201);
+  expect((await response).status()).toBe(200);
   await expect(page).toHaveURL(/\/home$/);
 }
 
@@ -366,7 +366,7 @@ test('loads 26 shared groups by pages and keeps the rail contained across theme/
     expect(ownerTwoTargetID).toBe(ownerOneTargetID);
     // Keep creation out of the first-page UI; outbox notifications can still
     // be published after reconnect, so the new socket filters those below.
-    const targetBinding = await target.evaluate(() => localStorage.getItem('zwei.intended-session'));
+    const targetBinding = await target.evaluate(() => localStorage.getItem('zwei.auth.v3.session:https://auth.localhost'));
     await target.close();
     const [firstOwnerGroups, secondOwnerGroups] = await Promise.all([
       createGroups(ownerOne, ownerOneToken, ownerOneTargetID, 'One'),

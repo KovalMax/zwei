@@ -39,7 +39,7 @@ var accountTemplate = template.Must(template.New("account").Funcs(template.FuncM
 }).Parse(accountHTML))
 
 type accountMessage struct {
-	Subject, Heading, Action, Greeting, Purpose, Expiry, Detail, Link string
+	Subject, Heading, Action, Greeting, Purpose, Expiry, Detail, Link, Code string
 }
 
 const expiresIn72Hours = "This link expires in 72 hours."
@@ -52,7 +52,11 @@ func greeting(displayName string) string {
 }
 
 func (m accountMessage) plain() string {
-	body := m.Greeting + "\n\n" + m.Purpose + "\n\n" + m.Action + ":\n" + m.Link + "\n\n" + m.Expiry
+	action := m.Action + ":\n" + m.Link
+	if m.Code != "" {
+		action = m.Action + ":\n" + m.Code
+	}
+	body := m.Greeting + "\n\n" + m.Purpose + "\n\n" + action + "\n\n" + m.Expiry
 	if m.Detail != "" {
 		body += " " + m.Detail
 	}

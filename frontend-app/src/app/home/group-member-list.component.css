@@ -1,5 +1,5 @@
 :host { display: block; min-width: 0; }
-.group-members { display: grid; box-sizing: border-box; max-height: 336px; gap: 14.5px; margin: 0; padding: 0 4px 14px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; list-style: none; }
+.group-members { display: grid; box-sizing: border-box; max-height: 290px; gap: 14.5px; margin: 0; padding: 0 4px 14px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; list-style: none; }
 .group-members li { display: flex; box-sizing: border-box; height: auto; min-height: 0; flex-shrink: 0; flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 8px; border: 1px solid var(--chat-call-control-border); border-radius: var(--zwei-radius-control); background: var(--chat-surface-raised); }
 .group-members li:has(.member-action-button) { min-height: 56px; }
 .group-members li:not(:has(.member-action-button)) { min-height: 50px; }
@@ -22,7 +22,7 @@
 .member-action-button zwei-icon { width: 20px; height: 20px; flex-basis: 20px; }
 @media (prefers-reduced-motion: reduce) { .member-action-button { scroll-behavior: auto; transition: none; animation: none; } }
 @media (max-width: 760px) {
-    .group-members { max-height: 252px; margin: 10px 0; }
+    .group-members { max-height: 224px; margin: 10px 0; }
     .group-members { row-gap: 18px; }
     .group-members li:not(:has(.member-action-button)) .member-identity { width: fit-content; max-width: 100%; flex: 0 1 auto; }
 }

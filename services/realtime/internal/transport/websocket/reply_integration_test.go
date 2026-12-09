@@ -108,7 +108,7 @@ func TestReplyWebSocketIntegration(t *testing.T) {
 		}
 		return e
 	}
-	send(`{"version":4,"type":"message.reply.send","request_id":"req-1","payload":{"conversation_id":"` + conv.String() + `","client_message_id":"client-1","body":"reply","content_type":"text","reply_to_message_id":"` + target.ID.String() + `"}}`)
+	send(`{"version":4,"type":"message.formatted.reply.send","request_id":"req-1","payload":{"conversation_id":"` + conv.String() + `","client_message_id":"client-1","body":"**reply**","body_format":"basic_v1","content_type":"text","reply_to_message_id":"` + target.ID.String() + `"}}`)
 	accepted := read(source)
 	live := read(recipient)
 	var am, lm messaging.Message
@@ -118,7 +118,7 @@ func TestReplyWebSocketIntegration(t *testing.T) {
 	if err = json.Unmarshal(live.Payload, &lm); err != nil {
 		t.Fatal(err)
 	}
-	if accepted.Type != "message.accepted" || accepted.RequestID != "req-1" || live.Type != "message.created" || am.ID != lm.ID || am.ClientMessageID != "client-1" || am.ReplyToMessageID == nil || lm.ReplyToMessageID == nil || *am.ReplyToMessageID != target.ID || *lm.ReplyToMessageID != target.ID {
+	if accepted.Type != "message.accepted" || accepted.RequestID != "req-1" || live.Type != "message.created" || am.ID != lm.ID || am.ClientMessageID != "client-1" || am.BodyFormat != "basic_v1" || lm.BodyFormat != "basic_v1" || am.Body != "**reply**" || am.ReplyToMessageID == nil || lm.ReplyToMessageID == nil || *am.ReplyToMessageID != target.ID || *lm.ReplyToMessageID != target.ID {
 		t.Fatalf("accepted=%+v live=%+v am=%+v lm=%+v", accepted, live, am, lm)
 	}
 	for _, test := range []struct{ name, command, clientID, target string }{

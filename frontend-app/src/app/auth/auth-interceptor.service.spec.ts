@@ -4,7 +4,6 @@ import {BehaviorSubject, of, Subject, throwError} from 'rxjs';
 
 import {AuthInterceptorService, SKIP_AUTH_INTERCEPTOR} from './auth-interceptor.service';
 import {AuthService} from './auth.service';
-import {AuthCookieLockService} from './auth-cookie-lock.service';
 
 describe('AuthInterceptorService connectivity confirmation', () => {
     const pwa = {confirmNetworkResponse: vi.fn()};
@@ -18,7 +17,7 @@ describe('AuthInterceptorService connectivity confirmation', () => {
         navigate: vi.fn().mockResolvedValue(true),
         parseUrl: (url: string) => urlSerializer.parse(url),
     };
-    const host = {authEndpoint: vi.fn(() => 'https://chat.localhost/api/auth/refresh'), browserSessionEndpoint: (kind: string) => `https://chat.localhost/api/auth/v2/${kind}`};
+    const host = {authEndpoint: vi.fn(() => 'https://chat.localhost/api/auth/refresh'), browserSessionEndpoint: (kind: string) => `https://chat.localhost/api/auth/v3/${kind}`, isAdminHost: () => false};
     let interceptor: AuthInterceptorService;
 
     beforeEach(() => {
@@ -28,7 +27,7 @@ describe('AuthInterceptorService connectivity confirmation', () => {
     });
 
     afterEach(() => {
-        localStorage.removeItem('zwei.intended-session');
+        localStorage.removeItem('zwei.auth.v3.session:https://auth.localhost');
         vi.unstubAllGlobals();
     });
 
@@ -81,6 +80,33 @@ describe('AuthInterceptorService connectivity confirmation', () => {
         expect(auth.logout).not.toHaveBeenCalled();
         expect(router.navigate).not.toHaveBeenCalled();
         expect(receivedError).toBe(unauthorized);
+    });
+
+    it('passes code endpoints through without session renewal or logout on invalid codes', () => {
+        const token = new BehaviorSubject({token_type: 'Bearer', access_token: 'old', expires_in: 1});
+        const logout = vi.fn();
+        const restore = vi.fn();
+        const instance = new AuthInterceptorService({token, restore, logout} as never, router as never, pwa as never, host as never);
+        for (const kind of ['login/code/availability', 'login/code/request', 'login/code/verify', 'login/code/fence', 'login/code/restart']) {
+            const request = new HttpRequest('POST', `https://chat.localhost/api/auth/v3/${kind}`, {});
+            const handler = {handle: vi.fn().mockReturnValue(throwError(() => new HttpErrorResponse({status: 401})))};
+            instance.intercept(request, handler).subscribe({error: () => {}});
+            expect(handler.handle).toHaveBeenCalledWith(request);
+        }
+        expect(restore).not.toHaveBeenCalled();
+        expect(logout).not.toHaveBeenCalled();
+    });
+
+    it('does not attach or renew a session for the public availability GET', () => {
+        const token = new BehaviorSubject({token_type: 'Bearer', access_token: 'old', expires_in: 1});
+        const restore = vi.fn();
+        const instance = new AuthInterceptorService({token, restore, logout: vi.fn()} as never, router as never, pwa as never, host as never);
+        const request = new HttpRequest('GET', 'https://chat.localhost/api/auth/v3/login/code/availability', {withCredentials: true});
+        const handler = {handle: vi.fn().mockReturnValue(of(new HttpResponse({status: 200})))};
+        instance.intercept(request, handler).subscribe();
+        expect(handler.handle).toHaveBeenCalledWith(request);
+        expect(request.headers.has('Authorization')).toBe(false);
+        expect(restore).not.toHaveBeenCalled();
     });
 
     it('renews before sending an expired-token mutation without replaying it', () => {
@@ -147,35 +173,4 @@ describe('AuthInterceptorService connectivity confirmation', () => {
         expect(router.navigate).toHaveBeenCalledWith(['/login']);
     });
 
-    it('removes the rejected session binding so a reload cannot restore it', () => {
-        vi.stubGlobal('navigator', {});
-        const service = new AuthService({} as never, host as never, {run: (work: () => unknown) => work()} as AuthCookieLockService);
-        const access_token = `header.${btoa(JSON.stringify({sub: 'a'}))}.signature`;
-        service.acceptToken({browser_id: 'browser', generation: 'one', token_type: 'Bearer', access_token, expires_in: 900});
-        const instance = new AuthInterceptorService(service, router as never, pwa as never, host as never);
-        instance.intercept(new HttpRequest('GET', '/api/home'), {handle: () => throwError(() => new HttpErrorResponse({status: 401}))}).subscribe({error: () => undefined});
-        expect(localStorage.getItem('zwei.intended-session')).toBeNull();
-        const reloaded = new AuthService({} as never, host as never, new AuthCookieLockService());
-        reloaded.restore().subscribe(value => expect(value).toBeNull());
-        service.ngOnDestroy();
-        reloaded.ngOnDestroy();
-        vi.unstubAllGlobals();
-    });
-
-    it('does not remove a newer binding when the old request is rejected', () => {
-        vi.stubGlobal('navigator', {});
-        const service = new AuthService({} as never, host as never, {run: (work: () => unknown) => work()} as AuthCookieLockService);
-        const access_token = `header.${btoa(JSON.stringify({sub: 'a'}))}.signature`;
-        service.acceptToken({browser_id: 'browser', generation: 'one', token_type: 'Bearer', access_token, expires_in: 900});
-        const response = new Subject<HttpResponse<unknown>>();
-        const instance = new AuthInterceptorService(service, router as never, pwa as never, host as never);
-        instance.intercept(new HttpRequest('GET', '/api/home'), {handle: () => response}).subscribe({error: () => undefined});
-        const newer = JSON.stringify({subject: 'b', browser_id: 'other', generation: 'two'});
-        localStorage.setItem('zwei.intended-session', newer);
-        response.error(new HttpErrorResponse({status: 401}));
-        expect(localStorage.getItem('zwei.intended-session')).toBe(newer);
-        localStorage.removeItem('zwei.intended-session');
-        service.ngOnDestroy();
-        vi.unstubAllGlobals();
-    });
 });

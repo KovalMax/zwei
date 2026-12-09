@@ -53,10 +53,10 @@ func (r *ReconciliationRepository) Reconcile(ctx context.Context, userID, conver
 		)
 		SELECT authorized.high_watermark, authorized.own_read_sequence, authorized.peer_read_sequence, authorized.peer_read_cursors,
 			message.id, message.sender_id, message.client_message_id, message.sequence,
-			message.ciphertext, message.nonce, message.created_at, message.kind, message.content_type, message.mentions_ciphertext, message.mentions_nonce, message.reply_to_message_id
+			message.ciphertext, message.nonce, message.created_at, message.kind, message.content_type, message.mentions_ciphertext, message.mentions_nonce, message.reply_to_message_id, message.body_format
 		FROM authorized
 		LEFT JOIN LATERAL (
-			SELECT id, sender_id, client_message_id, sequence, ciphertext, nonce, created_at, kind, content_type, mentions_ciphertext, mentions_nonce, reply_to_message_id
+			SELECT id, sender_id, client_message_id, sequence, ciphertext, nonce, created_at, kind, content_type, mentions_ciphertext, mentions_nonce, reply_to_message_id, body_format
 			FROM messages
 			WHERE conversation_id = $2
 				AND sequence > GREATEST($3, authorized.visible_from_sequence - 1)
@@ -75,12 +75,12 @@ func (r *ReconciliationRepository) Reconcile(ctx context.Context, userID, conver
 		var highWatermark, ownReadSequence, peerReadSequence int64
 		var peerReadCursors []byte
 		var messageID, senderID pgtype.UUID
-		var clientMessageID, kind, contentType pgtype.Text
+		var clientMessageID, kind, contentType, bodyFormat pgtype.Text
 		var sequence pgtype.Int8
 		var createdAt pgtype.Timestamptz
 		var message messaging.Message
 		var ciphertext, nonce, mentionsCiphertext, mentionsNonce []byte
-		if err := rows.Scan(&highWatermark, &ownReadSequence, &peerReadSequence, &peerReadCursors, &messageID, &senderID, &clientMessageID, &sequence, &ciphertext, &nonce, &createdAt, &kind, &contentType, &mentionsCiphertext, &mentionsNonce, &message.ReplyToMessageID); err != nil {
+		if err := rows.Scan(&highWatermark, &ownReadSequence, &peerReadSequence, &peerReadCursors, &messageID, &senderID, &clientMessageID, &sequence, &ciphertext, &nonce, &createdAt, &kind, &contentType, &mentionsCiphertext, &mentionsNonce, &message.ReplyToMessageID, &bodyFormat); err != nil {
 			return application.Reconciliation{}, err
 		}
 		authorized = true
@@ -103,6 +103,7 @@ func (r *ReconciliationRepository) Reconcile(ctx context.Context, userID, conver
 		message.CreatedAt = createdAt.Time
 		message.Kind = kind.String
 		message.ContentType = contentType.String
+		message.BodyFormat = bodyFormat.String
 		message.Body, err = sharedmessage.Decrypt(r.key, ciphertext, nonce)
 		if err != nil {
 			return application.Reconciliation{}, errors.New("could not decrypt reconciled message")

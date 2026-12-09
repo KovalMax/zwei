@@ -4,7 +4,7 @@ services:
   traefik:
     ports: !reset []
     volumes: !override
-      - ./traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
+      - ${E2E_TRAEFIK_DYNAMIC_FILE:-./traefik/dynamic.yml}:/etc/traefik/dynamic.yml:ro
       - e2e-traefik-certs:/certs:ro
     networks:
       messenger-network:
@@ -16,6 +16,23 @@ services:
 
   frontend:
     ports: !reset []
+    volumes:
+      - e2e-angular-cache:/app/.angular
+    depends_on:
+      angular-cache-init:
+        condition: service_completed_successfully
+
+  angular-cache-init:
+    image: alpine:3.24.4
+    user: "0:0"
+    command:
+      - sh
+      - -ec
+      - |
+        mkdir -p /cache
+        chown -R ${UID:-1000}:${GID:-1000} /cache
+    volumes:
+      - e2e-angular-cache:/cache
 
   database:
     ports: !reset []
@@ -37,6 +54,7 @@ services:
     environment:
       KYC_BASIC_AUTH_USER: kyc-admin
       KYC_BASIC_AUTH_PASSWORD: local-basic-auth-change-me
+      E2E_BOOTSTRAP_RATE_LIMIT_RELAXED: "true"
     extra_hosts: !override
       - "host.docker.internal:${E2E_TRAEFIK_IP:?E2E_TRAEFIK_IP is required}"
       - "chat.localhost:${E2E_TRAEFIK_IP:?E2E_TRAEFIK_IP is required}"
@@ -49,3 +67,4 @@ services:
 
 volumes:
   e2e-traefik-certs:
+  e2e-angular-cache:

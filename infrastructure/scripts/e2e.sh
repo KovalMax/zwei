@@ -19,6 +19,7 @@ TEST_SCRIPT="${2:-test}"
 SPEC="${3:-}"
 TEST_TITLE="${4:-}"
 COMPOSE=(docker compose --env-file .env.dist --env-file .env -p "$NAME_PREFIX" -f docker-compose.yml -f docker-compose.override.yml)
+RESTORE_COMPOSE=("${COMPOSE[@]}")
 TEST_COMPOSE=("${COMPOSE[@]}" -f docker-compose.test.yml)
 MIGRATION_OVERLAY=""
 ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
@@ -26,6 +27,28 @@ SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 source "$SCRIPT_DIR/e2e-env.sh"
 E2E_PHASE="local E2E target validation"
 validate_local_e2e_targets "$SCRIPT_DIR/../.env"
+
+case "${E2E_FRONTEND_CONFIGURATION:-e2e-auth-v3}" in
+  e2e) ;;
+  e2e-auth-v3)
+    if [[ "$TEST_SCRIPT" != parallel-group && "$TEST_SCRIPT" != test ]]; then
+      printf '%s\n' 'The v3 browser build is only supported for Playwright tests and isolated full-suite groups' >&2
+      exit 2
+    fi
+    ;;
+  *) printf '%s\n' 'Unsupported E2E frontend configuration' >&2; exit 2 ;;
+esac
+
+if [[ "${E2E_FRONTEND_CONFIGURATION:-e2e-auth-v3}" == e2e-auth-v3 ]]; then
+  if [[ -z "${E2E_V3_COOKIE_BOOTSTRAP_KEY:-}" ]]; then
+    E2E_V3_COOKIE_BOOTSTRAP_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+    export E2E_V3_COOKIE_BOOTSTRAP_KEY
+  fi
+  if [[ "$TEST_SCRIPT" != parallel-group ]]; then
+    COMPOSE+=( -f docker-compose.e2e-v3.yml )
+    TEST_COMPOSE=("${COMPOSE[@]}" -f docker-compose.test.yml)
+  fi
+fi
 
 case "$TEST_SCRIPT" in
   test|parallel-group) ;;
@@ -88,6 +111,9 @@ if [[ "$TEST_SCRIPT" == parallel-group ]]; then
   validate_local_e2e_targets "$SCRIPT_DIR/../.env"
   source "$SCRIPT_DIR/e2e-groups.sh"
   COMPOSE+=( -f docker-compose.test.yml -f docker-compose.e2e-parallel.yml )
+  if [[ "${E2E_FRONTEND_CONFIGURATION:-e2e-auth-v3}" == e2e-auth-v3 ]]; then
+    COMPOSE+=( -f docker-compose.e2e-v3.yml )
+  fi
   if [[ "$SPEC" == turn ]]; then
     [[ "${E2E_TURN_MODE:-}" == 1 && -n "${E2E_TURN_IMAGE:-}" ]] || { printf '%s\n' 'TURN acceptance requires the dedicated parent harness' >&2; exit 2; }
     COMPOSE+=( -f docker-compose.e2e-turn.yml )
@@ -135,7 +161,10 @@ for ((index = 0; index < ${#TEST_TITLE}; index++)); do
 done
 
 restore_application_services() {
-  "${COMPOSE[@]}" up -d --force-recreate auth chat realtime >/dev/null
+  "${RESTORE_COMPOSE[@]}" up -d --force-recreate auth chat realtime >/dev/null
+  if [[ "${E2E_FRONTEND_CONFIGURATION:-e2e-auth-v3}" == e2e-auth-v3 ]]; then
+    "${RESTORE_COMPOSE[@]}" up -d --force-recreate frontend >/dev/null
+  fi
 }
 
 wait_for_browser_routes() {
@@ -176,6 +205,82 @@ async function check(url, accepted) {
 '
 }
 
+wait_for_frontend_application() {
+  if [[ "$TEST_SCRIPT" != parallel-group || "${E2E_FRONTEND_CONFIGURATION:-e2e-auth-v3}" != e2e-auth-v3 ]]; then
+    return
+  fi
+  # A 200 from the Angular shell does not mean Vite's optimized dependencies
+  # are ready. Exercise the app in Chromium and retry navigation while the
+  # first dev-server optimizer pass settles, before the full suite fans out.
+  if "${TEST_COMPOSE[@]}" run --rm --no-deps e2e node -e '
+const {chromium} = require("playwright");
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+(async () => {
+  const resolverRules = process.env.PLAYWRIGHT_HOST_RESOLVER_RULES ?? "MAP *.localhost host.docker.internal";
+  const browser = await chromium.launch({
+    headless: true,
+    args: ["--ignore-certificate-errors", `--host-resolver-rules=${resolverRules}`],
+  });
+  try {
+    const page = await browser.newPage({ignoreHTTPSErrors: true, serviceWorkers: "block"});
+    const diagnostics = [];
+    const record = value => {
+      if (diagnostics.length < 50) diagnostics.push(value);
+    };
+    page.on("pageerror", error => record({type: "pageerror", message: error.message}));
+    page.on("console", message => {
+      if (message.type() === "error") record({type: "console", message: message.text()});
+    });
+    page.on("requestfailed", request => record({
+      type: "requestfailed",
+      url: request.url(),
+      error: request.failure()?.errorText,
+    }));
+    page.on("response", response => {
+      if (response.status() >= 400) {
+        record({type: "http-error", status: response.status(), url: response.url()});
+      }
+    });
+    let lastFailure = "Angular auth surface did not render";
+    for (let attempt = 1; attempt <= 8; attempt++) {
+      try {
+        await page.goto("https://chat.localhost/login", {waitUntil: "domcontentloaded", timeout: 15000});
+        await page.locator(".auth-page").waitFor({state: "visible", timeout: 5000});
+        console.log(`Angular frontend ready after ${attempt} attempt(s)`);
+        return;
+      } catch (error) {
+        lastFailure = error instanceof Error ? error.message : String(error);
+        console.warn(`Angular frontend readiness attempt ${attempt}/8 failed: ${lastFailure}`);
+        await delay(1000);
+      }
+    }
+    const state = await page.evaluate(() => ({
+      url: location.href,
+      title: document.title,
+      readyState: document.readyState,
+      body: document.body?.innerText.slice(0, 2000) ?? "",
+      html: document.body?.innerHTML.slice(0, 2000) ?? "",
+    })).catch(error => ({diagnosticError: error.message}));
+    console.error("Angular frontend diagnostics:", JSON.stringify({state, diagnostics}, null, 2));
+    throw new Error(`Angular frontend did not render after retries: ${lastFailure}`);
+  } finally {
+    await browser.close();
+  }
+})().catch(error => {
+  console.error(error);
+  process.exit(1);
+});
+'
+  then
+    return 0
+  else
+    local status=$?
+    printf '%s\n' 'Frontend container logs after failed Angular readiness:' >&2
+    "${TEST_COMPOSE[@]}" logs --no-color frontend >&2 || true
+    return "$status"
+  fi
+}
+
 if [[ "$TEST_SCRIPT" != parallel-group ]]; then
   trap restore_application_services EXIT
 fi
@@ -184,16 +289,20 @@ E2E_PHASE="Compose service startup"
 if [[ "$TEST_SCRIPT" == parallel-group ]]; then
   "${TEST_COMPOSE[@]}" up -d database frontend traefik mailpit redis coturn >/dev/null
 else
-  "${TEST_COMPOSE[@]}" up -d database frontend traefik mailpit redis >/dev/null
+  "${TEST_COMPOSE[@]}" up -d database redis >/dev/null
 fi
 E2E_PHASE="database and Redis readiness"
 "${TEST_COMPOSE[@]}" up -d --wait --wait-timeout 60 database redis >/dev/null
 if [[ -z "$SPEC" || "$SPEC" == tests/pwa-offline.spec.ts ]] && [[ "${E2E_SKIP_FRONTEND_BUILD:-0}" != 1 ]]; then
-  # Build the exact production artifact in the running frontend container. The
-  # frontend source bind mount makes this output available to the E2E container.
+  # Build before starting ng serve. Both commands share Angular's cache, so
+  # concurrent cache writers can leave Vite's optimized modules returning 504.
   E2E_PHASE="production frontend build"
-  "${TEST_COMPOSE[@]}" exec -T frontend npm run build -- --configuration production
+  "${TEST_COMPOSE[@]}" run -T --rm --no-deps frontend npm run build -- --configuration production
   bash "$SCRIPT_DIR/e2e-pwa-build.sh" "${TEST_COMPOSE[@]}"
+fi
+if [[ "$TEST_SCRIPT" != parallel-group ]]; then
+  E2E_PHASE="frontend service startup"
+  "${TEST_COMPOSE[@]}" up -d frontend traefik mailpit >/dev/null
 fi
 E2E_PHASE="application service stop and test migration"
 "${COMPOSE[@]}" stop auth chat realtime >/dev/null || true
@@ -215,12 +324,23 @@ fi
 
 E2E_PHASE="E2E administrator setup"
 printf '%s\n' 'Password123!' | "${TEST_COMPOSE[@]}" run -T --rm --no-deps auth /usr/bin/service admin create --email e2e-admin@example.test --display-name "E2E Admin"
+if [[ "${E2E_FRONTEND_CONFIGURATION:-e2e-auth-v3}" == e2e-auth-v3 ]]; then
+  E2E_PHASE="browser v3 test cutover"
+  "${TEST_COMPOSE[@]}" stop auth chat realtime >/dev/null
+  "${TEST_COMPOSE[@]}" run -T --rm --no-deps auth /usr/bin/service admin cutover-browser-v3 --confirm-maintenance --confirm-global-signout
+  "${TEST_COMPOSE[@]}" up -d --wait --wait-timeout 60 auth chat realtime >/dev/null
+fi
+E2E_PHASE="frontend application readiness"
+wait_for_frontend_application
 E2E_PHASE="Playwright command preparation"
 baseline_mount="$ROOT_DIR/e2e/visual-baselines:/e2e/visual-baselines:ro"
 if [[ "$TEST_SCRIPT" == baseline ]]; then
   baseline_mount="$ROOT_DIR/e2e/visual-baselines:/e2e/visual-baselines:rw"
 fi
 run_args=(--rm -v "$ROOT_DIR/e2e/test-results:/e2e/test-results" -v "$baseline_mount" e2e npm run test --)
+if [[ "${E2E_BOOTSTRAP_LIMIT_TEST:-}" == 1 ]]; then
+  run_args=(--rm -e E2E_BOOTSTRAP_LIMIT_TEST=true -v "$ROOT_DIR/e2e/test-results:/e2e/test-results" -v "$baseline_mount" e2e npm run test --)
+fi
 if [[ "$TEST_SCRIPT" == parallel-group ]]; then
   run_args=(--rm -e "PLAYWRIGHT_RUN_ID=$PLAYWRIGHT_RUN_ID" -v "$ROOT_DIR/e2e/test-results:/e2e/test-results" -v "$baseline_mount" e2e npm run test --)
 fi

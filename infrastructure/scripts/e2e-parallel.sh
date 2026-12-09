@@ -2,7 +2,7 @@
 
 set -Eeuo pipefail
 
-NAME_PREFIX="${1:-messenger}"
+NAME_PREFIX="${1:-zwei}"
 MODE="${2:-all}"
 if [[ "$MODE" != all && "$MODE" != turn ]]; then
   printf '%s\n' 'Unsupported isolated E2E mode' >&2
@@ -98,6 +98,9 @@ OWNER_FILE=""
 RUN_ID="$(date -u +%Y%m%d%H%M%S)-$$"
 PROJECT_A="$NAME_PREFIX-e2e-$RUN_ID-a"
 PROJECT_B="$NAME_PREFIX-e2e-$RUN_ID-b"
+E2E_TRAEFIK_DYNAMIC_FILE="$ROOT_DIR/infrastructure/traefik/dynamic.yml"
+GENERATED_TRAEFIK_DYNAMIC_FILE=""
+export E2E_TRAEFIK_DYNAMIC_FILE
 E2E_RUNNER_IMAGE="zwei-e2e:e2e-$RUN_ID"
 E2E_TURN_IMAGE="zwei-realtime-turn:e2e-$RUN_ID"
 export E2E_RUNNER_IMAGE E2E_TURN_IMAGE
@@ -110,8 +113,20 @@ PIDS=()
 EXIT_STATUS=0
 LOCK_ACQUIRED=0
 COMPOSE_FILES=(--env-file .env.dist --env-file .env -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.test.yml -f docker-compose.e2e-parallel.yml)
-if [[ "$MODE" == turn ]]; then COMPOSE_FILES+=(-f docker-compose.e2e-turn.yml); fi
+if [[ "$MODE" == turn ]]; then
+  COMPOSE_FILES+=(-f docker-compose.e2e-turn.yml)
+else
+  E2E_FRONTEND_CONFIGURATION=e2e-auth-v3
+  E2E_V3_COOKIE_BOOTSTRAP_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+  export E2E_FRONTEND_CONFIGURATION E2E_V3_COOKIE_BOOTSTRAP_KEY
+  COMPOSE_FILES+=(-f docker-compose.e2e-v3.yml)
+fi
 ASSIGNED_SPECS=("${E2E_CHAT_SPECS[@]}" "${E2E_OTHER_SPECS[@]}")
+
+if ! e2e_spec_assignments_are_unique "${ASSIGNED_SPECS[@]}"; then
+  printf '%s\n' 'Parallel E2E spec assignments contain a duplicate' >&2
+  exit 2
+fi
 
 for spec in "$ROOT_DIR"/e2e/tests/*.spec.ts; do
   filename="${spec##*/}"
@@ -182,6 +197,7 @@ cleanup() {
     rm -f "$LOCK_FILE" || cleanup_failed=1
   fi
   if [[ -n "$OWNER_FILE" ]]; then rm -f "$OWNER_FILE" || cleanup_failed=1; fi
+  if [[ -n "$GENERATED_TRAEFIK_DYNAMIC_FILE" ]]; then rm -f -- "$GENERATED_TRAEFIK_DYNAMIC_FILE" || cleanup_failed=1; fi
   if [[ "$cleanup_failed" -eq 1 ]]; then status=1; fi
   exit "$status"
 }
@@ -258,6 +274,44 @@ LOCK_ACQUIRED=1
 rm -f "$OWNER_FILE"
 OWNER_FILE=""
 
+if [[ "$MODE" == all ]]; then
+  GENERATED_TRAEFIK_DYNAMIC_FILE="$ARTIFACT_ROOT/.parallel-$RUN_ID-traefik-dynamic.yml"
+  E2E_TRAEFIK_DYNAMIC_FILE="$GENERATED_TRAEFIK_DYNAMIC_FILE"
+  if [[ -e "$GENERATED_TRAEFIK_DYNAMIC_FILE" || -L "$GENERATED_TRAEFIK_DYNAMIC_FILE" ]]; then
+    printf '%s\n' 'Refusing to overwrite an existing isolated E2E Traefik configuration' >&2
+    exit 2
+  fi
+  # Keep the canonical local and production edge limits unchanged. Broad E2E
+  # groups create many disposable browser scopes from one Docker source IP, so
+  # they use a per-run high-capacity variant; the dedicated edge-limit test
+  # runs separately against the canonical 5/minute, burst-10 configuration.
+  python3 - "$ROOT_DIR/infrastructure/traefik/dynamic.yml" "$GENERATED_TRAEFIK_DYNAMIC_FILE" <<'PY'
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1]).read_text()
+old = """    cookie-bootstrap-rate-limit:
+      rateLimit:
+        # Traefik keys on the transport peer IP (remote address) by default;
+        # do not trust caller-supplied forwarding headers for admission.
+        average: 5
+        period: 1m
+        burst: 10
+"""
+new = """    cookie-bootstrap-rate-limit:
+      rateLimit:
+        # Isolated full-suite E2E only; canonical limits are verified separately.
+        average: 1000
+        period: 1m
+        burst: 1000
+"""
+if source.count(old) != 1:
+    raise SystemExit("canonical cookie bootstrap limiter block changed unexpectedly")
+Path(sys.argv[2]).write_text(source.replace(old, new))
+PY
+  export E2E_TRAEFIK_DYNAMIC_FILE
+fi
+
 printf 'Preparing isolated E2E groups %s (chat) and %s (other specs)\n' "$PROJECT_A" "$PROJECT_B"
 if [[ "$MODE" == turn ]]; then
   export PLAYWRIGHT_RUN_ID="turn-$RUN_ID"
@@ -277,11 +331,11 @@ fi
 group_compose "$PROJECT_A" 172.30.10.0/24 172.30.10.250 172.30.10.251 build frontend e2e
 group_compose "$PROJECT_B" 172.30.11.0/24 172.30.11.250 172.30.11.251 build frontend
 group_compose "$PROJECT_A" 172.30.10.0/24 172.30.10.250 172.30.10.251 \
-  up -d database frontend traefik mailpit redis coturn
-group_compose "$PROJECT_A" 172.30.10.0/24 172.30.10.250 172.30.10.251 \
-  exec -T frontend npm run build -- --configuration production
+  run -T --rm --no-deps frontend npm run build -- --configuration production
 E2E_NETWORK_SUBNET=172.30.10.0/24 E2E_TRAEFIK_IP=172.30.10.250 E2E_COTURN_IP=172.30.10.251 \
   TURN_EXTERNAL_IP=172.30.10.251 bash "$SCRIPT_DIR/e2e-pwa-build.sh" docker compose -p "$PROJECT_A" "${COMPOSE_FILES[@]}"
+group_compose "$PROJECT_A" 172.30.10.0/24 172.30.10.250 172.30.10.251 \
+  up -d database frontend traefik mailpit redis coturn
 
 run_group() {
   local project="$1" group="$2" subnet="$3" proxy_ip="$4" coturn_ip="$5" run_id="$6" status
@@ -295,24 +349,40 @@ run_group() {
   return "$status"
 }
 
-(
-  run_group "$PROJECT_A" chat 172.30.10.0/24 172.30.10.250 172.30.10.251 "parallel-$RUN_ID-chat"
-) &
-PIDS+=("$!")
+if [[ "${E2E_PARALLEL_SEQUENTIAL:-0}" != 1 ]]; then
+  (
+    run_group "$PROJECT_A" chat 172.30.10.0/24 172.30.10.250 172.30.10.251 "parallel-$RUN_ID-chat"
+  ) &
+  PIDS+=("$!")
 
-(
-  run_group "$PROJECT_B" other 172.30.11.0/24 172.30.11.250 172.30.11.251 "parallel-$RUN_ID-other"
-) &
-PIDS+=("$!")
+  (
+    run_group "$PROJECT_B" other 172.30.11.0/24 172.30.11.250 172.30.11.251 "parallel-$RUN_ID-other"
+  ) &
+  PIDS+=("$!")
+fi
 
-for pid in "${PIDS[@]}"; do
-  if wait "$pid"; then
-    :
+if [[ "${E2E_PARALLEL_SEQUENTIAL:-0}" == 1 ]]; then
+  # Hosted CI runners have less headroom than local development machines.
+  # Keep the second isolated stack stopped while each full browser group runs.
+  if run_group "$PROJECT_A" chat 172.30.10.0/24 172.30.10.250 172.30.10.251 "parallel-$RUN_ID-chat"; then
+    group_compose "$PROJECT_A" 172.30.10.0/24 172.30.10.250 172.30.10.251 \
+      down --timeout 10 --volumes --remove-orphans >/dev/null
+    if ! run_group "$PROJECT_B" other 172.30.11.0/24 172.30.11.250 172.30.11.251 "parallel-$RUN_ID-other"; then
+      EXIT_STATUS=1
+    fi
   else
     EXIT_STATUS=1
   fi
-done
-PIDS=()
+else
+  for pid in "${PIDS[@]}"; do
+    if wait "$pid"; then
+      :
+    else
+      EXIT_STATUS=1
+    fi
+  done
+  PIDS=()
+fi
 if [[ "$EXIT_STATUS" -ne 0 ]]; then
   exit "$EXIT_STATUS"
 fi

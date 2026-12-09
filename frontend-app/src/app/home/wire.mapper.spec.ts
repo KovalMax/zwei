@@ -1,6 +1,18 @@
-import { isValidMessageMentionWire, messageSenderDisplayName, toConversation, toGroup, toGroupPage, toGroupPeerReadCursor, toMessage, toMessageHistory, toMessageMentionWires } from './wire.mapper';
+import { isValidMessageMentionWire, messageSenderDisplayName, toConversation, toGroup, toGroupPage, toGroupPeerReadCursor, toMessage, toMessageHistory, toMessageMentionWires, toMessageSendEvent } from './wire.mapper';
 
 describe('wire mapper', () => {
+    it('preserves the explicit format marker while missing or unknown formats remain literal', () => {
+        const message = {id: 'm', conversation_id: 'c', sender_id: 's', client_message_id: 'x', sequence: 1, body: '**text**', created_at: '2026-01-01T00:00:00Z'};
+        expect(toMessage(message)?.bodyFormat).toBeUndefined();
+        expect(toMessage({...message, body_format: 'basic_v1'})?.bodyFormat).toBe('basic_v1');
+        expect(toMessage({...message, body_format: 'future'} as never)?.bodyFormat).toBeUndefined();
+        const formatted = toMessageSendEvent('r', 'c', 'm', '**text**', [], undefined, 'basic_v1');
+        expect(formatted.type).toBe('message.formatted.send');
+        if (formatted.type !== 'message.formatted.send') throw new Error('Expected formatted command');
+        expect(formatted.payload.body_format).toBe('basic_v1');
+        expect(toMessageSendEvent('r', 'c', 'm', '**text**', []).type).toBe('message.send');
+        expect(toMessageSendEvent('r', 'c', 'm', '**text**', [], 'target', 'basic_v1').type).toBe('message.formatted.reply.send');
+    });
     it('maps reply targets and rejects malformed reply identifiers', () => {
         const message = {id: 'message-1', conversation_id: 'conversation-1', sender_id: 'user-1', client_message_id: 'client-1', sequence: 1, body: 'Hello', created_at: '2026-01-01T00:00:00Z'};
         const target = '00000000-0000-4000-8000-000000000001';

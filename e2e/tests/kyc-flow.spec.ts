@@ -54,7 +54,7 @@ async function fillRegistration(page: Page, email: string): Promise<void> {
 async function register(page: Page, email: string): Promise<{status: number; accessToken?: string}> {
   await page.goto('/sign-up');
   await fillRegistration(page, email);
-  const responsePromise = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/register') && response.request().method() === 'POST');
+  const responsePromise = page.waitForResponse(response => response.url().endsWith('/api/auth/v3/register') && response.request().method() === 'POST');
   await page.getByRole('button', {name: 'Create account'}).click();
   const response = await responsePromise;
   expect(response.request().postDataJSON()).not.toHaveProperty('password');
@@ -66,7 +66,7 @@ async function registerFromInvitationLink(page: Page, email: string, link: strin
   await openEmailAction(page, link);
   await expect(page.locator('[formControlName="password"]')).toBeVisible();
   await fillRegistration(page, email);
-  const responsePromise = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/register') && response.request().method() === 'POST');
+  const responsePromise = page.waitForResponse(response => response.url().endsWith('/api/auth/v3/register/invitation') && response.request().method() === 'POST');
   await page.getByRole('button', {name: 'Create account'}).click();
   const response = await responsePromise;
   expect(response.request().postDataJSON().password === password, 'invite registration sends the chosen password').toBe(true);
@@ -76,6 +76,7 @@ async function registerFromInvitationLink(page: Page, email: string, link: strin
 
 async function login(page: Page, email: string): Promise<void> {
   await page.goto(`${process.env.BASE_URL ?? 'https://chat.localhost'}/login`);
+  await page.getByRole('button', {name: 'Use password'}).click();
   await page.locator('[formControlName="email"]').fill(email);
   await page.locator('[formControlName="password"]').fill(password);
   await page.getByRole('button', {name: 'Sign in'}).click();
@@ -468,7 +469,7 @@ test('pending registration, admin approval, activation email, and blocked login'
     }
   }
   await fillRegistration(user, pendingEmail);
-  const registrationResponsePromise = user.waitForResponse(response => response.url().endsWith('/api/auth/v2/register') && response.request().method() === 'POST');
+  const registrationResponsePromise = user.waitForResponse(response => response.url().endsWith('/api/auth/v3/register') && response.request().method() === 'POST');
   await user.getByRole('button', {name: 'Create account'}).click();
   const registrationResponse = await registrationResponsePromise;
   expect(registrationResponse.status()).toBe(202);
@@ -478,7 +479,9 @@ test('pending registration, admin approval, activation email, and blocked login'
   await expect(user).toHaveURL(/\/pending$/);
   await expect(user.locator('.auth-card')).toBeVisible();
   await expect(user.locator('[formControlName="password"]')).toHaveCount(0);
-  await expect(user.getByText(/password setup link/i)).toBeVisible();
+  await expect(user.getByRole('heading', {name: 'Check your email'})).toBeVisible();
+  await expect(user.getByText(/if this email address can be used to set up a Zwei account/i)).toBeVisible();
+  await expect(user.getByRole('link', {name: 'Sign in'})).toBeVisible();
   await user.setViewportSize({width: 1440, height: 900});
   const pendingCardWidth = await user.locator('.auth-card').evaluate(element => element.getBoundingClientRect().width);
   expect(pendingCardWidth).toBeLessThanOrEqual(440);
@@ -590,33 +593,42 @@ test('pending registration, admin approval, activation email, and blocked login'
   await setPassword(user);
   let loginRequests = 0;
   user.on('request', outgoing => {
-    if (outgoing.method() === 'POST' && new URL(outgoing.url()).pathname === '/api/auth/v2/login') loginRequests += 1;
+    if (outgoing.method() === 'POST' && new URL(outgoing.url()).pathname === '/api/auth/v3/login') loginRequests += 1;
   });
-  const setupResponsePromise = user.waitForResponse(response => response.url().endsWith('/api/auth/v2/activate/setup') && response.request().method() === 'POST');
+  const setupResponsePromise = user.waitForResponse(response => response.url().endsWith('/api/auth/v3/activate/setup') && response.request().method() === 'POST');
   await user.getByRole('button', {name: 'Set password'}).click();
   const setupResponse = await setupResponsePromise;
   expect(setupResponse.status()).toBe(200);
   const setupBody = setupResponse.request().postDataJSON() as Record<string, unknown>;
-  expect(Object.keys(setupBody).sort()).toEqual(['device_id', 'device_name', 'password', 'token']);
+  expect(Object.keys(setupBody).sort()).toEqual([
+    'browser_id', 'device_id', 'device_name', 'generation', 'password', 'request_id', 'scope_id', 'token',
+  ]);
+  expect(typeof setupBody.browser_id === 'string' && setupBody.browser_id.length > 0).toBeTruthy();
+  expect(typeof setupBody.generation === 'string' && setupBody.generation.length > 0).toBeTruthy();
+  expect(typeof setupBody.request_id === 'string' && setupBody.request_id.length > 0).toBeTruthy();
+  expect(typeof setupBody.scope_id === 'string' && setupBody.scope_id.length > 0).toBeTruthy();
   expect(typeof setupBody.token === 'string' && setupBody.token === new URL(initialSetupLink).hash.slice('#setup='.length)).toBeTruthy();
   expect(setupBody.password === password).toBeTruthy();
   expect(typeof setupBody.device_id === 'string' && setupBody.device_id.length > 0).toBeTruthy();
   expect(typeof setupBody.device_name === 'string' && setupBody.device_name.length > 0).toBeTruthy();
   const setupPayload = await setupResponse.json() as Record<string, unknown>;
-  expect(Object.keys(setupPayload).sort()).toEqual(['access_token', 'browser_id', 'expires_in', 'generation', 'status', 'token_type']);
+  expect(Object.keys(setupPayload).sort()).toEqual(['access_token', 'browser_id', 'cookie_name', 'expires_in', 'generation', 'token_type']);
   expect(typeof setupPayload.access_token === 'string' && setupPayload.access_token.length > 0).toBeTruthy();
   expect(typeof setupPayload.browser_id === 'string' && setupPayload.browser_id.length > 0).toBeTruthy();
   expect(typeof setupPayload.generation === 'string' && setupPayload.generation.length > 0).toBeTruthy();
-  expect(setupPayload.status).toBe('password_set');
+  expect(typeof setupPayload.cookie_name === 'string' && setupPayload.cookie_name.length > 0).toBeTruthy();
   expect(Object.hasOwn(setupPayload, 'refresh_token'), 'setup response keeps refresh tokens out of JSON').toBe(false);
   await expect(user).toHaveURL(/\/home$/);
-  const sessionCookies = (await userContext.cookies('https://chat.localhost/api/auth')).map(cookie => ({
+  const sessionCookies = (await userContext.cookies('https://auth.localhost/api/auth')).map(cookie => ({
+    name: cookie.name,
     path: cookie.path,
     httpOnly: cookie.httpOnly,
     secure: cookie.secure,
     sameSite: cookie.sameSite,
   }));
-  expect(sessionCookies).toContainEqual({path: '/api/auth', httpOnly: true, secure: true, sameSite: 'None'});
+  expect(sessionCookies).toContainEqual({
+    name: setupPayload.cookie_name, path: '/', httpOnly: true, secure: true, sameSite: 'None',
+  });
   await expect(user.getByRole('heading', {name: 'Chats'})).toBeVisible();
   await expect(user.locator('.people-list .empty-rail')).toContainText('No conversations yet.');
   await expectNoVisibleNotchSeam(user, '.search-field', 'dark chat search field after password setup');
@@ -719,7 +731,7 @@ test('pending registration, admin approval, activation email, and blocked login'
   const blocked = await blockedContext.newPage();
   await login(blocked, pendingEmail);
   await expect(blocked).toHaveURL(/\/login$/);
-  await expect(blocked.getByText('account is not active')).toBeVisible();
+  await expect(blocked.getByText('Email or password is incorrect.')).toBeVisible();
   await reloadAdmin(admin);
   const blockedRow = admin.locator('tbody tr').filter({hasText: pendingEmail});
   await expect(blockedRow).toContainText('Blocked');
@@ -789,7 +801,7 @@ test('approval before password setup rotates the emailed setup token', async ({b
   await openEmailAction(user, originalLink);
   await expect(user.getByRole('heading', {name: 'Set your password'})).toBeVisible();
   await setPassword(user);
-  const oldTokenRequest = user.waitForResponse(response => response.url().endsWith('/api/auth/v2/activate/setup') && response.request().method() === 'POST');
+  const oldTokenRequest = user.waitForResponse(response => response.url().endsWith('/api/auth/v3/activate/setup') && response.request().method() === 'POST');
   await user.getByRole('button', {name: 'Set password'}).click();
   expect((await oldTokenRequest).status()).toBe(400);
   await expect(user.getByRole('heading', {name: 'Password setup unavailable'})).toBeVisible();
@@ -809,12 +821,12 @@ test('approval before password setup rotates the emailed setup token', async ({b
   }
   await expect(user.getByRole('heading', {name: 'Set your password'})).toBeVisible();
   await setPassword(user);
-  const newTokenRequest = user.waitForResponse(response => response.url().endsWith('/api/auth/v2/activate/setup') && response.request().method() === 'POST');
+  const newTokenRequest = user.waitForResponse(response => response.url().endsWith('/api/auth/v3/activate/setup') && response.request().method() === 'POST');
   await user.getByRole('button', {name: 'Set password'}).click();
   const setupResponse = await newTokenRequest;
   expect(setupResponse.status()).toBe(200);
   const setupPayload = await setupResponse.json() as Record<string, unknown>;
-  expect(Object.keys(setupPayload).sort()).toEqual(['access_token', 'browser_id', 'expires_in', 'generation', 'status', 'token_type']);
+  expect(Object.keys(setupPayload).sort()).toEqual(['access_token', 'browser_id', 'cookie_name', 'expires_in', 'generation', 'token_type']);
   expect(typeof setupPayload.access_token === 'string' && setupPayload.access_token.length > 0).toBeTruthy();
   expect(typeof setupPayload.browser_id === 'string' && setupPayload.browser_id.length > 0).toBeTruthy();
   expect(typeof setupPayload.generation === 'string' && setupPayload.generation.length > 0).toBeTruthy();
@@ -918,10 +930,10 @@ test('invitation code activates and logs in an account, then cannot be reused', 
   const user = await userContext.newPage();
   const mismatch = await registerFromInvitationLink(user, uniqueEmail('wrong-invite'), emailedLink);
   expect(mismatch.status).toBe(400);
-  await expect(user.getByText('invalid invitation code')).toBeVisible();
+  await expect(user.getByText('Registration could not be confirmed. Try again shortly.')).toBeVisible();
 
   const registration = await registerFromInvitationLink(user, invitedEmail, emailedLink);
-  expect(registration.status).toBe(201);
+  expect(registration.status).toBe(200);
   expect(registration.accessToken).toBeTruthy();
   await expect.poll(() => atCleanHome(user), {message: 'invite registration lands on Home without credentials'}).toBe(true);
   const nonAdminResponse = await request.get(`${adminBase}/api/admin/users`, {
@@ -945,7 +957,7 @@ test('invitation code activates and logs in an account, then cannot be reused', 
 
   const replay = await registerFromInvitationLink(user, invitedEmail, emailedLink);
   expect(replay.status).toBe(400);
-  await expect(user.getByText('invalid invitation code')).toBeVisible();
+  await expect(user.getByText('Registration could not be confirmed. Try again shortly.')).toBeVisible();
 
   await userContext.close();
   await adminContext.close();

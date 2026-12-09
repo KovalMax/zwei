@@ -3,6 +3,7 @@ package websockettransport
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -10,6 +11,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -658,7 +662,20 @@ func TestSendJSONQueueOverflowDefersCleanupUntilGroupStripeIsReleased(t *testing
 			closeRequest: make(chan struct{}, 1), budget: budget, connectionID: "connection",
 			protocol: 4,
 		}
+		// Complete only the initial streamed snapshot; leave the normal writer
+		// stopped so the group delivery below deterministically hits a full queue.
+		snapshotDone := make(chan struct{})
+		go func() {
+			<-conn.send
+			conn.sendMu.Lock()
+			job := conn.pendingSnapshot
+			conn.pendingSnapshot = nil
+			conn.sendMu.Unlock()
+			job.done <- conn.writePresenceSnapshot(job.peers, job.online) == nil
+			close(snapshotDone)
+		}()
 		hub.Add(r.Context(), conn)
+		<-snapshotDone
 		clientReady <- conn
 	}))
 	defer server.Close()
@@ -669,7 +686,7 @@ func TestSendJSONQueueOverflowDefersCleanupUntilGroupStripeIsReleased(t *testing
 	}
 	defer peer.Close()
 	conn := <-clientReady
-	// Hub.Add enqueues the initial presence snapshot; fill the remaining slots.
+	// The initial presence snapshot has been written; fill the socket queue.
 	for len(conn.send) < cap(conn.send) {
 		if !conn.SendJSON(struct{}{}) {
 			t.Fatal("could not fill socket queue")
@@ -848,6 +865,7 @@ func TestMalformedReplyPayloadCorrelatesRejection(t *testing.T) {
 type stubDeliveryRepository struct {
 	pending   []messaging.Message
 	delivered atomic.Int64
+	marked    chan struct{}
 }
 
 func (r *stubDeliveryRepository) Pending(context.Context, uuid.UUID, int) ([]messaging.Message, error) {
@@ -858,13 +876,16 @@ func (r *stubDeliveryRepository) Pending(context.Context, uuid.UUID, int) ([]mes
 
 func (r *stubDeliveryRepository) MarkDelivered(_ context.Context, _ uuid.UUID, ids []uuid.UUID) error {
 	r.delivered.Add(int64(len(ids)))
+	if r.marked != nil {
+		close(r.marked)
+	}
 	return nil
 }
 
 func TestServeHTTPReplaysMoreThanSendBufferPendingMessagesWithoutClosing(t *testing.T) {
 	secret := []byte("01234567890123456789012345678901")
 	const messageCount = 25
-	delivery := &stubDeliveryRepository{pending: make([]messaging.Message, messageCount)}
+	delivery := &stubDeliveryRepository{pending: make([]messaging.Message, messageCount), marked: make(chan struct{})}
 	for i := range delivery.pending {
 		delivery.pending[i] = messaging.Message{
 			ID:             uuid.New(),
@@ -903,14 +924,1402 @@ func TestServeHTTPReplaysMoreThanSendBufferPendingMessagesWithoutClosing(t *test
 	}
 	defer conn.Close()
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	// 1 presence.snapshot + 25 replayed message.created events must all arrive.
+	// 1 presence.snapshot + 25 ordered replayed message.created events must all arrive.
 	for i := 0; i < messageCount+1; i++ {
-		if _, _, err := conn.ReadMessage(); err != nil {
+		var event struct {
+			Type    string `json:"type"`
+			Payload struct {
+				Sequence int64 `json:"sequence"`
+			} `json:"payload"`
+		}
+		if err := conn.ReadJSON(&event); err != nil {
 			t.Fatalf("read frame %d/%d failed: %v", i+1, messageCount+1, err)
 		}
+		if i == 0 && event.Type != "presence.snapshot" {
+			t.Fatalf("first event type = %q, want presence.snapshot", event.Type)
+		}
+		if i > 0 && (event.Type != "message.created" || event.Payload.Sequence != int64(i)) {
+			t.Fatalf("event %d = %s sequence %d", i, event.Type, event.Payload.Sequence)
+		}
+	}
+	select {
+	case <-delivery.marked:
+	case <-time.After(time.Second):
+		t.Fatal("replay was not marked delivered")
 	}
 	if got := delivery.delivered.Load(); got != messageCount {
 		t.Fatalf("marked delivered = %d, want %d", got, messageCount)
+	}
+}
+
+type blockedReplayRepository struct {
+	entered chan struct{}
+	exited  chan struct{}
+}
+
+type gatedRegistrationHub struct {
+	*application.Hub
+	entered    chan struct{}
+	release    chan struct{}
+	registered atomic.Bool
+	violation  atomic.Bool
+}
+
+func (h *gatedRegistrationHub) Register(ctx context.Context, client application.Client) *application.Registration {
+	close(h.entered)
+	select {
+	case <-h.release:
+	case <-ctx.Done():
+		return nil
+	}
+	registration := h.Hub.Register(ctx, client)
+	h.registered.Store(true)
+	return registration
+}
+func (h *gatedRegistrationHub) HandleVersion(ctx context.Context, client application.Client, version int, payload []byte) error {
+	if !h.registered.Load() {
+		h.violation.Store(true)
+	}
+	return h.Hub.HandleVersion(ctx, client, version, payload)
+}
+
+type earlyCallPresence struct{ recipient uuid.UUID }
+
+func (earlyCallPresence) PeerIDs(context.Context, uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
+func (p earlyCallPresence) RecipientID(context.Context, uuid.UUID, uuid.UUID) (uuid.UUID, error) {
+	return p.recipient, nil
+}
+
+type earlyCallCoordinator struct{}
+
+func (earlyCallCoordinator) Connect(context.Context, uuid.UUID, string) (bool, error) {
+	return true, nil
+}
+func (earlyCallCoordinator) Disconnect(context.Context, uuid.UUID, string) (bool, error) {
+	return true, nil
+}
+func (earlyCallCoordinator) Online(context.Context, []uuid.UUID) (map[uuid.UUID]bool, error) {
+	return map[uuid.UUID]bool{}, nil
+}
+func (earlyCallCoordinator) Publish(context.Context, uuid.UUID, bool) error { return nil }
+func (earlyCallCoordinator) AllowPresenceRefresh(context.Context, uuid.UUID) (bool, error) {
+	return true, nil
+}
+func (earlyCallCoordinator) AllowRead(context.Context, uuid.UUID) (bool, error)   { return true, nil }
+func (earlyCallCoordinator) AllowCall(context.Context, uuid.UUID) (bool, error)   { return true, nil }
+func (earlyCallCoordinator) AllowSignal(context.Context, uuid.UUID) (bool, error) { return true, nil }
+func (earlyCallCoordinator) AcquireCallAdmission(context.Context, []uuid.UUID) (string, error) {
+	return "admission", nil
+}
+func (earlyCallCoordinator) ReleaseCallAdmission(context.Context, []uuid.UUID, string) {}
+
+type blockedPresencePublication struct {
+	earlyCallCoordinator
+	entered chan struct{}
+	release chan struct{}
+}
+
+type failedPresenceConnection struct {
+	earlyCallCoordinator
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (c *failedPresenceConnection) Connect(ctx context.Context, _ uuid.UUID, _ string) (bool, error) {
+	close(c.entered)
+	select {
+	case <-c.release:
+		return false, errors.New("presence unavailable")
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
+func (c *blockedPresencePublication) Publish(_ context.Context, _ uuid.UUID, online bool) error {
+	if online {
+		close(c.entered)
+		<-c.release
+	}
+	return nil
+}
+
+type trackedSocketBudget struct{ released chan string }
+
+type observingRegistrationHub struct {
+	*application.Hub
+	attempts chan struct{}
+}
+
+func (h *observingRegistrationHub) Register(ctx context.Context, client application.Client) *application.Registration {
+	h.attempts <- struct{}{}
+	return h.Hub.Register(ctx, client)
+}
+
+func (*trackedSocketBudget) ConsumeWebSocketTicket(context.Context, string) (bool, error) {
+	return true, nil
+}
+func (*trackedSocketBudget) AllowConnection(context.Context, uuid.UUID, string) (bool, error) {
+	return true, nil
+}
+func (b *trackedSocketBudget) ReleaseConnection(_ context.Context, _ uuid.UUID, id string) error {
+	b.released <- id
+	return nil
+}
+
+func TestSocketRegistrationWaitIsCancelledWhilePresenceStripeHeld(t *testing.T) {
+	for _, shutdown := range []bool{false, true} {
+		name := "peer disconnect"
+		if shutdown {
+			name = "server shutdown"
+		}
+		t.Run(name, func(t *testing.T) {
+			secret := []byte("01234567890123456789012345678901")
+			userID := uuid.New()
+			coord := &blockedPresencePublication{entered: make(chan struct{}), release: make(chan struct{})}
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(coord.release) }) }
+			defer release()
+			budget := &trackedSocketBudget{released: make(chan string, 2)}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			hub := application.NewHub(nil, nil, coord, nil, nil, nil, nil)
+			handler := NewHandler(ctx, hub, sharedauth.NewSessionValidator(sessionVersionReader{version: 3}, secret), budget, map[string]struct{}{"https://chat.localhost": {}})
+			observer := &observingRegistrationHub{Hub: hub, attempts: make(chan struct{}, 2)}
+			handler.hub = observer
+			server := httptest.NewServer(handler)
+			defer server.Close()
+			ticket := func() string {
+				value, err := jwt.NewWithClaims(jwt.SigningMethodHS256, sharedauth.Claims{
+					BrowserID: uuid.NewString(), BrowserGeneration: uuid.NewString(), SessionVersion: 3,
+					DeviceID: uuid.NewString(), Purpose: "websocket",
+					RegisteredClaims: jwt.RegisteredClaims{Subject: userID.String(), ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Minute))},
+				}).SignedString(secret)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return value
+			}
+			dial := func() *websocket.Conn {
+				conn, response, err := (&websocket.Dialer{HandshakeTimeout: time.Second}).Dial(websocketURL(server.URL, ticket()), http.Header{"Origin": []string{"https://chat.localhost"}})
+				if err != nil {
+					if response != nil {
+						response.Body.Close()
+					}
+					t.Fatal(err)
+				}
+				return conn
+			}
+			first := dial()
+			defer first.Close()
+			<-observer.attempts
+			<-coord.entered
+			second := dial()
+			defer second.Close()
+			<-observer.attempts
+			if shutdown {
+				cancel()
+			} else {
+				_ = second.Close()
+			}
+			select {
+			case <-budget.released:
+			case <-time.After(time.Second):
+				t.Fatal("waiting socket did not release its lease while stripe remained held")
+			}
+			release()
+		})
+	}
+}
+
+func TestSocketRejectsQueuedCommandsWhenPresenceRegistrationFails(t *testing.T) {
+	secret := []byte("01234567890123456789012345678901")
+	coord := &failedPresenceConnection{entered: make(chan struct{}), release: make(chan struct{})}
+	calls := &earlyCallRegistry{started: make(chan application.Call, 1), ended: make(chan string, 1)}
+	hub := application.NewHub(nil, earlyCallPresence{recipient: uuid.New()}, coord, nil, nil, calls, nil)
+	budget := &trackedSocketBudget{released: make(chan string, 1)}
+	handler := NewHandler(context.Background(), hub, sharedauth.NewSessionValidator(sessionVersionReader{version: 3}, secret), budget, map[string]struct{}{"https://chat.localhost": {}})
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	conn, response, err := (&websocket.Dialer{HandshakeTimeout: time.Second}).Dial(websocketURL(server.URL, signedTicket(t, secret, "websocket", time.Now().Add(time.Minute))), http.Header{"Origin": []string{"https://chat.localhost"}})
+	if err != nil {
+		if response != nil {
+			response.Body.Close()
+		}
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	<-coord.entered
+	command := `{"version":4,"type":"call.start","request_id":"early","payload":{"conversation_id":"` + uuid.NewString() + `"}}`
+	if err := conn.WriteMessage(websocket.TextMessage, []byte(command)); err != nil {
+		close(coord.release)
+		t.Fatal(err)
+	}
+	close(coord.release)
+	select {
+	case <-budget.released:
+	case <-time.After(time.Second):
+		t.Fatal("socket did not close after presence registration failed")
+	}
+	select {
+	case <-calls.started:
+		t.Fatal("queued call started without presence registration")
+	default:
+	}
+}
+
+type burstCommandHub struct {
+	*application.Hub
+	client    chan *client
+	entered   chan struct{}
+	release   chan struct{}
+	processed chan string
+	started   chan struct{}
+	once      sync.Once
+}
+
+func (h *burstCommandHub) Register(ctx context.Context, connection application.Client) *application.Registration {
+	h.client <- connection.(*client)
+	return h.Hub.Register(ctx, connection)
+}
+
+func (h *burstCommandHub) HandleVersion(ctx context.Context, _ application.Client, _ int, payload []byte) error {
+	var command struct {
+		RequestID string `json:"request_id"`
+	}
+	if err := json.Unmarshal(payload, &command); err != nil {
+		return err
+	}
+	if h.started != nil {
+		select {
+		case h.started <- struct{}{}:
+		default:
+		}
+	}
+	h.once.Do(func() {
+		close(h.entered)
+		select {
+		case <-h.release:
+		case <-ctx.Done():
+		}
+	})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	h.processed <- command.RequestID
+	return nil
+}
+
+type boundedTestBudget struct {
+	mu     sync.Mutex
+	active map[string]bool
+}
+
+func (*boundedTestBudget) ConsumeWebSocketTicket(context.Context, string) (bool, error) {
+	return true, nil
+}
+func (b *boundedTestBudget) AllowConnection(_ context.Context, _ uuid.UUID, id string) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.active) >= 8 {
+		return false, nil
+	}
+	b.active[id] = true
+	return true, nil
+}
+func (b *boundedTestBudget) ReleaseConnection(_ context.Context, _ uuid.UUID, id string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.active, id)
+	return nil
+}
+
+func TestMaxSizeCommandBudgetAcrossEightLiveSockets(t *testing.T) {
+	const sockets = 8
+	secret, userID := []byte("01234567890123456789012345678901"), uuid.New()
+	hub := application.NewHub(nil, nil, nil, nil, nil, nil, nil)
+	gate := &burstCommandHub{Hub: hub, client: make(chan *client, sockets), entered: make(chan struct{}), release: make(chan struct{}), started: make(chan struct{}, sockets), processed: make(chan string, sockets*6)}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(gate.release) }) }
+	budget := &boundedTestBudget{active: make(map[string]bool)}
+	handler := NewHandler(context.Background(), hub, sharedauth.NewSessionValidator(sessionVersionReader{version: 3}, secret), budget, map[string]struct{}{"https://chat.localhost": {}})
+	handler.hub = gate
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	var conns []*websocket.Conn
+	defer func() {
+		release()
+		for _, conn := range conns {
+			_ = conn.Close()
+		}
+		done := make(chan struct{})
+		go func() { handler.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Error("socket pumps did not terminate")
+		}
+	}()
+	ticket := func() string {
+		value, err := jwt.NewWithClaims(jwt.SigningMethodHS256, sharedauth.Claims{
+			BrowserID: uuid.NewString(), BrowserGeneration: uuid.NewString(), SessionVersion: 3,
+			DeviceID: uuid.NewString(), Purpose: "websocket",
+			RegisteredClaims: jwt.RegisteredClaims{Subject: userID.String(), ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Minute))},
+		}).SignedString(secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	frame := func(id string) []byte {
+		prefix := `{"version":4,"type":"presence.refresh","request_id":"` + id + `","payload":{"padding":"`
+		suffix := `"}}`
+		return []byte(prefix + strings.Repeat("x", maxFrameSize-len(prefix)-len(suffix)) + suffix)
+	}
+	total := 0
+	for i := 0; i < sockets; i++ {
+		conn, response, err := (&websocket.Dialer{HandshakeTimeout: time.Second}).Dial(websocketURL(server.URL, ticket()), http.Header{"Origin": []string{"https://chat.localhost"}})
+		if err != nil {
+			if response != nil {
+				response.Body.Close()
+			}
+			t.Fatalf("socket %d: %v", i, err)
+		}
+		conns = append(conns, conn)
+		c := <-gate.client
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if _, _, err := conn.ReadMessage(); err != nil {
+			t.Fatalf("socket %d snapshot: %v", i, err)
+		}
+		if err := conn.WriteMessage(websocket.TextMessage, frame("first")); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-gate.started:
+		case <-time.After(time.Second):
+			t.Fatalf("socket %d command did not start", i)
+		}
+		for j := 0; j < maxQueuedCommandBytes/maxFrameSize; j++ {
+			if err := conn.WriteMessage(websocket.TextMessage, frame(strconv.Itoa(j))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		overflowID := "overflow-" + strconv.Itoa(i)
+		if err := conn.WriteMessage(websocket.TextMessage, frame(overflowID)); err != nil {
+			t.Fatal(err)
+		}
+		var rejection struct {
+			Type      string `json:"type"`
+			RequestID string `json:"request_id"`
+			Payload   struct {
+				Error string `json:"error"`
+			} `json:"payload"`
+		}
+		if err := conn.ReadJSON(&rejection); err != nil || rejection.Type != "message.rejected" || rejection.RequestID != overflowID || rejection.Payload.Error != "server busy; retry" {
+			t.Fatalf("socket %d byte limit rejection = %+v, error %v", i, rejection, err)
+		}
+		c.commandQueueMu.Lock()
+		queued := c.queuedCommandBytes
+		c.commandQueueMu.Unlock()
+		if queued != maxQueuedCommandBytes {
+			t.Fatalf("socket %d queued bytes = %d, want %d", i, queued, maxQueuedCommandBytes)
+		}
+		total += queued
+	}
+	if total != sockets*maxQueuedCommandBytes {
+		t.Fatalf("total queued command bytes = %d", total)
+	}
+	conn, response, err := (&websocket.Dialer{HandshakeTimeout: time.Second}).Dial(websocketURL(server.URL, ticket()), http.Header{"Origin": []string{"https://chat.localhost"}})
+	if conn != nil {
+		conn.Close()
+	}
+	if err == nil || response == nil || response.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("ninth socket response = %v, error %v", response, err)
+	}
+	response.Body.Close()
+}
+
+func TestSocketCommandBurstRejectsOverflowAndReadsControlFrames(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		count     int
+		closeBusy bool
+	}{
+		{name: "ordinary burst", count: 32},
+		{name: "explicit overload rejection", count: commandBufferSize + 32},
+		{name: "close while saturated", count: commandBufferSize + 1, closeBusy: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			count := test.count
+			secret := []byte("01234567890123456789012345678901")
+			hub := application.NewHub(nil, nil, nil, nil, nil, nil, nil)
+			gate := &burstCommandHub{Hub: hub, client: make(chan *client, 1), entered: make(chan struct{}), release: make(chan struct{}), processed: make(chan string, count)}
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(gate.release) }) }
+			defer release()
+			budget := &trackedSocketBudget{released: make(chan string, 1)}
+			handler := NewHandler(context.Background(), hub, sharedauth.NewSessionValidator(sessionVersionReader{version: 3}, secret), budget, map[string]struct{}{"https://chat.localhost": {}})
+			handler.hub = gate
+			server := httptest.NewServer(handler)
+			defer server.Close()
+			conn, response, err := (&websocket.Dialer{HandshakeTimeout: time.Second}).Dial(websocketURL(server.URL, signedTicket(t, secret, "websocket", time.Now().Add(time.Minute))), http.Header{"Origin": []string{"https://chat.localhost"}})
+			if err != nil {
+				if response != nil {
+					response.Body.Close()
+				}
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			serverClient := <-gate.client
+			_ = conn.SetReadDeadline(time.Now().Add(4 * time.Second))
+			if _, _, err := conn.ReadMessage(); err != nil {
+				t.Fatalf("initial snapshot: %v", err)
+			}
+			pong := make(chan string, 1)
+			conn.SetPongHandler(func(value string) error { pong <- value; return nil })
+			type rejection struct {
+				Type      string `json:"type"`
+				RequestID string `json:"request_id"`
+				Payload   struct {
+					Error string `json:"error"`
+				} `json:"payload"`
+			}
+			rejected := make(chan rejection, count)
+			readDone := make(chan struct{})
+			go func() {
+				defer close(readDone)
+				for {
+					var event rejection
+					if err := conn.ReadJSON(&event); err != nil {
+						return
+					}
+					rejected <- event
+				}
+			}()
+			for i := 0; i < count; i++ {
+				frame := `{"version":4,"type":"presence.refresh","request_id":"` + strconv.Itoa(i) + `"}`
+				if test.name == "explicit overload rejection" && i == commandBufferSize+1 {
+					frame = `{"version":4,"type":"call.start","request_id":"` + strconv.Itoa(i) + `","payload":{}}`
+				}
+				if test.name == "explicit overload rejection" && i == commandBufferSize+2 {
+					frame = `{"version":4,"type":"presence.refresh","request_id":"` + strconv.Itoa(i) + `","REQUEST_ID":"ambiguous"}`
+				}
+				if test.name == "explicit overload rejection" && i == commandBufferSize+3 {
+					frame = `{"version":4,"type":"message.send","request_id":"` + strings.Repeat("<", 30000) + `","payload":{}}`
+				}
+				if err := conn.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+					t.Fatalf("send command %d: %v", i, err)
+				}
+				if i == 0 {
+					<-gate.entered
+				}
+			}
+			wantQueued := count - 1
+			if wantQueued > commandBufferSize {
+				wantQueued = commandBufferSize
+			}
+			deadline := time.Now().Add(time.Second)
+			for len(serverClient.commands) != wantQueued && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			if got := len(serverClient.commands); got != wantQueued || serverClient.IsClosed() {
+				t.Fatalf("queued commands = %d, want %d; closed=%t", got, wantQueued, serverClient.IsClosed())
+			}
+			if err := conn.WriteControl(websocket.PingMessage, []byte("while-busy"), time.Now().Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case value := <-pong:
+				if value != "while-busy" {
+					t.Fatalf("pong = %q", value)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("ping was not answered while the command queue was full")
+			}
+			accepted := wantQueued + 1
+			for i := accepted; i < count; i++ {
+				select {
+				case event := <-rejected:
+					wantType, wantID := "message.rejected", strconv.Itoa(i)
+					if i == commandBufferSize+1 {
+						wantType = "call.rejected"
+					}
+					if i == commandBufferSize+2 {
+						wantID = ""
+					}
+					if i == commandBufferSize+3 {
+						wantID = strings.Repeat("<", 30000)
+					}
+					if event.Type != wantType || event.RequestID != wantID || event.Payload.Error != "server busy; retry" {
+						t.Fatalf("rejection for %d = %+v", i, event)
+					}
+				case <-time.After(time.Second):
+					t.Fatalf("command %d was silently dropped", i)
+				}
+			}
+			if test.closeBusy {
+				if err := conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case <-budget.released:
+				case <-time.After(time.Second):
+					t.Fatal("close frame was not processed while command queue was full")
+				}
+				select {
+				case <-readDone:
+				case <-time.After(time.Second):
+					t.Fatal("socket reader did not terminate")
+				}
+				return
+			}
+			release()
+			for i := 0; i < accepted; i++ {
+				select {
+				case got := <-gate.processed:
+					if got != strconv.Itoa(i) {
+						t.Fatalf("processed command %d = %q", i, got)
+					}
+				case <-time.After(time.Second):
+					t.Fatalf("command %d was not processed", i)
+				}
+			}
+			if serverClient.IsClosed() {
+				t.Fatal("connection closed during burst")
+			}
+			_ = conn.Close()
+			<-readDone
+			done := make(chan struct{})
+			go func() { handler.Wait(); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Fatal("socket pumps did not terminate")
+			}
+		})
+	}
+}
+
+func TestSocketOverloadClosesExplicitlyWhenRejectionQueueIsFull(t *testing.T) {
+	result := make(chan bool, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		socket, err := (&websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}).Upgrade(w, r, nil)
+		if err != nil {
+			result <- true
+			return
+		}
+		defer socket.Close()
+		c := &client{socket: socket, protocol: application.ProtocolVersion, rejections: make(chan []byte, 1)}
+		c.rejections <- []byte(`{}`)
+		result <- c.rejectOverloadedCommand([]byte(`{"version":4,"type":"message.send","request_id":"overflow","payload":{}}`))
+	}))
+	defer server.Close()
+	conn, response, err := (&websocket.Dialer{HandshakeTimeout: time.Second}).Dial(websocketURL(server.URL, "unused"), nil)
+	if err != nil {
+		if response != nil {
+			response.Body.Close()
+		}
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	_, _, err = conn.ReadMessage()
+	var closeErr *websocket.CloseError
+	if !errors.As(err, &closeErr) || closeErr.Code != websocket.CloseTryAgainLater || closeErr.Text != "server busy" {
+		t.Fatalf("overload close = %v, want 1013 server busy", err)
+	}
+	if <-result {
+		t.Fatal("full rejection queue was reported as accepted")
+	}
+}
+
+func TestSocketQueueByteBudgetsAcrossConnectionLimit(t *testing.T) {
+	const connectionBudget = 8
+	total := 0
+	for i := 0; i < connectionBudget; i++ {
+		c := &client{
+			protocol: application.ProtocolVersion, commands: make(chan []byte, commandBufferSize),
+			rejections: make(chan []byte, commandBufferSize), send: make(chan []byte, 16),
+			closeRequest: make(chan struct{}, 1),
+		}
+		frame := make([]byte, maxFrameSize)
+		for j := 0; j < maxQueuedCommandBytes/maxFrameSize; j++ {
+			if !c.enqueueCommand(frame) {
+				t.Fatalf("connection %d rejected frame %d before byte budget", i, j)
+			}
+		}
+		if c.enqueueCommand(frame) || c.queuedCommandBytes != maxQueuedCommandBytes {
+			t.Fatalf("connection %d command bytes = %d", i, c.queuedCommandBytes)
+		}
+		command, err := json.Marshal(map[string]any{"version": 4, "type": "message.send", "request_id": strings.Repeat("<", 16000), "payload": map[string]any{}})
+		if err != nil || !c.rejectOverloadedCommand(command) {
+			t.Fatalf("connection %d first rejection: %v", i, err)
+		}
+		rejectionSize := c.queuedRejectionBytes
+		for c.queuedRejectionBytes+rejectionSize <= maxQueuedRejectionBytes && len(c.rejections) < cap(c.rejections) {
+			if !c.rejectOverloadedCommand(command) {
+				t.Fatalf("connection %d rejection refused before byte budget", i)
+			}
+		}
+		if c.queuedRejectionBytes > maxQueuedRejectionBytes || c.queuedRejectionBytes+rejectionSize <= maxQueuedRejectionBytes {
+			t.Fatalf("connection %d rejection bytes = %d", i, c.queuedRejectionBytes)
+		}
+		event := strings.Repeat("x", maxQueuedSendBytes/cap(c.send)-2)
+		for j := 0; j < cap(c.send); j++ {
+			if !c.SendJSON(event) {
+				t.Fatalf("connection %d event %d rejected before byte budget", i, j)
+			}
+		}
+		if c.queuedSendBytes != maxQueuedSendBytes || c.SendJSON("overflow") || !c.IsClosed() {
+			t.Fatalf("connection %d outbound bytes = %d, closed = %t", i, c.queuedSendBytes, c.IsClosed())
+		}
+		total += c.queuedCommandBytes + c.queuedRejectionBytes + c.queuedSendBytes
+	}
+	limit := connectionBudget * (maxQueuedCommandBytes + maxQueuedRejectionBytes + maxQueuedSendBytes)
+	if total > limit {
+		t.Fatalf("total queued bytes = %d, limit = %d", total, limit)
+	}
+}
+
+func TestSocketLongRequestIDsRemainCorrelated(t *testing.T) {
+	for _, size := range []int{128, 129, 30000} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			secret := []byte("01234567890123456789012345678901")
+			handler := newNetworkHandler(secret, &networkTicketConsumer{allow: true})
+			server := httptest.NewServer(handler)
+			defer server.Close()
+			conn, response, err := (&websocket.Dialer{HandshakeTimeout: time.Second}).Dial(websocketURL(server.URL, signedTicket(t, secret, "websocket", time.Now().Add(time.Minute))), http.Header{"Origin": []string{"https://chat.localhost"}})
+			if err != nil {
+				if response != nil {
+					response.Body.Close()
+				}
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+			if _, _, err := conn.ReadMessage(); err != nil {
+				t.Fatal(err)
+			}
+			requestID := strings.Repeat("<", size)
+			frame := `{"version":4,"type":"message.reply.send","request_id":"` + requestID + `","payload":{}}`
+			if err := conn.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+				t.Fatal(err)
+			}
+			_, payload, err := conn.ReadMessage()
+			var rejection struct {
+				Type      string `json:"type"`
+				RequestID string `json:"request_id"`
+			}
+			if err != nil || json.Unmarshal(payload, &rejection) != nil || rejection.Type != "message.rejected" || rejection.RequestID != requestID {
+				t.Fatalf("allowed request ID rejection = %+v, error %v", rejection, err)
+			}
+		})
+	}
+}
+
+type reconciliationTransportCoordinator struct{ earlyCallCoordinator }
+
+func (reconciliationTransportCoordinator) AllowReconciliation(context.Context, uuid.UUID) (bool, error) {
+	return true, nil
+}
+
+type fullReconciliationRepository struct {
+	result application.Reconciliation
+	limits chan int
+}
+
+func (r *fullReconciliationRepository) Reconcile(_ context.Context, _, _ uuid.UUID, _ int64, limit int) (application.Reconciliation, error) {
+	r.limits <- limit
+	return r.result, nil
+}
+
+func TestSocketReconcilesHundredMaximumMessagesWithJSONEscaping(t *testing.T) {
+	const count = application.ReconciliationMessageLimit
+	secret := []byte("01234567890123456789012345678901")
+	conversationID := uuid.New()
+	body := strings.Repeat("@x", messaging.MaxMentions) + strings.Repeat("<", 4096-2*messaging.MaxMentions)
+	mentions := make([]messaging.Mention, messaging.MaxMentions)
+	for i := range mentions {
+		mentions[i] = messaging.Mention{UserID: uuid.New(), Start: i * 2, End: i*2 + 2}
+	}
+	if len(body) != 4096 || !messaging.ValidateMentions(body, mentions) || !messaging.ValidateContent("text", body, mentions) {
+		t.Fatal("maximum-size message fixture is invalid")
+	}
+	result := application.Reconciliation{Messages: make([]messaging.Message, count), NextAfterSequence: count, HighWatermark: count + 1, HasMore: true, OwnReadSequence: 4, PeerReadSequence: 3}
+	for i := range result.Messages {
+		id := uuid.New()
+		result.Messages[i] = messaging.Message{
+			ID: uuid.New(), ConversationID: conversationID, SenderID: uuid.New(),
+			ClientMessageID: strconv.Itoa(i) + strings.Repeat("<", 128-len(strconv.Itoa(i))),
+			Sequence:        int64(i + 1), Body: body, BodyFormat: "basic_v1", CreatedAt: time.Unix(1, 0).UTC(),
+			Kind: "user", ContentType: "text", Mentions: mentions, ReplyToMessageID: &id,
+		}
+	}
+	for i := 0; i < 15; i++ {
+		result.PeerReadCursors = append(result.PeerReadCursors, application.PeerReadCursor{UserID: uuid.New(), Sequence: int64(i + 1), VisibleFromSequence: 1})
+	}
+	repository := &fullReconciliationRepository{result: result, limits: make(chan int, 1)}
+	hub := application.NewHubWithReconciliationAndLogger(nil, nil, reconciliationTransportCoordinator{}, nil, nil, repository, nil, nil, slog.Default())
+	handler := NewHandler(context.Background(), hub, sharedauth.NewSessionValidator(sessionVersionReader{version: 3}, secret), &trackedSocketBudget{released: make(chan string, 1)}, map[string]struct{}{"https://chat.localhost": {}})
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	conn, response, err := (&websocket.Dialer{HandshakeTimeout: time.Second}).Dial(websocketURL(server.URL, signedTicket(t, secret, "websocket", time.Now().Add(time.Minute))), http.Header{"Origin": []string{"https://chat.localhost"}})
+	if err != nil {
+		if response != nil {
+			response.Body.Close()
+		}
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, _, err := conn.ReadMessage(); err != nil {
+		t.Fatal(err)
+	}
+	requestID := strings.Repeat("<", 30000)
+	frame := `{"version":4,"type":"conversation.reconcile","request_id":"` + requestID + `","payload":{"conversation_id":"` + conversationID.String() + `","after_sequence":0}}`
+	if len(frame) > maxFrameSize {
+		t.Fatalf("fixture command exceeds frame limit: %d", len(frame))
+	}
+	if err := conn.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+		t.Fatal(err)
+	}
+	_, encoded, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("maximum reconciliation did not arrive: %v", err)
+	}
+	if len(encoded) < count*(4096-2*messaging.MaxMentions)*6 || len(encoded) > maxQueuedSendBytes {
+		t.Fatalf("escaped reconciliation size = %d", len(encoded))
+	}
+	var event struct {
+		Version   int                        `json:"version"`
+		Type      string                     `json:"type"`
+		RequestID string                     `json:"request_id"`
+		Payload   application.Reconciliation `json:"payload"`
+	}
+	if err := json.Unmarshal(encoded, &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.Version != 4 || event.Type != "conversation.reconciled" || event.RequestID != requestID || event.Payload.ConversationID != conversationID || !event.Payload.HasMore || event.Payload.NextAfterSequence != count || len(event.Payload.Messages) != count || len(event.Payload.PeerReadCursors) != 15 {
+		t.Fatalf("reconciliation metadata: version=%d type=%q request match=%t messages=%d cursors=%d hasMore=%t", event.Version, event.Type, event.RequestID == requestID, len(event.Payload.Messages), len(event.Payload.PeerReadCursors), event.Payload.HasMore)
+	}
+	for i, message := range event.Payload.Messages {
+		want := result.Messages[i]
+		if message.ID != want.ID || message.Sequence != want.Sequence || message.Body != body || message.ClientMessageID != want.ClientMessageID || len(message.Mentions) != messaging.MaxMentions || message.ReplyToMessageID == nil || *message.ReplyToMessageID != *want.ReplyToMessageID {
+			t.Fatalf("reconciled message %d did not survive transport", i)
+		}
+	}
+	if limit := <-repository.limits; limit != count {
+		t.Fatalf("reconciliation limit = %d, want %d", limit, count)
+	}
+	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"version":4,"type":"message.reply.send","request_id":"after","payload":{}}`)); err != nil {
+		t.Fatal(err)
+	}
+	var rejection struct {
+		Type      string `json:"type"`
+		RequestID string `json:"request_id"`
+	}
+	if err := conn.ReadJSON(&rejection); err != nil || rejection.Type != "message.rejected" || rejection.RequestID != "after" {
+		t.Fatalf("socket after reconciliation = %+v, error %v", rejection, err)
+	}
+}
+
+type largeSnapshotPresence struct{ peers []uuid.UUID }
+
+func (p largeSnapshotPresence) PeerIDs(context.Context, uuid.UUID) ([]uuid.UUID, error) {
+	return p.peers, nil
+}
+func (largeSnapshotPresence) RecipientID(context.Context, uuid.UUID, uuid.UUID) (uuid.UUID, error) {
+	return uuid.Nil, nil
+}
+
+type allOnlineSnapshotCoordinator struct{ earlyCallCoordinator }
+
+func (allOnlineSnapshotCoordinator) Online(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
+	online := make(map[uuid.UUID]bool, len(ids))
+	for _, id := range ids {
+		online[id] = true
+	}
+	return online, nil
+}
+
+type selectiveSnapshotCoordinator struct {
+	earlyCallCoordinator
+	online map[uuid.UUID]bool
+}
+
+func (c selectiveSnapshotCoordinator) Online(context.Context, []uuid.UUID) (map[uuid.UUID]bool, error) {
+	return c.online, nil
+}
+
+func TestSocketStreamsOnlyOnlineSnapshotPeers(t *testing.T) {
+	peers := []uuid.UUID{uuid.New(), uuid.New(), uuid.New(), uuid.New()}
+	secret := []byte("01234567890123456789012345678901")
+	hub := application.NewHub(nil, largeSnapshotPresence{peers: peers}, selectiveSnapshotCoordinator{online: map[uuid.UUID]bool{peers[1]: true, peers[3]: true}}, nil, nil, nil, nil)
+	handler := NewHandler(context.Background(), hub, sharedauth.NewSessionValidator(sessionVersionReader{version: 3}, secret), &trackedSocketBudget{released: make(chan string, 1)}, map[string]struct{}{"https://chat.localhost": {}})
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	conn, response, err := (&websocket.Dialer{HandshakeTimeout: time.Second}).Dial(websocketURL(server.URL, signedTicket(t, secret, "websocket", time.Now().Add(time.Minute))), http.Header{"Origin": []string{"https://chat.localhost"}})
+	if err != nil {
+		if response != nil {
+			response.Body.Close()
+		}
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	var event struct {
+		Type    string `json:"type"`
+		Payload struct {
+			UserIDs []uuid.UUID `json:"user_ids"`
+		} `json:"payload"`
+	}
+	if err := conn.ReadJSON(&event); err != nil || event.Type != "presence.snapshot" || len(event.Payload.UserIDs) != 2 || event.Payload.UserIDs[0] != peers[1] || event.Payload.UserIDs[1] != peers[3] {
+		t.Fatalf("selective snapshot = %+v, error %v", event, err)
+	}
+}
+
+func TestSocketStreamsLargePresenceSnapshotAndRefresh(t *testing.T) {
+	const peerCount = 110000
+	peers := make([]uuid.UUID, peerCount)
+	for i := range peers {
+		binary.BigEndian.PutUint64(peers[i][8:], uint64(i+1))
+	}
+	secret := []byte("01234567890123456789012345678901")
+	hub := application.NewHub(nil, largeSnapshotPresence{peers: peers}, allOnlineSnapshotCoordinator{}, nil, nil, nil, nil)
+	handler := NewHandler(context.Background(), hub, sharedauth.NewSessionValidator(sessionVersionReader{version: 3}, secret), &trackedSocketBudget{released: make(chan string, 1)}, map[string]struct{}{"https://chat.localhost": {}})
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	conn, response, err := (&websocket.Dialer{HandshakeTimeout: time.Second}).Dial(websocketURL(server.URL, signedTicket(t, secret, "websocket", time.Now().Add(time.Minute))), http.Header{"Origin": []string{"https://chat.localhost"}})
+	if err != nil {
+		if response != nil {
+			response.Body.Close()
+		}
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(20 * time.Second))
+	readSnapshot := func() {
+		t.Helper()
+		_, encoded, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("large snapshot did not arrive: %v", err)
+		}
+		if len(encoded) <= maxQueuedSendBytes {
+			t.Fatalf("snapshot size = %d, want greater than %d", len(encoded), maxQueuedSendBytes)
+		}
+		var event struct {
+			Version int    `json:"version"`
+			Type    string `json:"type"`
+			Payload struct {
+				UserIDs []uuid.UUID `json:"user_ids"`
+			} `json:"payload"`
+		}
+		if err := json.Unmarshal(encoded, &event); err != nil || event.Version != 4 || event.Type != "presence.snapshot" || len(event.Payload.UserIDs) != len(peers) {
+			t.Fatalf("large snapshot metadata: version=%d type=%q count=%d error=%v", event.Version, event.Type, len(event.Payload.UserIDs), err)
+		}
+		for i, id := range event.Payload.UserIDs {
+			if id != peers[i] {
+				t.Fatalf("snapshot peer mismatch at %d", i)
+			}
+		}
+	}
+	readSnapshot()
+	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"version":4,"type":"presence.refresh","request_id":"refresh"}`)); err != nil {
+		t.Fatal(err)
+	}
+	readSnapshot()
+}
+
+func TestSocketOutboundOversizeClosesExplicitly(t *testing.T) {
+	secret := []byte("01234567890123456789012345678901")
+	hub := application.NewHub(nil, nil, nil, nil, nil, nil, nil)
+	gate := &burstCommandHub{Hub: hub, client: make(chan *client, 1), entered: make(chan struct{}), release: make(chan struct{}), processed: make(chan string, 1)}
+	handler := NewHandler(context.Background(), hub, sharedauth.NewSessionValidator(sessionVersionReader{version: 3}, secret), &trackedSocketBudget{released: make(chan string, 1)}, map[string]struct{}{"https://chat.localhost": {}})
+	handler.hub = gate
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	conn, response, err := (&websocket.Dialer{HandshakeTimeout: time.Second}).Dial(websocketURL(server.URL, signedTicket(t, secret, "websocket", time.Now().Add(time.Minute))), http.Header{"Origin": []string{"https://chat.localhost"}})
+	if err != nil {
+		if response != nil {
+			response.Body.Close()
+		}
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	c := <-gate.client
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	if _, _, err := conn.ReadMessage(); err != nil {
+		t.Fatal(err)
+	}
+	if c.SendJSON(strings.Repeat("x", maxQueuedSendBytes)) {
+		t.Fatal("oversized outbound event was accepted")
+	}
+	_, _, err = conn.ReadMessage()
+	var closeErr *websocket.CloseError
+	if !errors.As(err, &closeErr) || closeErr.Code != websocket.CloseMessageTooBig || closeErr.Text != "outbound event too large" {
+		t.Fatalf("outbound oversize close = %v", err)
+	}
+}
+
+type earlyCallRegistry struct {
+	started      chan application.Call
+	ended        chan string
+	startEntered chan struct{}
+	cancelled    chan struct{}
+	releaseStart chan struct{}
+}
+
+func (r *earlyCallRegistry) Start(ctx context.Context, call application.Call, _ string) (application.Call, error) {
+	if r.startEntered != nil {
+		close(r.startEntered)
+		<-ctx.Done()
+		close(r.cancelled)
+		<-r.releaseStart
+	}
+	r.started <- call
+	return call, nil
+}
+func (*earlyCallRegistry) Accept(context.Context, uuid.UUID, uuid.UUID, string, string) (application.Call, error) {
+	return application.Call{}, application.ErrCallUnavailable
+}
+func (*earlyCallRegistry) Decline(context.Context, uuid.UUID, uuid.UUID, string, string) (application.Call, error) {
+	return application.Call{}, application.ErrCallUnavailable
+}
+func (*earlyCallRegistry) Cancel(context.Context, uuid.UUID, uuid.UUID, string, string) (application.Call, error) {
+	return application.Call{}, application.ErrCallUnavailable
+}
+func (*earlyCallRegistry) End(context.Context, uuid.UUID, uuid.UUID, string, string) (application.Call, error) {
+	return application.Call{}, application.ErrCallUnavailable
+}
+func (r *earlyCallRegistry) EndByDevice(_ context.Context, _ uuid.UUID, _ string, connectionID string) ([]application.Call, error) {
+	r.ended <- connectionID
+	return nil, nil
+}
+func (*earlyCallRegistry) Get(context.Context, uuid.UUID) (application.Call, error) {
+	return application.Call{}, application.ErrCallNotFound
+}
+func (*earlyCallRegistry) PublishCall(context.Context, application.CallChange) error { return nil }
+
+func TestServeHTTPRegistersBeforeEarlyCallAndCleansUpOnDisconnect(t *testing.T) {
+	secret := []byte("01234567890123456789012345678901")
+	calls := &earlyCallRegistry{started: make(chan application.Call, 1), ended: make(chan string, 1)}
+	hub := application.NewHub(nil, earlyCallPresence{recipient: uuid.New()}, earlyCallCoordinator{}, nil, nil, calls, nil)
+	gate := &gatedRegistrationHub{Hub: hub, entered: make(chan struct{}), release: make(chan struct{})}
+	handler := NewHandler(context.Background(), hub, sharedauth.NewSessionValidator(sessionVersionReader{version: 3}, secret), &networkTicketConsumer{allow: true}, map[string]struct{}{"https://chat.localhost": {}})
+	handler.hub = gate
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	conn, response, err := (&websocket.Dialer{HandshakeTimeout: time.Second}).Dial(websocketURL(server.URL, signedTicket(t, secret, "websocket", time.Now().Add(time.Minute))), http.Header{"Origin": []string{"https://chat.localhost"}})
+	if err != nil {
+		if response != nil {
+			response.Body.Close()
+		}
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	<-gate.entered
+	command := `{"version":4,"type":"call.start","request_id":"early","payload":{"conversation_id":"` + uuid.NewString() + `"}}`
+	if err := conn.WriteMessage(websocket.TextMessage, []byte(command)); err != nil {
+		close(gate.release)
+		t.Fatal(err)
+	}
+	select {
+	case <-calls.started:
+		close(gate.release)
+		t.Fatal("call started before registration")
+	default:
+	}
+	close(gate.release)
+	var started application.Call
+	select {
+	case started = <-calls.started:
+	case <-time.After(time.Second):
+		t.Fatal("early command was not processed after registration")
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	for {
+		var event struct {
+			Type string `json:"type"`
+		}
+		if err := conn.ReadJSON(&event); err != nil {
+			t.Fatalf("caller did not receive call.ringing: %v", err)
+		}
+		if event.Type == "call.ringing" {
+			break
+		}
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case connectionID := <-calls.ended:
+		if connectionID == "" || connectionID != started.CallerConnectionID {
+			t.Fatalf("cleaned connection = %q, caller = %q", connectionID, started.CallerConnectionID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("disconnect did not clean up the early call owner")
+	}
+	if gate.violation.Load() {
+		t.Fatal("command reached the hub before registration")
+	}
+}
+
+func TestServeHTTPDisconnectBeforeRegistrationCompletesCleansUp(t *testing.T) {
+	secret := []byte("01234567890123456789012345678901")
+	calls := &earlyCallRegistry{started: make(chan application.Call, 1), ended: make(chan string, 1)}
+	hub := application.NewHub(nil, earlyCallPresence{recipient: uuid.New()}, earlyCallCoordinator{}, nil, nil, calls, nil)
+	gate := &gatedRegistrationHub{Hub: hub, entered: make(chan struct{}), release: make(chan struct{})}
+	defer close(gate.release)
+	handler := NewHandler(context.Background(), hub, sharedauth.NewSessionValidator(sessionVersionReader{version: 3}, secret), &networkTicketConsumer{allow: true}, map[string]struct{}{"https://chat.localhost": {}})
+	handler.hub = gate
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	conn, response, err := (&websocket.Dialer{HandshakeTimeout: time.Second}).Dial(websocketURL(server.URL, signedTicket(t, secret, "websocket", time.Now().Add(time.Minute))), http.Header{"Origin": []string{"https://chat.localhost"}})
+	if err != nil {
+		if response != nil {
+			response.Body.Close()
+		}
+		t.Fatal(err)
+	}
+	<-gate.entered
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { handler.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("connection goroutines remained after disconnect")
+	}
+	select {
+	case <-calls.started:
+		t.Fatal("disconnect unexpectedly started a call")
+	default:
+	}
+	select {
+	case <-calls.ended:
+		t.Fatal("unregistered connection unexpectedly ran call cleanup")
+	default:
+	}
+}
+
+func TestSocketCleanupWaitsForInFlightCallReservation(t *testing.T) {
+	secret := []byte("01234567890123456789012345678901")
+	calls := &earlyCallRegistry{started: make(chan application.Call, 1), ended: make(chan string, 1), startEntered: make(chan struct{}), cancelled: make(chan struct{}), releaseStart: make(chan struct{})}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(calls.releaseStart) }) }
+	defer release()
+	hub := application.NewHub(nil, earlyCallPresence{recipient: uuid.New()}, earlyCallCoordinator{}, nil, nil, calls, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	handler := NewHandler(ctx, hub, sharedauth.NewSessionValidator(sessionVersionReader{version: 3}, secret), &networkTicketConsumer{allow: true}, map[string]struct{}{"https://chat.localhost": {}})
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	conn, response, err := (&websocket.Dialer{HandshakeTimeout: time.Second}).Dial(websocketURL(server.URL, signedTicket(t, secret, "websocket", time.Now().Add(time.Minute))), http.Header{"Origin": []string{"https://chat.localhost"}})
+	if err != nil {
+		if response != nil {
+			response.Body.Close()
+		}
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	command := `{"version":4,"type":"call.start","request_id":"in-flight","payload":{"conversation_id":"` + uuid.NewString() + `"}}`
+	if err := conn.WriteMessage(websocket.TextMessage, []byte(command)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-calls.startEntered:
+	case <-time.After(time.Second):
+		t.Fatal("call reservation did not start")
+	}
+	cancel()
+	select {
+	case <-calls.cancelled:
+	case <-time.After(time.Second):
+		t.Fatal("connection shutdown did not cancel the command")
+	}
+	select {
+	case <-calls.ended:
+		t.Fatal("disconnect cleanup ran before in-flight reservation finished")
+	default:
+	}
+	release()
+	var started application.Call
+	select {
+	case started = <-calls.started:
+	case <-time.After(time.Second):
+		t.Fatal("reservation did not finish")
+	}
+	select {
+	case connectionID := <-calls.ended:
+		if connectionID != started.CallerConnectionID {
+			t.Fatalf("cleaned connection = %q, caller = %q", connectionID, started.CallerConnectionID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("disconnect cleanup did not follow reservation")
+	}
+	done := make(chan struct{})
+	go func() { handler.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("connection did not terminate")
+	}
+}
+
+func (r *blockedReplayRepository) Pending(ctx context.Context, _ uuid.UUID, _ int) ([]messaging.Message, error) {
+	close(r.entered)
+	<-ctx.Done()
+	close(r.exited)
+	return nil, ctx.Err()
+}
+
+func (*blockedReplayRepository) MarkDelivered(context.Context, uuid.UUID, []uuid.UUID) error {
+	return nil
+}
+
+func TestServeHTTPReadsCommandsAndCancelsReplayOnDisconnect(t *testing.T) {
+	secret := []byte("01234567890123456789012345678901")
+	delivery := &blockedReplayRepository{entered: make(chan struct{}), exited: make(chan struct{})}
+	hub := application.NewHub(nil, nil, nil, delivery, nil, nil, nil)
+	handler := NewHandler(context.Background(), hub, sharedauth.NewSessionValidator(sessionVersionReader{version: 3}, secret), &networkTicketConsumer{allow: true}, map[string]struct{}{"https://chat.localhost": {}})
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	ticket, err := jwt.NewWithClaims(jwt.SigningMethodHS256, sharedauth.Claims{
+		BrowserID: uuid.NewString(), BrowserGeneration: uuid.NewString(), SessionVersion: 3,
+		DeviceID: uuid.NewString(), Purpose: "websocket",
+		RegisteredClaims: jwt.RegisteredClaims{Subject: uuid.NewString(), ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Minute))},
+	}).SignedString(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, response, err := (&websocket.Dialer{HandshakeTimeout: time.Second}).Dial(websocketURL(server.URL, ticket), http.Header{"Origin": []string{"https://chat.localhost"}})
+	if err != nil {
+		if response != nil {
+			response.Body.Close()
+		}
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	var snapshot struct {
+		Type string `json:"type"`
+	}
+	if err := conn.ReadJSON(&snapshot); err != nil || snapshot.Type != "presence.snapshot" {
+		t.Fatalf("initial event = %+v, error %v", snapshot, err)
+	}
+	select {
+	case <-delivery.entered:
+	case <-time.After(time.Second):
+		t.Fatal("replay did not start")
+	}
+	pong := make(chan string, 1)
+	conn.SetPongHandler(func(data string) error { pong <- data; return nil })
+	if err := conn.WriteControl(websocket.PingMessage, []byte("during-replay"), time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	command := `{"version":4,"type":"group.call.start","request_id":"during-replay","payload":{"conversation_id":"` + uuid.NewString() + `"}}`
+	if err := conn.WriteMessage(websocket.TextMessage, []byte(command)); err != nil {
+		t.Fatal(err)
+	}
+	var rejection struct {
+		Type      string `json:"type"`
+		RequestID string `json:"request_id"`
+	}
+	if err := conn.ReadJSON(&rejection); err != nil || rejection.Type != "call.rejected" || rejection.RequestID != "during-replay" {
+		t.Fatalf("command response = %+v, error %v", rejection, err)
+	}
+	select {
+	case data := <-pong:
+		if data != "during-replay" {
+			t.Fatalf("pong payload = %q", data)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ping was not answered during replay")
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-delivery.exited:
+	case <-time.After(time.Second):
+		t.Fatal("disconnect did not cancel blocked replay")
+	}
+	done := make(chan struct{})
+	go func() { handler.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("connection goroutines did not exit after disconnect")
+	}
+}
+
+func TestReplayQueueDrainsBacklogLargerThanCapacity(t *testing.T) {
+	const capacity, count = 16, 25
+	const replayLimit = capacity / 2
+	c := &client{send: make(chan []byte, capacity), sendAvailable: make(chan struct{}, 1), closeRequest: make(chan struct{}, 1), done: make(chan struct{}), protocol: application.ProtocolVersion}
+	for i := 0; i < replayLimit; i++ {
+		if !c.SendReplayJSON(context.Background(), i) {
+			t.Fatalf("initial replay %d rejected", i)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan bool, 1)
+	go func() {
+		for i := replayLimit; i < count; i++ {
+			if !c.SendReplayJSON(ctx, i) {
+				result <- false
+				return
+			}
+		}
+		result <- true
+	}()
+	for i := 0; i < count; i++ {
+		select {
+		case payload := <-c.send:
+			var got int
+			if err := json.Unmarshal(payload, &got); err != nil || got != i {
+				t.Fatalf("replay %d = %s, error %v", i, payload, err)
+			}
+			select {
+			case c.sendAvailable <- struct{}{}:
+			default:
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("replay stalled at %d", i)
+		}
+	}
+	select {
+	case ok := <-result:
+		if !ok || len(c.closeRequest) != 0 {
+			t.Fatal("backlog caused rejection or closure")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("replay did not finish")
+	}
+}
+
+func TestReplayReservesCapacityForLiveEvents(t *testing.T) {
+	const capacity = 16
+	c := &client{send: make(chan []byte, capacity), sendAvailable: make(chan struct{}, 1), closeRequest: make(chan struct{}, 1), done: make(chan struct{}), protocol: application.ProtocolVersion}
+	for i := 0; i < capacity/2; i++ {
+		if !c.SendReplayJSON(context.Background(), i) {
+			t.Fatalf("replay %d rejected", i)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan bool, 1)
+	go func() { result <- c.SendReplayJSON(ctx, "waiting") }()
+	if !c.SendJSON("live") {
+		t.Fatal("live event rejected while replay occupied its reserved capacity")
+	}
+	if c.IsClosed() || len(c.closeRequest) != 0 || len(c.send) != capacity/2+1 {
+		t.Fatal("live admission closed or corrupted the queue")
+	}
+	for i := 0; i < capacity/2; i++ {
+		var got int
+		if err := json.Unmarshal(<-c.send, &got); err != nil || got != i {
+			t.Fatalf("queued replay %d = %d, error %v", i, got, err)
+		}
+	}
+	if got := string(<-c.send); got != `"live"` {
+		t.Fatalf("live event = %s", got)
+	}
+	c.sendAvailable <- struct{}{}
+	select {
+	case ok := <-result:
+		if !ok || string(<-c.send) != `"waiting"` {
+			t.Fatal("waiting replay was not admitted after queue drained")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("replay did not resume")
+	}
+}
+
+func TestReplayQueueWaitsForCapacityAndHonorsCancellation(t *testing.T) {
+	c := &client{send: make(chan []byte, 1), sendAvailable: make(chan struct{}, 1), closeRequest: make(chan struct{}, 1), done: make(chan struct{}), protocol: application.ProtocolVersion}
+	if !c.SendReplayJSON(context.Background(), "first") {
+		t.Fatal("initial replay was rejected")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan bool, 1)
+	go func() { result <- c.SendReplayJSON(ctx, "second") }()
+	// The full queue cannot admit the second event until the writer drains it.
+	select {
+	case <-result:
+		t.Fatal("replay completed while queue was full")
+	default:
+	}
+	if got := string(<-c.send); got != `"first"` {
+		t.Fatalf("first payload = %s", got)
+	}
+	c.sendAvailable <- struct{}{}
+	select {
+	case accepted := <-result:
+		if !accepted {
+			t.Fatal("replay rejected after queue drained")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("replay did not resume after queue drained")
+	}
+	if got := string(<-c.send); got != `"second"` {
+		t.Fatalf("second payload = %s", got)
+	}
+	if !c.SendReplayJSON(context.Background(), "full") {
+		t.Fatal("could not refill queue")
+	}
+	started := make(chan struct{})
+	go func() {
+		close(started)
+		result <- c.SendReplayJSON(ctx, "cancelled")
+	}()
+	<-started
+	cancel()
+	select {
+	case accepted := <-result:
+		if accepted {
+			t.Fatal("cancelled replay was admitted")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancelled replay remained blocked")
+	}
+	if got := string(<-c.send); got != `"full"` || len(c.send) != 0 {
+		t.Fatalf("queue changed on cancellation: %s", got)
+	}
+}
+
+func TestReplayQueueUnblocksOnClose(t *testing.T) {
+	c := &client{send: make(chan []byte, 1), sendAvailable: make(chan struct{}, 1), closeRequest: make(chan struct{}, 1), done: make(chan struct{}), protocol: application.ProtocolVersion}
+	c.send <- []byte(`{}`)
+	result := make(chan bool, 1)
+	go func() { result <- c.SendReplayJSON(context.Background(), "pending") }()
+	c.sendMu.Lock()
+	c.closed = true
+	c.sendMu.Unlock()
+	close(c.done)
+	select {
+	case accepted := <-result:
+		if accepted {
+			t.Fatal("closed queue accepted replay")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("replay remained blocked after close")
+	}
+}
+
+func TestReplayQueueRejectsAfterLiveOverflowRequestsClose(t *testing.T) {
+	c := &client{send: make(chan []byte, 1), sendAvailable: make(chan struct{}, 1), closeRequest: make(chan struct{}, 1), done: make(chan struct{}), protocol: application.ProtocolVersion}
+	if !c.SendJSON("first") || c.SendJSON("overflow") {
+		t.Fatal("live queue did not reject overflow")
+	}
+	<-c.send
+	if c.SendReplayJSON(context.Background(), "pending") {
+		t.Fatal("replay admitted after overflow requested closure")
+	}
+	if len(c.closeRequest) != 1 || len(c.send) != 0 {
+		t.Fatal("overflow did not retain the closure request and empty queue")
 	}
 }
 

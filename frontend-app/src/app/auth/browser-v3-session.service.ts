@@ -1,0 +1,398 @@
+import {HttpErrorResponse} from '@angular/common/http';
+import {Injectable, inject} from '@angular/core';
+import {Observable, catchError, map, of, shareReplay, switchMap} from 'rxjs';
+import {field} from './browser-cookie-ledger.mapper';
+import {BrowserCookieLedgerError, BrowserCookieReservation} from './browser-cookie-ledger.model';
+import {BrowserCookieLedgerService, SelectedBrowserCookieScope} from './browser-cookie-ledger.service';
+import {BrowserV3IntentTransaction, PendingIssuance} from './browser-v3-session-intent';
+import {
+    BrowserV3Binding, BrowserV3Invitation, BrowserV3Login, BrowserV3OtpChallenge, BrowserV3OtpRequest, BrowserV3OtpVerification, BrowserV3PendingRegistration,
+    BrowserV3RequestSelectors, BrowserV3Session, BrowserV3Setup, invitationFields, loginFields, mapBrowserV3OtpChallenge,
+    mapBrowserV3Session, otpFields, otpRecoveryFields, otpRequestFields, pendingRegistrationFields, sameV3Binding, selectorsFields, setupFields,
+} from './browser-v3-session.mapper';
+import {HostService} from './host.service';
+
+type Writer = 'password' | 'invitation' | 'setup' | 'rotation' | 'otp';
+type Issuance = {purpose: 'password' | 'invitation' | 'setup'} | {purpose: 'otp'; challenge: BrowserV3OtpChallenge} | {purpose: 'rotation'; prior: BrowserV3Binding};
+const sessionRoute = {password: 'login', invitation: 'register/invitation', setup: 'activate/setup', rotation: 'refresh', otp: 'login/code/verify'} as const;
+
+export type BrowserV3Recovery =
+    {readonly state: 'pending' | 'unavailable' | 'committed_unconfirmed'} |
+    {readonly state: 'recovered'; readonly session: BrowserV3Session};
+
+/** Cookie-bound v3 operations. The selected-client facade owns readiness and memory tokens. */
+@Injectable({providedIn: 'root'})
+export class BrowserV3SessionService {
+    private readonly ledger = inject(BrowserCookieLedgerService);
+    private readonly host = inject(HostService);
+
+    readiness(): Observable<boolean> {
+        return this.ledger.readiness();
+    }
+
+    capabilities() {
+        return this.ledger.capabilities();
+    }
+
+    otpAvailability() {
+        return this.ledger.otpAvailability();
+    }
+
+    registerPending(command: BrowserV3PendingRegistration): Observable<{status: 'pending'}> {
+        if (this.host.isAdminHost()) throw new BrowserCookieLedgerError('invalid-request');
+        return this.ledger.registerPending(pendingRegistrationFields(command));
+    }
+
+    pendingPurpose(): Writer | 'logout' | null {
+        try {
+            const pending = this.readIntent().current.pending;
+            return pending?.phase === 'dispatched' ? pending.purpose : null;
+        } catch { return null; }
+    }
+
+    /** A selector, not evidence of an authenticated session. Never discover ambient cookies. */
+    selectedBinding(): BrowserV3Binding | null {
+        try {
+            const intent = this.readIntent().current;
+            return intent.pending ? null : intent.binding;
+        } catch { return null; }
+    }
+
+    login(command: BrowserV3Login): Observable<BrowserV3Session> {
+        return this.issue({purpose: 'password'}, () => loginFields(command));
+    }
+
+    registerInvitation(command: BrowserV3Invitation): Observable<BrowserV3Session> {
+        return this.issue({purpose: 'invitation'}, () => invitationFields(command));
+    }
+
+    completeSetup(command: BrowserV3Setup): Observable<BrowserV3Session> {
+        return this.issue({purpose: 'setup'}, () => setupFields(command));
+    }
+
+    requestCode(command: BrowserV3OtpRequest): Observable<BrowserV3OtpChallenge> {
+        return this.owned(interested => this.ledger.runLocked(select => {
+            this.assertInterested(interested);
+            if (this.host.isAdminHost()) throw new BrowserCookieLedgerError('invalid-request');
+            const fields = otpRequestFields(command);
+            const tx = this.readIntent();
+            this.assertIdle(tx);
+            return select(tx.current.scopeId ?? undefined).pipe(switchMap(scope => {
+                this.assertInterested(interested);
+                tx.assertCurrent();
+                return scope.postSession('login/code/request', fields, 202).pipe(map(body => {
+                    this.assertInterested(interested);
+                    tx.assertCurrent();
+                    return mapBrowserV3OtpChallenge(body, scope.id, fields['device_id']);
+                }));
+            }));
+        }));
+    }
+
+    /** The server derives proof from the same confirmed scope that issued the v3 challenge. */
+    verifyCode(command: BrowserV3OtpVerification): Observable<BrowserV3Session> {
+        return this.issue({purpose: 'otp', challenge: command}, () => otpFields(command));
+    }
+
+    recoverOtp(method: 'fence' | 'restart'): Observable<void> {
+        return this.owned(interested => this.ledger.runLocked(select => {
+            const tx = this.readIntent();
+            const {pending, scopeId} = tx.current;
+            if (!scopeId || pending?.purpose !== 'otp' || pending.phase !== 'dispatched') {
+                throw new BrowserCookieLedgerError('invalid-request');
+            }
+            return select(scopeId).pipe(switchMap(scope => {
+                this.assertInterested(interested);
+                tx.assertCurrent();
+                return scope.postSession(`login/code/${method}`, otpRecoveryFields({...pending, scopeId}), 204).pipe(map(() => {
+                    scope.assertCurrent();
+                    // A barrier is not an authenticated result. Neither resume
+                    // the earlier OTP result nor fall back to an ambient session.
+                    tx.write({...tx.current, binding: null, pending: null});
+                }));
+            }));
+        }));
+    }
+
+    refresh(prior: BrowserV3Binding): Observable<BrowserV3Session> {
+        return this.issue({purpose: 'rotation', prior}, () => ({}));
+    }
+
+    /** Explicitly resume our dispatched write; status never authenticates or replays that write. */
+    recoverSession(): Observable<BrowserV3Recovery> {
+        return this.owned(interested => this.ledger.runLocked(select => {
+            const tx = this.readIntent();
+            const {pending, scopeId} = tx.current;
+            if (!scopeId || pending?.phase !== 'dispatched' || pending.purpose === 'logout') {
+                throw new BrowserCookieLedgerError('invalid-request');
+            }
+            return select(scopeId).pipe(switchMap(scope => {
+                this.assertInterested(interested);
+                tx.assertCurrent();
+                return scope.requestStatus(pending).pipe(switchMap(status => {
+                    this.assertInterested(interested);
+                    tx.assertCurrent();
+                    if (status.state !== 'committed_present') return of({state: status.state} as const);
+                    this.assertNewProof(tx, status.cookieName, pending.source?.cookieName);
+                    const source = {cookieName: status.cookieName, subject: pending.source?.subject ?? null};
+                    const request: PendingIssuance = {
+                        requestId: crypto.randomUUID(), browserId: pending.browserId, generation: pending.generation,
+                        purpose: 'rotation', phase: 'dispatched', source,
+                    };
+                    if (pending.source) {
+                        // The confirmed predecessor is revoked even if the new
+                        // recovery reservation fails, so preserve its cleanup.
+                        tx.write({
+                            ...tx.current,
+                            binding: tx.current.binding?.cookieName === pending.source.cookieName ? null : tx.current.binding,
+                            retiring: this.rememberRevoked(tx, pending.source.cookieName),
+                        });
+                    }
+                    return scope.observe(source.cookieName).pipe(
+                        switchMap(() => {
+                            this.assertInterested(interested);
+                            tx.assertCurrent();
+                            return scope.reserve({...request, cookieName: source.cookieName});
+                        }),
+                        switchMap(() => {
+                            this.assertInterested(interested);
+                            return this.dispatch(scope, tx, request, {}, interested);
+                        }),
+                        map(session => ({state: 'recovered' as const, session})),
+                    );
+                }));
+            }));
+        }));
+    }
+
+    /** Call only in response to the user's explicit account-wide logout intent. */
+    logoutAccount(binding: BrowserV3Binding): Observable<void> {
+        return this.owned(interested => this.ledger.runLocked(select => {
+            const tx = this.readIntent();
+            this.assertIdle(tx);
+            if (!sameV3Binding(tx.current.binding, binding)) throw new BrowserCookieLedgerError('scope-changed');
+            return select(binding.scopeId).pipe(switchMap(scope => {
+                this.assertInterested(interested);
+                scope.assertCurrent();
+                const request = this.createRequest(binding);
+                tx.write({...tx.current, pending: {...request, purpose: 'logout', phase: 'dispatched'}});
+                return this.sendLogout(scope, tx, binding, request, 'logout');
+            }));
+        }));
+    }
+
+    /** Confirm the existing proof-bound receipt; never resend an account-wide revocation. */
+    confirmAccountLogout(): Observable<void> {
+        return this.owned(interested => this.ledger.runLocked(select => {
+            const tx = this.readIntent();
+            const {pending, binding} = tx.current;
+            if (pending?.purpose !== 'logout' || !binding) throw new BrowserCookieLedgerError('invalid-request');
+            return select(binding.scopeId).pipe(switchMap(scope => {
+                this.assertInterested(interested);
+                return this.sendLogout(scope, tx, binding, pending, 'logout/retry');
+            }));
+        }));
+    }
+
+    capacityRecoveryCandidates(): {scopeId: string; cookieNames: readonly string[]} | null {
+        const {scopeId, retiring} = this.readIntent().current;
+        return scopeId === null ? null : {scopeId, cookieNames: retiring};
+    }
+
+    /** Only previously revoked, explicitly selected proofs are eligible. No automatic replay of issuance. */
+    recoverCapacity(scopeId: string, cookieName: string): Observable<void> {
+        return this.owned(interested => this.ledger.runLocked(select => {
+            const tx = this.readIntent();
+            if (tx.current.scopeId !== scopeId || !tx.current.retiring.includes(cookieName)) {
+                throw new BrowserCookieLedgerError('invalid-request');
+            }
+            return select(scopeId).pipe(switchMap(scope => {
+                this.assertInterested(interested);
+                tx.assertCurrent();
+                return scope.confirmRetirement(cookieName).pipe(
+                    catchError(error => {
+                        this.assertInterested(interested);
+                        tx.assertCurrent();
+                        // The first confirmation may find no receipt. The server
+                        // will send it only if the original exact proof is still present.
+                        if (!(error instanceof HttpErrorResponse) || error.status !== 409) throw error;
+                        return scope.retire(cookieName).pipe(
+                            map(() => true),
+                            catchError(retireError => {
+                                this.assertInterested(interested);
+                                tx.assertCurrent();
+                                if (!(retireError instanceof HttpErrorResponse) || retireError.status !== 409) throw retireError;
+                                return scope.recoverExpiredProof(cookieName).pipe(map(() => false));
+                            }),
+                            switchMap(needsConfirmation => {
+                            tx.assertCurrent();
+                            return needsConfirmation ? scope.confirmRetirement(cookieName) : of(undefined);
+                        }));
+                    }),
+                    map(() => {
+                        scope.assertCurrent();
+                        tx.write({...tx.current, retiring: tx.current.retiring.filter(name => name !== cookieName)});
+                    }),
+                );
+            }));
+        }));
+    }
+
+    private issue(operation: Issuance, requestFields: () => Record<string, string>): Observable<BrowserV3Session> {
+        return this.owned(interested => this.ledger.runLocked(select => {
+            const {purpose} = operation;
+            const prior = operation.purpose === 'rotation' ? operation.prior : undefined;
+            this.assertInterested(interested);
+            if ((purpose === 'invitation' || purpose === 'setup' || purpose === 'otp') && this.host.isAdminHost()) {
+                throw new BrowserCookieLedgerError('invalid-request');
+            }
+            const fields = requestFields();
+            const tx = this.readIntent();
+            this.assertIdle(tx);
+            if (prior && !sameV3Binding(tx.current.binding, prior)) throw new BrowserCookieLedgerError('scope-changed');
+            const scopeId = operation.purpose === 'otp' ? operation.challenge.scopeId : tx.current.scopeId ?? undefined;
+            if (tx.current.scopeId !== null && tx.current.scopeId !== scopeId) throw new BrowserCookieLedgerError('scope-changed');
+            return select(scopeId).pipe(switchMap(scope => {
+                this.assertInterested(interested);
+                scope.assertCurrent();
+                const request = this.createRequest(prior);
+                const pending: PendingIssuance = operation.purpose === 'rotation'
+                    ? {...request, purpose: 'rotation', phase: 'reserving', source: {subject: operation.prior.subject, cookieName: operation.prior.cookieName}}
+                    : operation.purpose === 'otp'
+                        ? {...request, purpose: 'otp', phase: 'reserving', challengeId: operation.challenge.challengeId, deviceId: operation.challenge.deviceId}
+                        : {...request, purpose: operation.purpose, phase: 'reserving'};
+                const reservation: BrowserCookieReservation = pending.purpose === 'rotation'
+                    ? {...request, purpose: pending.purpose, cookieName: pending.source.cookieName}
+                    : {...request, purpose: pending.purpose};
+                tx.write({...tx.current, scopeId: scope.id, pending});
+                return scope.reserve(reservation).pipe(
+                    catchError(error => {
+                        // A reservation may have committed; its pending debit
+                        // stays on the server. No session writer was dispatched.
+                        scope.assertCurrent();
+                        tx.write({...tx.current, pending: null});
+                        throw error;
+                    }),
+                    switchMap(() => {
+                        scope.assertCurrent();
+                        tx.assertCurrent();
+                        if (!interested()) {
+                            tx.write({...tx.current, pending: null});
+                            this.assertInterested(interested);
+                        }
+                        return this.dispatch(scope, tx, pending, fields, interested);
+                    }),
+                );
+            }));
+        }));
+    }
+
+    private dispatch(
+        scope: SelectedBrowserCookieScope, tx: BrowserV3IntentTransaction, pending: PendingIssuance,
+        fields: Record<string, string>, interested: () => boolean,
+    ): Observable<BrowserV3Session> {
+        const {purpose, source} = pending;
+        scope.assertCurrent();
+        tx.write({...tx.current, pending: {...pending, phase: 'dispatched'}});
+        const body = {...selectorsFields(pending), ...fields, ...(source ? {cookie_name: source.cookieName} : {})};
+        return scope.postSession(sessionRoute[purpose], body, 200).pipe(
+            catchError(error => {
+                if (purpose !== 'rotation' && knownWriterRejection(error, purpose)) {
+                    scope.assertCurrent();
+                    tx.write({...tx.current, pending: null});
+                }
+                throw error;
+            }),
+            switchMap(response => {
+                this.assertInterested(interested);
+                scope.assertCurrent();
+                tx.assertCurrent();
+                const issued = mapBrowserV3Session(response, scope.id, pending, source);
+                this.assertNewProof(tx, issued.binding.cookieName, source?.cookieName);
+                return scope.observe(issued.binding.cookieName).pipe(map(() => {
+                    this.assertInterested(interested);
+                    scope.assertCurrent();
+                    tx.write({
+                        ...tx.current, binding: issued.binding, pending: null,
+                        retiring: source ? this.rememberRevoked(tx, source.cookieName) : tx.current.retiring,
+                    });
+                    return issued;
+                }));
+            }),
+        );
+    }
+
+    private assertNewProof(tx: BrowserV3IntentTransaction, cookieName: string, prior?: string): void {
+        if (cookieName === prior || tx.current.retiring.includes(cookieName) || tx.current.binding?.cookieName === cookieName) {
+            throw new BrowserCookieLedgerError('invalid-response');
+        }
+    }
+
+    private rememberRevoked(tx: BrowserV3IntentTransaction, cookieName: string): readonly string[] {
+        const names = tx.current.retiring;
+        return names.includes(cookieName) ? names : [...names, cookieName];
+    }
+
+    private sendLogout(
+        scope: SelectedBrowserCookieScope, tx: BrowserV3IntentTransaction, binding: BrowserV3Binding,
+        request: BrowserV3RequestSelectors, route: 'logout' | 'logout/retry',
+    ): Observable<void> {
+        tx.assertCurrent();
+        return scope.postSession(route, {
+            ...selectorsFields(request), subject: binding.subject, cookie_name: binding.cookieName, mode: 'account_wide',
+        }, 204).pipe(map(() => {
+            scope.assertCurrent();
+            tx.write({...tx.current, binding: null, pending: null, retiring: [...tx.current.retiring, binding.cookieName]});
+        }));
+    }
+
+    private readIntent(): BrowserV3IntentTransaction {
+        const authority = new URL(this.host.browserCookieLedgerEndpoint()).origin;
+        return new BrowserV3IntentTransaction(`zwei.auth.v3.session:${authority}`);
+    }
+
+    private assertIdle(tx: BrowserV3IntentTransaction): void {
+        const pending = tx.current.pending;
+        if (pending?.phase === 'dispatched') throw new BrowserCookieLedgerError('operation-pending');
+        // A previous owner may have reserved capacity and disappeared. The
+        // phase proves it never dispatched a session writer, not a refund.
+        if (pending) tx.write({...tx.current, pending: null});
+    }
+
+    private createRequest(binding?: BrowserV3Binding): BrowserV3RequestSelectors {
+        const requestId = crypto.randomUUID();
+        return {requestId, browserId: binding?.browserId ?? crypto.randomUUID(), generation: binding?.generation ?? crypto.randomUUID()};
+    }
+
+    private assertInterested(interested: () => boolean): void {
+        if (!interested()) throw new BrowserCookieLedgerError('scope-changed');
+    }
+
+    /** Cancellation does not release the lock ahead of an already-dispatched write. */
+    private owned<T>(start: (interested: () => boolean) => Observable<T>): Observable<T> {
+        return new Observable<T>(subscriber => {
+            let interested = true;
+            const operation = start(() => interested).pipe(shareReplay({bufferSize: 1, refCount: false}));
+            const subscription = operation.subscribe(subscriber);
+            return () => { interested = false; subscription.unsubscribe(); };
+        });
+    }
+}
+
+function knownWriterRejection(error: unknown, purpose: Writer): boolean {
+    if (!(error instanceof HttpErrorResponse)) return false;
+    const message = field(error.error, 'error');
+    if (error.status === 400 && message === 'invalid request') return true;
+    switch (purpose) {
+        case 'password':
+            return (error.status === 401 && message === 'invalid credentials') ||
+                (error.status === 403 && message === 'account is not active');
+        case 'setup':
+        case 'invitation':
+            return (error.status === 400 && message === 'invalid or expired enrollment link') ||
+                (purpose === 'invitation' && error.status === 409 && message === 'email already registered');
+        case 'otp':
+            return error.status === 422 && message === 'invalid login code' && field(error.error, 'reason') === 'wrong_code';
+        default: return false;
+    }
+}

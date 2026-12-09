@@ -5,6 +5,8 @@
   "clientEvents": {
     "message.send": ["request_id", "payload.conversation_id", "payload.client_message_id", "payload.body", "payload.content_type"],
     "message.reply.send": ["request_id", "payload.conversation_id", "payload.client_message_id", "payload.body", "payload.content_type", "payload.reply_to_message_id"],
+    "message.formatted.send": ["request_id", "payload.conversation_id", "payload.client_message_id", "payload.body", "payload.content_type", "payload.body_format"],
+    "message.formatted.reply.send": ["request_id", "payload.conversation_id", "payload.client_message_id", "payload.body", "payload.content_type", "payload.body_format", "payload.reply_to_message_id"],
     "typing.start": ["payload.conversation_id"],
     "typing.stop": ["payload.conversation_id"],
     "presence.refresh": [],
@@ -32,7 +34,9 @@
   },
   "clientEventAdditiveFields": {
     "message.send": ["payload.mentions"],
-    "message.reply.send": ["payload.mentions"]
+    "message.reply.send": ["payload.mentions"],
+    "message.formatted.send": ["payload.mentions"],
+    "message.formatted.reply.send": ["payload.mentions"]
   },
   "serverEvents": [
     "message.accepted",
@@ -81,11 +85,11 @@
 	"call.lifecycle.support_ref": "additive UUID field retained for the ephemeral direct call state's TTL",
 	"group.call.start.supportRef": "server-generated UUID; present on group room lifecycle projections and rejected-start payloads when the syntactically valid attempt reaches application handling",
 	"group.call.lifecycle.support_ref": "additive UUID field retained for the ephemeral room state's TTL",
-    "message.accepted.additiveFields": ["payload.mentions", "payload.content_type", "payload.reply_to_message_id"],
-    "message.created.additiveFields": ["payload.mentions", "payload.content_type", "payload.reply_to_message_id"],
+    "message.accepted.additiveFields": ["payload.mentions", "payload.content_type", "payload.reply_to_message_id", "payload.body_format"],
+    "message.created.additiveFields": ["payload.mentions", "payload.content_type", "payload.reply_to_message_id", "payload.body_format"],
 	"conversation.read": ["payload.conversation_id", "payload.user_id", "payload.sequence", "payload.visible_from_sequence"],
     "conversation.reconciled": ["request_id", "payload.conversation_id", "payload.messages", "payload.next_after_sequence", "payload.high_watermark", "payload.has_more", "payload.own_read_sequence", "payload.peer_read_sequence"],
-    "conversation.reconciled.additiveFields": ["payload.peer_read_cursors", "payload.messages[].reply_to_message_id"],
+    "conversation.reconciled.additiveFields": ["payload.peer_read_cursors", "payload.messages[].reply_to_message_id", "payload.messages[].body_format"],
     "group.membership.changed": ["payload.conversation_id", "payload.membership_revision", "payload.deleted"],
     "group.call.start_prepared": ["request_id", "payload.conversation_id", "payload.attempt_id", "payload.expires_at"],
     "group.call.start_accepted": ["request_id", "payload.conversation_id", "payload.room_id", "payload.generation"],
@@ -127,10 +131,13 @@
     "message.send.payload.mentions": {"$ref": "#/$defs/mentions"},
     "message.reply.send.payload.reply_to_message_id": {"type": "string", "format": "uuid"},
     "message.send.payload.content_type": {"const": "text"},
-    "message.reply.send.payload.content_type": {"const": "text"}
+    "message.reply.send.payload.content_type": {"const": "text"},
+    "message.formatted.send.payload.body_format": {"const": "basic_v1"},
+    "message.formatted.reply.send.payload.body_format": {"const": "basic_v1"}
   },
   "clientEventFieldCompatibility": {
-    "message.send.payload.content_type": "writes require explicit text; historical sticker messages remain readable"
+    "message.send.payload.content_type": "writes require explicit text; historical sticker messages remain readable",
+    "message.formatted.send": "Separate command names fail closed on older servers. Missing body_format on projections means literal text; basic_v1 denotes explicitly formatted syntax. Older readers display the raw body."
   },
   "$defs": {
     "messageContentType": {"enum": ["text", "sticker"]},

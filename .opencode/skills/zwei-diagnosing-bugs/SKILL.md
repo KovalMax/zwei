@@ -16,3 +16,7 @@ Use when a failure is unclear, intermittent, cross-layer, or performance-related
 7. **Close the loop.** Re-run the original reproduction and the approved affected checks, inspect relevant browser artifacts for UI issues, clean only task-created temporary outputs, and report cause/evidence, regression test, exact commands/results, limitations, and remaining hypotheses.
 
 Do not run broad stress/fuzz workloads, use production instrumentation/data, mutate shared databases, or use history-rewriting/bisect workflows without checking scope and getting required authorization. Never claim a cause that the evidence does not establish.
+
+## Documentation policy
+
+Store every non-README guide, runbook, plan, spec, ADR, decision note, review, handoff, and other documentation only under ignored repository-root `.local/`. Keep only operational agent/skill workflow files in `.opencode/agents/` and `.opencode/skills/`; keep them procedural and point to `.local/` for all other documentation. Never store secrets in `.local/`.

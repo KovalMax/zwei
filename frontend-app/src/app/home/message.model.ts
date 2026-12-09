@@ -1,3 +1,5 @@
+import {DraftEditRange, draftChangeRange} from './draft-edit';
+
 export interface Message {
     id: string;
     conversationId: string;
@@ -6,6 +8,7 @@ export interface Message {
     sequence: number;
     body: string;
     contentType?: 'text' | 'sticker';
+    bodyFormat?: 'basic_v1';
     mentions?: MessageMention[];
     replyToMessageId?: string;
     createdAt: string;
@@ -63,14 +66,9 @@ export function messageTextSegments(body: string, mentions: readonly MessageMent
 }
 
 /** Preserve spans for edits outside them and discard a mention when its text is edited. */
-export function updateMentionRanges(previousBody: string, nextBody: string, mentions: readonly MessageMention[]): MessageMention[] {
-    let prefix = 0;
-    while (prefix < previousBody.length && prefix < nextBody.length && previousBody[prefix] === nextBody[prefix]) prefix++;
-    let suffix = 0;
-    while (suffix < previousBody.length - prefix && suffix < nextBody.length - prefix && previousBody[previousBody.length - suffix - 1] === nextBody[nextBody.length - suffix - 1]) suffix++;
-    const oldEnd = previousBody.length - suffix;
-    const newEnd = nextBody.length - suffix;
-    const delta = newEnd - oldEnd;
+export function updateMentionRanges(previousBody: string, nextBody: string, mentions: readonly MessageMention[], edit?: DraftEditRange): MessageMention[] {
+    const {start: prefix, oldEnd, inserted} = draftChangeRange(previousBody, nextBody, edit);
+    const delta = inserted.length - (oldEnd - prefix);
     const updated: MessageMention[] = [];
     for (const mention of mentions) {
         if (mention.end <= prefix) updated.push(mention);

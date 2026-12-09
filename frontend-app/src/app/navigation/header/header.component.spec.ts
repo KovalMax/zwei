@@ -1,10 +1,11 @@
 import {ComponentFixture, TestBed} from '@angular/core/testing';
+import {OverlayContainer} from '@angular/cdk/overlay';
 
 import {HeaderComponent} from './header.component';
 import {AppModule} from '../../app.module';
 import {AuthService} from '../../auth/auth.service';
 import {Router} from '@angular/router';
-import {Subject} from 'rxjs';
+import {EMPTY, Subject} from 'rxjs';
 import {PushEnrollmentService} from '../../pwa/push-enrollment.service';
 import {LogoutCookieUnclearedError} from '../../auth/auth.service';
 import {throwError} from 'rxjs';
@@ -106,5 +107,30 @@ describe('HeaderComponent', () => {
         } finally {
             overlay.remove();
         }
+    });
+
+    it('dismisses the account menu and restores trigger focus when its backdrop is clicked', async () => {
+        const auth = TestBed.inject(AuthService);
+        vi.spyOn(auth, 'profile').mockReturnValue(EMPTY);
+        fixture.detectChanges();
+        auth.token.next({token_type: 'Bearer', access_token: 'test-token', expires_in: 0});
+        fixture.detectChanges();
+        const trigger = fixture.nativeElement.querySelector('.account-button') as HTMLButtonElement;
+        trigger.click();
+        fixture.detectChanges();
+
+        const overlay = TestBed.inject(OverlayContainer).getContainerElement();
+        expect(overlay.querySelector('[role="menu"]')).not.toBeNull();
+        // The Playwright flow checks viewport hit testing on the complete page.
+        // Here the fixture verifies the component's Material dismissal contract.
+        const backdrop = overlay.querySelector<HTMLElement>('.cdk-overlay-backdrop');
+        expect(backdrop).not.toBeNull();
+        backdrop?.click();
+
+        await vi.waitFor(() => {
+            fixture.detectChanges();
+            expect(trigger.getAttribute('aria-expanded')).toBe('false');
+            expect(document.activeElement).toBe(trigger);
+        });
     });
 });

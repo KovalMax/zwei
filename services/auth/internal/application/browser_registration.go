@@ -36,26 +36,13 @@ func NewBrowserRegistration(auth *Service, sessions *BrowserSessions, repository
 
 func (s *BrowserRegistration) Register(ctx context.Context, input Credentials, current *BrowserCredential) (bool, BrowserSessionResult, error) {
 	if strings.TrimSpace(input.InvitationCode) == "" {
-		if !validRegistrationIdentity(input.Email, input.DisplayName, input.DeviceID) {
-			return false, BrowserSessionResult{}, ErrInvalidInput
-		}
-		if s.email == nil || strings.TrimSpace(s.setupURL) == "" {
-			return false, BrowserSessionResult{}, errors.New("password setup email unavailable")
-		}
-		token, err := s.auth.registerPending(ctx, input)
-		if err != nil {
-			return false, BrowserSessionResult{}, err
-		}
-		link := s.setupURL + "#setup=" + token
-		if err := s.email.SendPasswordSetup(ctx, normalizeEmail(input.Email), strings.TrimSpace(input.DisplayName), link); err != nil {
-			return false, BrowserSessionResult{}, err
-		}
-		return true, BrowserSessionResult{}, nil
+		err := s.RegisterPending(ctx, input)
+		return err == nil, BrowserSessionResult{}, err
 	}
 	if !validCredentials(input.Email, input.Password, input.DisplayName, input.DeviceID) {
 		return false, BrowserSessionResult{}, ErrInvalidInput
 	}
-	if current != nil && !validBrowserCredential(*current) {
+	if current != nil {
 		return false, BrowserSessionResult{}, ErrInvalidInput
 	}
 	password, err := s.auth.passwords.Hash(input.Password)
@@ -65,9 +52,6 @@ func (s *BrowserRegistration) Register(ctx context.Context, input Credentials, c
 	browser, err := uuid.NewRandom()
 	if err != nil {
 		return false, BrowserSessionResult{}, err
-	}
-	if current != nil {
-		browser = current.BrowserID
 	}
 	generation, err := uuid.NewRandom()
 	if err != nil {
@@ -80,9 +64,26 @@ func (s *BrowserRegistration) Register(ctx context.Context, input Credentials, c
 	invite := sha256.Sum256([]byte(strings.TrimSpace(input.InvitationCode)))
 	params := CreateUserParams{Email: normalizeEmail(input.Email), PasswordHash: password, DisplayName: strings.TrimSpace(input.DisplayName), ClientDeviceID: input.DeviceID, DeviceName: input.DeviceName, KYCStatus: user.KYCActive, EmailVerified: true, InvitationCode: invite[:]}
 	var access string
-	err = s.repository.RegisterBrowserInvitation(ctx, params, current, browser, generation, hash[:], s.sessions.clock().Add(s.sessions.refreshLifetime), func(session user.Session) error { return s.sessions.issue(session, browser, generation, &access) })
+	err = s.repository.RegisterBrowserInvitation(ctx, params, nil, browser, generation, hash[:], s.sessions.clock().Add(s.sessions.refreshLifetime), func(session user.Session) error { return s.sessions.issue(session, browser, generation, &access) })
 	if err != nil {
 		return false, BrowserSessionResult{}, err
 	}
 	return false, s.sessions.result(browser, generation, refresh, access), nil
+}
+
+// RegisterPending sends a password setup link but neither selects a browser
+// head nor issues a session. Invitation enrollment is a separate use case.
+func (s *BrowserRegistration) RegisterPending(ctx context.Context, input Credentials) error {
+	if !validRegistrationIdentity(input.Email, input.DisplayName, input.DeviceID) {
+		return ErrInvalidInput
+	}
+	if s.email == nil || strings.TrimSpace(s.setupURL) == "" {
+		return errors.New("password setup email unavailable")
+	}
+	token, err := s.auth.registerPending(ctx, input)
+	if err != nil {
+		return err
+	}
+	link := s.setupURL + "#setup=" + token
+	return s.email.SendPasswordSetup(ctx, normalizeEmail(input.Email), strings.TrimSpace(input.DisplayName), link)
 }

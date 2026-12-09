@@ -27,10 +27,10 @@ async function registerBaselineUser(page: import('@playwright/test').Page, email
   await page.locator('[formControlName="nickName"]').fill(nickName);
   await page.locator('[formControlName="password"]').fill(visualBaselinePassword);
   await page.locator('[formControlName="confirmPassword"]').fill(visualBaselinePassword);
-  const registration = page.waitForResponse(response => response.url().endsWith('/api/auth/v2/register') && response.request().method() === 'POST');
+  const registration = page.waitForResponse(response => response.url().endsWith('/api/auth/v3/register/invitation') && response.request().method() === 'POST');
   await page.getByRole('button', {name: 'Create account'}).click();
   const response = await registration;
-  expect(response.status()).toBe(201);
+  expect(response.status()).toBe(200);
   await expect(page).toHaveURL(/\/home$/);
 }
 
@@ -57,6 +57,9 @@ for (const theme of themes) {
       try {
         const page = await context.newPage();
         await page.addInitScript(selectedTheme => localStorage.setItem('zwei_theme', selectedTheme), theme);
+        // The baseline is the explicitly enabled OTP surface; availability
+        // itself is verified against the real backend in otp-session.spec.ts.
+        await page.route('**/api/auth/v3/login/code/availability', route => route.fulfill({status: 200, json: {enabled: true}}));
         await page.goto('/login');
         await expect(page).toHaveURL(/\/login$/);
         await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}-theme\\b`));
@@ -66,20 +69,19 @@ for (const theme of themes) {
         const form = card.locator('form.auth-form');
         const email = form.locator('input[formControlName="email"]');
         const password = form.locator('input[formControlName="password"]');
-        const submit = form.getByRole('button', {name: 'Sign in'});
+        const submit = form.getByRole('button', {name: 'Send sign-in code'});
         await expect(card.getByText('Welcome back')).toBeVisible();
         await expect(card.getByRole('heading', {name: 'Sign in to zwei'})).toBeVisible();
         await expect(card.getByText('Your private conversations are waiting for you.')).toBeVisible();
         await expect(card.getByText("Don't have an account?")).toBeVisible();
         await expect(card.getByRole('link', {name: 'Create one'})).toBeVisible();
         await expect(form).toBeVisible();
-        await expect(form.locator('mat-form-field')).toHaveCount(2);
+        await expect(form.locator('mat-form-field')).toHaveCount(1);
         await expect(form.getByText('Email address')).toBeVisible();
-        await expect(form.getByText('Password', {exact: true})).toBeVisible();
         await expect(email).toBeVisible();
-        await expect(password).toBeVisible();
+        await expect(password).toHaveCount(0);
+        await expect(card.getByRole('button', {name: 'Use password'})).toBeVisible();
         await expect(email).toHaveValue('');
-        await expect(password).toHaveValue('');
         await expect(submit).toBeVisible();
         await expect(submit).toBeDisabled();
         await expect(form).toHaveAttribute('aria-busy', 'false');
@@ -194,7 +196,7 @@ for (const theme of themes) {
         expect(metrics.buttonLabel.right, label).toBeLessThanOrEqual(metrics.button.right);
         expect(metrics.buttonLabel.top, label).toBeGreaterThanOrEqual(metrics.button.top);
         expect(metrics.buttonLabel.bottom, label).toBeLessThanOrEqual(metrics.button.bottom);
-        expect(metrics.fields, label).toHaveLength(2);
+        expect(metrics.fields, label).toHaveLength(1);
         for (const field of metrics.fields) {
           expect(field.field.width, label).toBeGreaterThan(250);
           expect(Math.abs(field.field.width - metrics.form.width), label).toBeLessThanOrEqual(1);
@@ -207,10 +209,9 @@ for (const theme of themes) {
           expect(field.border, label).toBe(theme === 'dark' ? 'rgb(131, 151, 173)' : 'rgb(111, 107, 102)');
           expect(field.surface, label).toBe(theme === 'dark' ? 'rgb(32, 44, 59)' : 'rgba(255, 255, 255, 0.72)');
         }
-        expect(metrics.fields[0].field.bottom, label).toBeLessThanOrEqual(metrics.fields[1].field.top + 1);
         expect(metrics.button.left, label).toBeGreaterThanOrEqual(metrics.form.left - 1);
         expect(metrics.button.right, label).toBeLessThanOrEqual(metrics.form.right + 1);
-        expect(metrics.button.top, label).toBeGreaterThanOrEqual(metrics.fields[1].field.bottom - 1);
+        expect(metrics.button.top, label).toBeGreaterThanOrEqual(metrics.fields[0].field.bottom - 1);
         expect(metrics.button.bottom, label).toBeLessThanOrEqual(metrics.card.bottom - 1);
 
         const name = `login-empty-${theme}-${viewport.width}x${viewport.height}.png`;

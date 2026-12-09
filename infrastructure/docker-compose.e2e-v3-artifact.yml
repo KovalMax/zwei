@@ -1,0 +1,6 @@
+services:
+  e2e:
+    environment:
+      E2E_V3_PRODUCTION_APP: /production-v3-app
+    volumes:
+      - ${E2E_V3_PRODUCTION_APP:?Set E2E_V3_PRODUCTION_APP to a production browser artifact}:/production-v3-app:ro

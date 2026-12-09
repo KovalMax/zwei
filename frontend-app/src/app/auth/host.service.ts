@@ -3,11 +3,14 @@ import {backends} from '../../environments/environment';
 
 @Injectable({providedIn: 'root'})
 export class HostService {
-    public browserSessionEndpoint(kind: 'login' | 'refresh' | 'logout' | 'logout/retry' | 'register'): string {
+    public browserSessionEndpoint(kind: 'login' | 'login/code/availability' | 'login/code/request' | 'login/code/verify' | 'login/code/fence' | 'login/code/restart' | 'refresh' | 'logout' | 'logout/retry' | 'register/invitation' | 'activate/setup'): string {
         const origin = this.isAdminHost() ? backends.admin : backends.auth;
-        return `${origin}/api/auth/v2/${kind}`;
+        return `${origin}/api/auth/v3/${kind}`;
     }
-    public activationSetupEndpoint(): string { return `${backends.auth}/api/auth/v2/activate/setup`; }
+    public browserCookieLedgerEndpoint(): string {
+        const origin = this.isAdminHost() ? backends.admin : backends.auth;
+        return `${origin}/api/auth/v3/cookies/`;
+    }
     public isAdminHost(): boolean {
         return window.location.hostname === 'kyc.chat.false.tel' || window.location.hostname === 'kyc.localhost';
     }

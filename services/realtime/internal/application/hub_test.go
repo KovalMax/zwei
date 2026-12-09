@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -323,6 +324,45 @@ func TestHubRejectsNonTextMessageWrites(t *testing.T) {
 	}
 }
 
+func TestRejectionCorrelationRejectsAmbiguousEnvelope(t *testing.T) {
+	for _, test := range []struct {
+		frame, eventType, requestID string
+	}{
+		{`{"version":4,"type":"call.start","request_id":"first","payload":{}}`, "call.start", "first"},
+		{`{"version":4,"type":"message.send","request_id":"first","REQUEST_ID":"second","payload":{}}`, "", ""},
+		{`{"version":4,"type":"message.send","TYPE":"call.start","request_id":"first","payload":{}}`, "", ""},
+		{`{"version":4,"type":"message.send","request_id":"first","payload":{"body":"a","body":"b"}}`, "", ""},
+	} {
+		eventType, requestID := RejectionCorrelation([]byte(test.frame))
+		if eventType != test.eventType || requestID != test.requestID {
+			t.Errorf("correlation = %q/%q, want %q/%q", eventType, requestID, test.eventType, test.requestID)
+		}
+	}
+}
+
+func TestFormattedMessageCommandsRequireExplicitFormat(t *testing.T) {
+	tests := []struct {
+		command string
+		fields  string
+		want    string
+	}{
+		{"message.formatted.send", `"body_format":"basic_v1"`, "message rate limit exceeded"},
+		{"message.formatted.reply.send", `"body_format":"basic_v1","reply_to_message_id":"11111111-1111-4111-8111-111111111111"`, "message rate limit exceeded"},
+		{"message.formatted.send", `"body_format":"unknown"`, messaging.ErrInvalidMessage.Error()},
+		{"message.formatted.send", `"body_format":""`, messaging.ErrInvalidMessage.Error()},
+		{"message.send", `"body_format":"basic_v1"`, messaging.ErrInvalidMessage.Error()},
+	}
+	for _, tt := range tests {
+		hub := NewHub(nil, nil, rateLimitedCoordinator{}, nil, nil, nil, nil)
+		frame := `{"version":4,"type":"` + tt.command + `","request_id":"r","payload":{"content_type":"text",` + tt.fields + `}}`
+		err := hub.Handle(context.Background(), &recordingClient{}, []byte(frame))
+		var requestErr *RequestError
+		if !errors.As(err, &requestErr) || requestErr.RequestID != "r" || requestErr.Error() != tt.want {
+			t.Errorf("%s: got %v; want correlated %s", frame, err, tt.want)
+		}
+	}
+}
+
 func TestHubRejectsMessageWhenSharedRateCoordinatorFails(t *testing.T) {
 	client := &recordingClient{}
 	hub := NewHub(nil, nil, messageRateCoordinator{err: errors.New("redis unavailable")}, nil, nil, nil, nil)
@@ -510,6 +550,691 @@ func TestHubMarksOnlyQueuedPrefixDuringReplay(t *testing.T) {
 	if len(delivery.markedMessageIDs) != 1 || delivery.markedMessageIDs[0] != firstID {
 		t.Fatalf("marked delivery = %v, want only %s", delivery.markedMessageIDs, firstID)
 	}
+}
+
+func TestHubMarksOnlyAdmittedPrefixWhenReplayClientRejects(t *testing.T) {
+	deviceID := uuid.New()
+	const count, accepted = 25, 17
+	messages := make([]messaging.Message, count)
+	for i := range messages {
+		messages[i].ID = uuid.New()
+	}
+	delivery := &fakeDelivery{pending: messages}
+	client := &replayRecordingClient{recordingClient: recordingClient{identity: sharedauth.Identity{DeviceID: deviceID.String()}, sendLimit: accepted}}
+	hub := NewHub(nil, nil, nil, delivery, nil, nil, nil)
+
+	hub.replayPending(context.Background(), client)
+
+	if client.replayCalls != accepted+1 || len(delivery.markedMessageIDs) != accepted {
+		t.Fatalf("replay calls = %d, marked = %d; want %d and %d", client.replayCalls, len(delivery.markedMessageIDs), accepted+1, accepted)
+	}
+	for i, id := range delivery.markedMessageIDs {
+		if id != messages[i].ID {
+			t.Fatalf("marked[%d] = %s, want %s", i, id, messages[i].ID)
+		}
+	}
+}
+
+type presenceOrderCoordinator struct {
+	mu            sync.Mutex
+	connections   map[string]bool
+	events        []bool
+	onlineEntered chan struct{}
+	releaseOnline chan struct{}
+}
+
+func (c *presenceOrderCoordinator) Connect(_ context.Context, _ uuid.UUID, id string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	first := len(c.connections) == 0
+	c.connections[id] = true
+	return first, nil
+}
+func (c *presenceOrderCoordinator) Disconnect(_ context.Context, _ uuid.UUID, id string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.connections, id)
+	return len(c.connections) == 0, nil
+}
+func (*presenceOrderCoordinator) Online(context.Context, []uuid.UUID) (map[uuid.UUID]bool, error) {
+	return map[uuid.UUID]bool{}, nil
+}
+func (c *presenceOrderCoordinator) Publish(_ context.Context, _ uuid.UUID, online bool) error {
+	if online && c.onlineEntered != nil {
+		close(c.onlineEntered)
+		<-c.releaseOnline
+	}
+	c.mu.Lock()
+	c.events = append(c.events, online)
+	c.mu.Unlock()
+	return nil
+}
+
+type blockedPresenceReplay struct {
+	device  uuid.UUID
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (r *blockedPresenceReplay) Pending(ctx context.Context, device uuid.UUID, _ int) ([]messaging.Message, error) {
+	if device == r.device {
+		close(r.entered)
+		select {
+		case <-r.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return nil, nil
+}
+func (*blockedPresenceReplay) MarkDelivered(context.Context, uuid.UUID, []uuid.UUID) error {
+	return nil
+}
+
+func TestHubPresenceTransitionsStayOrderedDuringReplayAndSiblingRemoval(t *testing.T) {
+	userID, deviceID := uuid.New(), uuid.New()
+	coord := &presenceOrderCoordinator{connections: make(map[string]bool)}
+	delivery := &blockedPresenceReplay{device: deviceID, entered: make(chan struct{}), release: make(chan struct{})}
+	hub := NewHub(nil, nil, coord, delivery, nil, nil, nil)
+	first := &recordingClient{identity: sharedauth.Identity{UserID: userID, DeviceID: deviceID.String()}, connectionID: "first"}
+	sibling := &recordingClient{identity: sharedauth.Identity{UserID: userID, DeviceID: uuid.NewString()}, connectionID: "sibling"}
+	done := make(chan struct{})
+	go func() { hub.Add(context.Background(), first); close(done) }()
+	<-delivery.entered
+	hub.Add(context.Background(), sibling)
+	hub.Remove(context.Background(), first)
+	close(delivery.release)
+	<-done
+	coord.mu.Lock()
+	beforeLastRemoval := append([]bool(nil), coord.events...)
+	coord.mu.Unlock()
+	if len(beforeLastRemoval) != 1 || !beforeLastRemoval[0] {
+		t.Fatalf("events while sibling remains = %v, want [true]", beforeLastRemoval)
+	}
+	hub.Remove(context.Background(), sibling)
+	coord.mu.Lock()
+	events := append([]bool(nil), coord.events...)
+	coord.mu.Unlock()
+	if len(events) != 2 || !events[0] || events[1] {
+		t.Fatalf("presence transitions = %v, want [true false]", events)
+	}
+}
+
+func TestHubDoesNotPublishOnlineAfterLastConnectionRemovedDuringReplay(t *testing.T) {
+	userID, deviceID := uuid.New(), uuid.New()
+	coord := &presenceOrderCoordinator{connections: make(map[string]bool)}
+	delivery := &blockedPresenceReplay{device: deviceID, entered: make(chan struct{}), release: make(chan struct{})}
+	hub := NewHub(nil, nil, coord, delivery, nil, nil, nil)
+	client := &recordingClient{identity: sharedauth.Identity{UserID: userID, DeviceID: deviceID.String()}, connectionID: "first"}
+	done := make(chan struct{})
+	go func() { hub.Add(context.Background(), client); close(done) }()
+	<-delivery.entered
+	hub.Remove(context.Background(), client)
+	close(delivery.release)
+	<-done
+	coord.mu.Lock()
+	events := append([]bool(nil), coord.events...)
+	coord.mu.Unlock()
+	if len(events) != 2 || !events[0] || events[1] {
+		t.Fatalf("presence transitions = %v, want [true false]", events)
+	}
+}
+
+type delayedFirstPresence struct {
+	mu      sync.Mutex
+	entries map[string]bool
+	entered chan struct{}
+	release chan struct{}
+	events  []bool
+}
+
+func (c *delayedFirstPresence) Connect(_ context.Context, _ uuid.UUID, id string) (bool, error) {
+	c.mu.Lock()
+	first := len(c.entries) == 0
+	c.entries[id] = true
+	c.mu.Unlock()
+	if first {
+		close(c.entered)
+		<-c.release
+	}
+	return first, nil
+}
+func (c *delayedFirstPresence) Disconnect(_ context.Context, _ uuid.UUID, id string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.entries, id)
+	return len(c.entries) == 0, nil
+}
+func (c *delayedFirstPresence) Online(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	result := make(map[uuid.UUID]bool)
+	for _, id := range ids {
+		result[id] = len(c.entries) > 0
+	}
+	return result, nil
+}
+func (c *delayedFirstPresence) Publish(ctx context.Context, _ uuid.UUID, online bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.events = append(c.events, online)
+	return nil
+}
+
+func (c *delayedFirstPresence) PublishPresenceIfCurrent(ctx context.Context, _ uuid.UUID, online bool) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if (len(c.entries) > 0) != online {
+		return false, nil
+	}
+	c.events = append(c.events, online)
+	return true, nil
+}
+
+type contextPeerPresence struct{ peer uuid.UUID }
+
+func (p contextPeerPresence) PeerIDs(ctx context.Context, _ uuid.UUID) ([]uuid.UUID, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return []uuid.UUID{p.peer}, nil
+}
+func (contextPeerPresence) RecipientID(context.Context, uuid.UUID, uuid.UUID) (uuid.UUID, error) {
+	return uuid.Nil, nil
+}
+
+type synchronizedPresenceClient struct {
+	identity sharedauth.Identity
+	mu       sync.Mutex
+	events   []any
+}
+
+func (c *synchronizedPresenceClient) Identity() sharedauth.Identity { return c.identity }
+func (c *synchronizedPresenceClient) SendJSON(event any) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.events = append(c.events, event)
+	return true
+}
+func (*synchronizedPresenceClient) Close() {}
+
+func TestHubPublishesOnlineForSiblingAfterFirstConnectionIsCancelled(t *testing.T) {
+	userID, peerID := uuid.New(), uuid.New()
+	coord := &delayedFirstPresence{entries: make(map[string]bool), entered: make(chan struct{}), release: make(chan struct{})}
+	hub := NewHub(nil, contextPeerPresence{peer: peerID}, coord, nil, nil, nil, nil)
+	peer := &synchronizedPresenceClient{identity: sharedauth.Identity{UserID: peerID, DeviceID: "peer"}}
+	if hub.Register(context.Background(), peer) == nil {
+		t.Fatal("could not register peer")
+	}
+	first := &recordingClient{identity: sharedauth.Identity{UserID: userID, DeviceID: uuid.NewString()}, connectionID: "first"}
+	sibling := &recordingClient{identity: sharedauth.Identity{UserID: userID, DeviceID: uuid.NewString()}, connectionID: "sibling"}
+	registration := hub.Register(context.Background(), first)
+	ownerCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { registration.Prepare(ownerCtx, context.Background()); close(done) }()
+	<-coord.entered
+	hub.Add(context.Background(), sibling)
+	hub.Remove(context.Background(), first)
+	cancel()
+	close(coord.release)
+	<-done
+	coord.mu.Lock()
+	events := append([]bool(nil), coord.events...)
+	coord.mu.Unlock()
+	if len(events) != 1 || !events[0] {
+		t.Fatalf("coordinator events = %v, want [true]", events)
+	}
+	peer.mu.Lock()
+	peerEvents := append([]any(nil), peer.events...)
+	peer.mu.Unlock()
+	if len(peerEvents) != 1 {
+		t.Fatalf("peer received %d events, want one online transition", len(peerEvents))
+	}
+	event, ok := peerEvents[0].(serverEvent)
+	if !ok || event.Type != "presence.changed" {
+		t.Fatalf("peer event = %#v", peerEvents[0])
+	}
+	payload, err := json.Marshal(event.Payload)
+	var got struct {
+		UserID uuid.UUID `json:"user_id"`
+		Online bool      `json:"online"`
+	}
+	if err != nil || json.Unmarshal(payload, &got) != nil || got.UserID != userID || !got.Online {
+		t.Fatalf("peer presence = %s, error %v", payload, err)
+	}
+}
+
+func TestHubPublishesPresenceForSiblingOnAnotherReplica(t *testing.T) {
+	userID, peerID := uuid.New(), uuid.New()
+	coord := &delayedFirstPresence{entries: make(map[string]bool), entered: make(chan struct{}), release: make(chan struct{})}
+	firstHub := NewHub(nil, contextPeerPresence{peer: peerID}, coord, nil, nil, nil, nil)
+	secondHub := NewHub(nil, nil, coord, nil, nil, nil, nil)
+	peer := &synchronizedPresenceClient{identity: sharedauth.Identity{UserID: peerID, DeviceID: "peer"}}
+	if firstHub.Register(context.Background(), peer) == nil {
+		t.Fatal("could not register peer")
+	}
+	first := &recordingClient{identity: sharedauth.Identity{UserID: userID, DeviceID: uuid.NewString()}, connectionID: "first"}
+	sibling := &recordingClient{identity: sharedauth.Identity{UserID: userID, DeviceID: uuid.NewString()}, connectionID: "remote"}
+	registration := firstHub.Register(context.Background(), first)
+	ownerCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { registration.Prepare(ownerCtx, context.Background()); close(done) }()
+	<-coord.entered
+	secondHub.Add(context.Background(), sibling)
+	firstHub.Remove(context.Background(), first)
+	cancel()
+	close(coord.release)
+	<-done
+	coord.mu.Lock()
+	events := append([]bool(nil), coord.events...)
+	coord.mu.Unlock()
+	if len(events) != 1 || !events[0] {
+		t.Fatalf("events with remote sibling = %v, want [true]", events)
+	}
+	peer.mu.Lock()
+	localEvents := append([]any(nil), peer.events...)
+	peer.mu.Unlock()
+	if len(localEvents) != 1 || localEvents[0].(serverEvent).Type != "presence.changed" {
+		t.Fatalf("local peer events = %#v, want online transition", localEvents)
+	}
+	secondHub.Remove(context.Background(), sibling)
+	coord.mu.Lock()
+	events = append([]bool(nil), coord.events...)
+	coord.mu.Unlock()
+	if len(events) != 2 || !events[0] || events[1] {
+		t.Fatalf("presence transitions = %v, want [true false]", events)
+	}
+}
+
+func TestHubDiscardsStaleRemotePresenceEvent(t *testing.T) {
+	userID, peerID := uuid.New(), uuid.New()
+	coord := &delayedFirstPresence{entries: map[string]bool{"remote": true}}
+	hub := NewHub(nil, contextPeerPresence{peer: peerID}, coord, nil, nil, nil, nil)
+	peer := &synchronizedPresenceClient{identity: sharedauth.Identity{UserID: peerID, DeviceID: "peer"}}
+	hub.Register(context.Background(), peer)
+	hub.NotifyPresenceChanged(context.Background(), userID, false)
+	hub.NotifyPresenceChanged(context.Background(), userID, true)
+	peer.mu.Lock()
+	events := append([]any(nil), peer.events...)
+	peer.mu.Unlock()
+	if len(events) != 1 {
+		t.Fatalf("peer events = %#v, want only current online transition", events)
+	}
+	payload, err := json.Marshal(events[0].(serverEvent).Payload)
+	var got struct {
+		UserID uuid.UUID `json:"user_id"`
+		Online bool      `json:"online"`
+	}
+	if err != nil || json.Unmarshal(payload, &got) != nil || got.UserID != userID || !got.Online {
+		t.Fatalf("peer event = %s, error %v", payload, err)
+	}
+}
+
+type delayedOnlineDelivery struct {
+	*delayedFirstPresence
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (c *delayedOnlineDelivery) PublishPresenceIfCurrent(ctx context.Context, userID uuid.UUID, online bool) (bool, error) {
+	published, err := c.delayedFirstPresence.PublishPresenceIfCurrent(ctx, userID, online)
+	if published && online {
+		close(c.entered)
+		select {
+		case <-c.release:
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}
+	return published, err
+}
+
+func TestHubDoesNotDeliverDelayedOnlineAfterRemoteOffline(t *testing.T) {
+	userID, peerID := uuid.New(), uuid.New()
+	sibling := &recordingClient{identity: sharedauth.Identity{UserID: userID, DeviceID: "remote-device"}, connectionID: "remote"}
+	base := &delayedFirstPresence{entries: map[string]bool{presenceConnectionID(sibling): true}}
+	coord := &delayedOnlineDelivery{delayedFirstPresence: base, entered: make(chan struct{}), release: make(chan struct{})}
+	firstHub := NewHub(nil, contextPeerPresence{peer: peerID}, coord, nil, nil, nil, nil)
+	secondHub := NewHub(nil, nil, coord, nil, nil, nil, nil)
+	peer := &synchronizedPresenceClient{identity: sharedauth.Identity{UserID: peerID, DeviceID: "peer"}}
+	firstHub.Register(context.Background(), peer)
+	secondHub.Register(context.Background(), sibling)
+	done := make(chan struct{})
+	go func() { firstHub.reconcilePresence(context.Background(), userID); close(done) }()
+	<-coord.entered // The online publication is committed, but local enqueue is delayed.
+	secondHub.Remove(context.Background(), sibling)
+	firstHub.NotifyPresenceChanged(context.Background(), userID, false)
+	close(coord.release)
+	<-done
+	peer.mu.Lock()
+	events := append([]any(nil), peer.events...)
+	peer.mu.Unlock()
+	if len(events) != 1 {
+		t.Fatalf("peer events = %#v, want only the newer offline transition", events)
+	}
+	payload, err := json.Marshal(events[0].(serverEvent).Payload)
+	var got struct {
+		UserID uuid.UUID `json:"user_id"`
+		Online bool      `json:"online"`
+	}
+	if err != nil || json.Unmarshal(payload, &got) != nil || got.UserID != userID || got.Online {
+		t.Fatalf("peer transition = %s, error %v", payload, err)
+	}
+	base.mu.Lock()
+	transitions := append([]bool(nil), base.events...)
+	base.mu.Unlock()
+	if len(transitions) != 2 || !transitions[0] || transitions[1] {
+		t.Fatalf("coordinator transitions = %v, want [true false]", transitions)
+	}
+}
+
+type reconnectingPresenceClient struct {
+	recordingClient
+	closeRequests int
+}
+
+func (c *reconnectingPresenceClient) RequestClose() { c.closeRequests++ }
+
+func TestHubRequestsReconnectWhenPresenceFenceCannotComplete(t *testing.T) {
+	userID, peerID := uuid.New(), uuid.New()
+	hub := NewHub(nil, peerPresence{peerIDs: []uuid.UUID{peerID}}, nil, nil, nil, nil, nil)
+	peer := &reconnectingPresenceClient{recordingClient: recordingClient{identity: sharedauth.Identity{UserID: peerID, DeviceID: "peer"}}}
+	hub.Register(context.Background(), peer)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	hub.NotifyPresenceChanged(ctx, userID, true)
+	if peer.closeRequests != 1 {
+		t.Fatalf("presence fence close requests = %d, want 1", peer.closeRequests)
+	}
+	if hub.sendPresenceSnapshot(ctx, peer) || peer.closeRequests != 2 {
+		t.Fatalf("snapshot fence close requests = %d, want 2", peer.closeRequests)
+	}
+}
+
+type unavailableSnapshotPresence struct{ peerPresence }
+
+func (unavailableSnapshotPresence) PeerIDs(context.Context, uuid.UUID) ([]uuid.UUID, error) {
+	return nil, errors.New("unavailable")
+}
+
+type unavailableSnapshotCoordinator struct{ onlinePresence }
+
+func (unavailableSnapshotCoordinator) Online(context.Context, []uuid.UUID) (map[uuid.UUID]bool, error) {
+	return nil, errors.New("unavailable")
+}
+
+func TestHubDoesNotSendPartialPresenceSnapshotOnLookupFailure(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		presence PresenceRepository
+		coord    PresenceCoordinator
+	}{
+		{name: "peer lookup", presence: unavailableSnapshotPresence{}},
+		{name: "shared presence lookup", coord: unavailableSnapshotCoordinator{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			hub := NewHub(nil, test.presence, test.coord, nil, nil, nil, nil)
+			client := &reconnectingPresenceClient{recordingClient: recordingClient{identity: sharedauth.Identity{UserID: uuid.New()}}}
+			if hub.sendPresenceSnapshot(context.Background(), client) || client.closeRequests != 1 || len(client.events) != 0 {
+				t.Fatalf("snapshot failure: close requests=%d, events=%v", client.closeRequests, client.events)
+			}
+		})
+	}
+}
+
+type recoverablePeerPresence struct {
+	peerPresence
+	subject uuid.UUID
+	peer    uuid.UUID
+	failing bool
+}
+
+func (p *recoverablePeerPresence) PeerIDs(_ context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
+	if p.failing {
+		return nil, errors.New("unavailable")
+	}
+	if userID == p.subject {
+		return []uuid.UUID{p.peer}, nil
+	}
+	if userID == p.peer {
+		return []uuid.UUID{p.subject}, nil
+	}
+	return nil, nil
+}
+
+func TestHubPresenceLookupFailureDoesNotDisconnectOrLeakAndRefreshRecovers(t *testing.T) {
+	subjectID, peerID, unrelatedID := uuid.New(), uuid.New(), uuid.New()
+	presence := &recoverablePeerPresence{subject: subjectID, peer: peerID, failing: true}
+	hub := NewHub(nil, presence, onlinePresence{}, nil, nil, nil, nil)
+	peer := &reconnectingPresenceClient{recordingClient: recordingClient{identity: sharedauth.Identity{UserID: peerID, DeviceID: "peer"}}}
+	unrelated := &reconnectingPresenceClient{recordingClient: recordingClient{identity: sharedauth.Identity{UserID: unrelatedID, DeviceID: "unrelated"}}}
+	hub.Register(context.Background(), peer)
+	hub.Register(context.Background(), unrelated)
+	hub.NotifyPresenceChanged(context.Background(), subjectID, true)
+	for name, client := range map[string]*reconnectingPresenceClient{"peer": peer, "unrelated": unrelated} {
+		if client.closeRequests != 0 || len(client.events) != 0 {
+			t.Fatalf("%s after lookup failure: close requests=%d, events=%v", name, client.closeRequests, client.events)
+		}
+	}
+	// This best-effort transition is not retried. A later existing refresh
+	// obtains the authoritative, membership-scoped snapshot after recovery.
+	presence.failing = false
+	if err := hub.Handle(context.Background(), peer, []byte(`{"version":4,"type":"presence.refresh"}`)); err != nil {
+		t.Fatalf("presence refresh after recovery: %v", err)
+	}
+	if len(peer.events) != 1 {
+		t.Fatalf("peer refresh events = %v", peer.events)
+	}
+	event, ok := peer.events[0].(serverEvent)
+	if !ok || event.Type != "presence.snapshot" {
+		t.Fatalf("peer refresh event = %#v", peer.events[0])
+	}
+	encoded, err := json.Marshal(event.Payload)
+	var payload struct {
+		UserIDs []uuid.UUID `json:"user_ids"`
+	}
+	if err != nil || json.Unmarshal(encoded, &payload) != nil || len(payload.UserIDs) != 1 || payload.UserIDs[0] != subjectID {
+		t.Fatalf("peer refresh payload = %s, error %v", encoded, err)
+	}
+	if unrelated.closeRequests != 0 || len(unrelated.events) != 0 {
+		t.Fatalf("unrelated socket received presence or disconnected: %+v", unrelated)
+	}
+}
+
+type slowBatchPresenceCoordinator struct {
+	onlinePresence
+	checks atomic.Int64
+}
+
+func (c *slowBatchPresenceCoordinator) PublishPresenceIfCurrent(context.Context, uuid.UUID, bool) (bool, error) {
+	return true, nil
+}
+
+func (c *slowBatchPresenceCoordinator) Online(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
+	c.checks.Add(1)
+	select {
+	case <-time.After(30 * time.Millisecond):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	online := make(map[uuid.UUID]bool, len(ids))
+	for _, id := range ids {
+		online[id] = true
+	}
+	return online, nil
+}
+
+func TestHubBatchesAuthoritativePresenceCheckForLargeFanout(t *testing.T) {
+	const count = 128
+	ids := make([]uuid.UUID, count)
+	clients := make([]*reconnectingPresenceClient, count)
+	coord := &slowBatchPresenceCoordinator{}
+	hub := NewHub(nil, peerPresence{peerIDs: ids}, coord, nil, nil, nil, nil)
+	for i := range ids {
+		ids[i] = uuid.New()
+		clients[i] = &reconnectingPresenceClient{recordingClient: recordingClient{identity: sharedauth.Identity{UserID: ids[i], DeviceID: "peer"}}}
+		hub.Register(context.Background(), clients[i])
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	hub.NotifyPresenceChanged(ctx, uuid.New(), true)
+	if got := coord.checks.Load(); got != 1 {
+		t.Fatalf("authoritative checks = %d, want one", got)
+	}
+	for i, client := range clients {
+		if client.closeRequests != 0 || len(client.events) != 1 || client.events[0].(serverEvent).Type != "presence.changed" {
+			t.Fatalf("client %d: close requests=%d, events=%v", i, client.closeRequests, client.events)
+		}
+	}
+}
+
+func TestHubDoesNotPublishOnlineForSiblingNotInCoordinator(t *testing.T) {
+	userID := uuid.New()
+	coord := &delayedFirstPresence{entries: make(map[string]bool), entered: make(chan struct{}), release: make(chan struct{})}
+	hub := NewHub(nil, nil, coord, nil, nil, nil, nil)
+	first := &recordingClient{identity: sharedauth.Identity{UserID: userID, DeviceID: uuid.NewString()}, connectionID: "first"}
+	sibling := &recordingClient{identity: sharedauth.Identity{UserID: userID, DeviceID: uuid.NewString()}, connectionID: "sibling"}
+	registration := hub.Register(context.Background(), first)
+	ownerCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { registration.Prepare(ownerCtx, context.Background()); close(done) }()
+	<-coord.entered
+	if hub.Register(context.Background(), sibling) == nil {
+		t.Fatal("could not register sibling")
+	}
+	hub.Remove(context.Background(), first)
+	cancel()
+	close(coord.release)
+	<-done
+	coord.mu.Lock()
+	events := append([]bool(nil), coord.events...)
+	coord.mu.Unlock()
+	if len(events) != 1 || events[0] {
+		t.Fatalf("coordinator events before sibling connects = %v, want [false]", events)
+	}
+}
+
+func TestHubPresencePublicationFencesConcurrentRemoval(t *testing.T) {
+	coord := &presenceOrderCoordinator{connections: make(map[string]bool), onlineEntered: make(chan struct{}), releaseOnline: make(chan struct{})}
+	hub := NewHub(nil, nil, coord, nil, nil, nil, nil)
+	client := &recordingClient{identity: sharedauth.Identity{UserID: uuid.New(), DeviceID: uuid.NewString()}, connectionID: "first"}
+	addDone, removeDone := make(chan struct{}), make(chan struct{})
+	go func() { hub.Add(context.Background(), client); close(addDone) }()
+	<-coord.onlineEntered
+	started := make(chan struct{})
+	go func() { close(started); hub.Remove(context.Background(), client); close(removeDone) }()
+	<-started
+	select {
+	case <-removeDone:
+		t.Fatal("removal completed while online publication was still in flight")
+	case <-time.After(25 * time.Millisecond):
+	}
+	close(coord.releaseOnline)
+	<-addDone
+	<-removeDone
+	coord.mu.Lock()
+	events := append([]bool(nil), coord.events...)
+	coord.mu.Unlock()
+	if len(events) != 2 || !events[0] || events[1] {
+		t.Fatalf("presence transitions = %v, want [true false]", events)
+	}
+}
+
+type cleanupProbeCoordinator struct {
+	*presenceOrderCoordinator
+	GroupRoomCoordinator
+	removed chan string
+}
+
+func (c *cleanupProbeCoordinator) RemoveGroupConnection(ctx context.Context, _ uuid.UUID, _ string, connectionID string) ([]GroupRoom, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c.removed <- connectionID
+	return nil, nil
+}
+
+type cleanupProbeCalls struct {
+	fakeCalls
+	ended chan string
+}
+
+func (c *cleanupProbeCalls) EndByDevice(ctx context.Context, _ uuid.UUID, _ string, connectionID string) ([]Call, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c.ended <- connectionID
+	return nil, nil
+}
+
+func TestHubRemovalCleansConnectionWhenPresenceStripeOutlivesDeadline(t *testing.T) {
+	userID := uuid.New()
+	coord := &cleanupProbeCoordinator{presenceOrderCoordinator: &presenceOrderCoordinator{connections: make(map[string]bool)}, removed: make(chan string, 1)}
+	calls := &cleanupProbeCalls{ended: make(chan string, 1)}
+	hub := NewHub(nil, nil, coord, nil, nil, calls, nil)
+	client := &recordingClient{identity: sharedauth.Identity{UserID: userID, DeviceID: "device"}, connectionID: "blocked-owner"}
+	hub.Add(context.Background(), client)
+	order := hub.presenceLock(userID)
+	if !lockPresence(context.Background(), order) {
+		t.Fatal("could not hold presence stripe")
+	}
+	defer unlockPresence(order)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { hub.Remove(ctx, client); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("removal remained blocked behind presence stripe")
+	}
+	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		t.Fatalf("removal returned before deadline: %v", ctx.Err())
+	}
+	if got := hub.recipients(userID); len(got) != 0 {
+		t.Fatalf("closed client remained registered: %v", got)
+	}
+	coord.mu.Lock()
+	remaining := len(coord.connections)
+	coord.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("presence connections remaining = %d", remaining)
+	}
+	select {
+	case id := <-calls.ended:
+		if id != "blocked-owner" {
+			t.Fatalf("call cleanup owner = %q", id)
+		}
+	default:
+		t.Fatal("call cleanup was skipped")
+	}
+	select {
+	case id := <-coord.removed:
+		if id != "blocked-owner" {
+			t.Fatalf("group cleanup owner = %q", id)
+		}
+	default:
+		t.Fatal("group cleanup was skipped")
+	}
+}
+
+type replayRecordingClient struct {
+	recordingClient
+	replayCalls int
+}
+
+func (c *replayRecordingClient) SendReplayJSON(_ context.Context, event any) bool {
+	c.replayCalls++
+	return c.recordingClient.SendJSON(event)
 }
 
 func TestHubRetainsLiveDeliveryWhenSocketQueueRejects(t *testing.T) {
@@ -889,7 +1614,7 @@ func TestHubRemoveLogsRoomCleanupWithoutClaimingEventDelivery(t *testing.T) {
 			hub.Add(context.Background(), client)
 
 			ctx, cancel := context.WithCancel(context.Background())
-			cancel() // Cleanup succeeds, but notifyGroupRoom cannot acquire its lock.
+			cancel() // Disconnect fan-out must use a separate owned context.
 			hub.Remove(ctx, client)
 
 			var cleanup map[string]any
@@ -911,8 +1636,8 @@ func TestHubRemoveLogsRoomCleanupWithoutClaimingEventDelivery(t *testing.T) {
 			if _, claimsEvent := cleanup["event"]; claimsEvent || cleanup["outcome"] == "emitted" {
 				t.Fatalf("cleanup log claims event delivery: %#v", cleanup)
 			}
-			if !strings.Contains(logs.String(), `"msg":"group call event delivery failed"`) {
-				t.Fatalf("expected delivery failure to be reported separately: %s", logs.String())
+			if len(coord.published) != 1 {
+				t.Fatalf("cancelled caller context prevented group publication: %#v", coord.published)
 			}
 		})
 	}
@@ -963,7 +1688,9 @@ func TestHubRemoveDeliversTerminalGroupRoomAndPreservesParticipantLeft(t *testin
 			peer := &recordingClient{identity: sharedauth.Identity{UserID: peerID, DeviceID: "peer-device"}, connectionID: "peer-socket"}
 			hub.Add(context.Background(), departing)
 			hub.Add(context.Background(), peer)
-			hub.Remove(context.Background(), departing)
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			hub.Remove(ctx, departing)
 
 			if len(coord.published) != 1 || coord.published[0].Type != test.changeType {
 				t.Fatalf("published room changes = %#v, want type %q", coord.published, test.changeType)

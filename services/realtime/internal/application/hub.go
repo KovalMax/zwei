@@ -27,6 +27,11 @@ type Client interface {
 	Close()
 }
 
+// replayClient can wait briefly for queue capacity without changing live fan-out behavior.
+type replayClient interface {
+	SendReplayJSON(context.Context, any) bool
+}
+
 type connectionIdentified interface {
 	ConnectionID() string
 }
@@ -39,6 +44,14 @@ type closeChecker interface {
 	IsClosed() bool
 }
 
+type closeRequester interface {
+	RequestClose()
+}
+
+type presenceSnapshotSender interface {
+	SendPresenceSnapshot(context.Context, []uuid.UUID, map[uuid.UUID]bool) bool
+}
+
 type CallLogger interface {
 	InfoContext(context.Context, string, ...any)
 	WarnContext(context.Context, string, ...any)
@@ -49,6 +62,8 @@ const (
 	ReconciliationMessageLimit = 100
 	groupCallOperationTimeout  = 5 * time.Second
 	groupCallStartTimeout      = 3 * time.Second
+	presenceSnapshotTimeout    = 15 * time.Second
+	presenceDeliveryTimeout    = 20 * time.Second
 )
 
 type PresenceRepository interface {
@@ -67,6 +82,12 @@ type PresenceCoordinator interface {
 	Disconnect(context.Context, uuid.UUID, string) (bool, error)
 	Online(context.Context, []uuid.UUID) (map[uuid.UUID]bool, error)
 	Publish(context.Context, uuid.UUID, bool) error
+}
+
+// ConditionalPresencePublisher publishes only if the shared presence state
+// still matches the transition, atomically with the coordinator's check.
+type ConditionalPresencePublisher interface {
+	PublishPresenceIfCurrent(context.Context, uuid.UUID, bool) (bool, error)
 }
 
 type ConversationCoordinator interface {
@@ -180,6 +201,9 @@ type Hub struct {
 	mu               sync.RWMutex
 	clients          map[string]Client
 	groupOrder       [64]chan struct{}
+	presenceOrder    [64]chan struct{}
+	presenceDelivery [64]chan struct{}
+	presenceSnapshot [64]chan struct{}
 }
 
 func (h *Hub) SetCallPushQueue(queue callpush.Enqueuer) {
@@ -234,76 +258,222 @@ func NewHubWithGroupCallAuthorizer(sender *messaging.Sender, presence PresenceRe
 	hub := &Hub{sender: sender, presence: presence, typingRecipients: typingRecipients, groupCallAuth: authorizer, coord: coord, delivery: delivery, cursors: cursors, reconcile: reconcile, calls: calls, turn: turn, logger: logger, now: time.Now, clients: make(map[string]Client)}
 	for index := range hub.groupOrder {
 		hub.groupOrder[index] = make(chan struct{}, 1)
+		hub.presenceOrder[index] = make(chan struct{}, 1)
+		hub.presenceDelivery[index] = make(chan struct{}, 1)
+		hub.presenceSnapshot[index] = make(chan struct{}, 1)
 	}
 	return hub
 }
 
 func (h *Hub) Add(ctx context.Context, client Client) {
-	clientKey := clientConnectionID(client)
-	h.mu.Lock()
-	if checker, ok := client.(closeChecker); ok && checker.IsClosed() {
-		h.mu.Unlock()
-		return
-	}
-	wasOnline := h.userOnlineLocked(client.Identity().UserID)
-	h.clients[clientKey] = client
-	h.mu.Unlock()
-	if h.coord != nil {
-		becameOnline, err := h.coord.Connect(ctx, client.Identity().UserID, presenceConnectionID(client))
-		if err == nil {
-			wasOnline = !becameOnline
-		}
-		// If Remove raced while Connect was in flight, immediately undo the
-		// late presence registration so no ghost connection remains.
-		h.mu.RLock()
-		stillPresent := h.clients[clientKey] == client
-		h.mu.RUnlock()
-		if !stillPresent {
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-			_, _ = h.coord.Disconnect(cleanupCtx, client.Identity().UserID, presenceConnectionID(client))
-			cancel()
-			return
-		}
-	}
-
-	h.sendPresenceSnapshot(ctx, client)
-	h.replayPending(ctx, client)
-	if !wasOnline {
-		h.publishPresenceChange(ctx, client.Identity().UserID, true)
+	if registration := h.Register(ctx, client); registration != nil && registration.Prepare(ctx, context.WithoutCancel(ctx)) {
+		registration.Replay(ctx)
 	}
 }
 
-func (h *Hub) sendPresenceSnapshot(ctx context.Context, client Client) {
-	peers := h.peerIDs(ctx, client.Identity().UserID)
+// Registration makes a connection discoverable for command routing and cleanup
+// before any socket reader can process commands. Initialize may run separately.
+type Registration struct {
+	hub       *Hub
+	client    Client
+	wasOnline bool
+}
+
+func (h *Hub) Register(ctx context.Context, client Client) *Registration {
+	clientKey := clientConnectionID(client)
+	userID := client.Identity().UserID
+	order := h.presenceLock(userID)
+	if !lockPresence(ctx, order) {
+		return nil
+	}
+	defer unlockPresence(order)
+	h.mu.Lock()
+	if checker, ok := client.(closeChecker); ok && checker.IsClosed() {
+		h.mu.Unlock()
+		return nil
+	}
+	wasOnline := h.userOnlineLocked(userID)
+	h.clients[clientKey] = client
+	h.mu.Unlock()
+	return &Registration{hub: h, client: client, wasOnline: wasOnline}
+}
+
+// Prepare completes coordinator registration before commands are admitted.
+func (r *Registration) Prepare(ctx, lifetimeCtx context.Context) bool {
+	h, client, wasOnline := r.hub, r.client, r.wasOnline
+	clientKey := clientConnectionID(client)
+	userID := client.Identity().UserID
+	order := h.presenceLock(userID)
+	if ctx.Err() != nil {
+		return false
+	}
+	connected := true
 	if h.coord != nil {
-		online, err := h.coord.Online(ctx, peers)
+		becameOnline, err := h.coord.Connect(ctx, userID, presenceConnectionID(client))
 		if err == nil {
-			h.sendPresenceSnapshotForPeers(client, peers, online)
-			return
+			wasOnline = !becameOnline
+		} else {
+			connected = false
 		}
+	}
+	// Serialize transition publication with local registration/removal. Connect
+	// stays outside this lock so a disconnect can compensate a stalled Connect.
+	transitionCtx, cancelTransition := context.WithTimeout(lifetimeCtx, 5*time.Second)
+	defer cancelTransition()
+	if !lockPresence(transitionCtx, order) {
+		if h.coord != nil {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(lifetimeCtx), 2*time.Second)
+			_, _ = h.coord.Disconnect(cleanupCtx, userID, presenceConnectionID(client))
+			cancel()
+			reconcileCtx, cancelReconcile := context.WithTimeout(context.WithoutCancel(lifetimeCtx), 2*time.Second)
+			h.reconcilePresence(reconcileCtx, userID)
+			cancelReconcile()
+		}
+		return false
+	}
+	h.mu.RLock()
+	stillPresent := h.clients[clientKey] == client
+	stillOnline := h.userOnlineLocked(userID)
+	h.mu.RUnlock()
+	if (!stillPresent || !connected) && h.coord != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		_, _ = h.coord.Disconnect(cleanupCtx, userID, presenceConnectionID(client))
+		cancel()
+	}
+	if !wasOnline || !connected {
+		// A removed connection may have been the global online transition even
+		// though a sibling now owns presence. Verify that surviving presence is
+		// registered before publishing on behalf of the departed connection.
+		if (!stillPresent || !connected) && h.coord != nil {
+			checkCtx, cancel := context.WithTimeout(lifetimeCtx, 2*time.Second)
+			online, err := h.coord.Online(checkCtx, []uuid.UUID{userID})
+			cancel()
+			stillOnline = err == nil && online[userID]
+		}
+		if stillOnline {
+			h.publishPresenceTransition(lifetimeCtx, userID, true)
+		}
+	}
+	unlockPresence(order)
+	if !stillPresent || !connected || ctx.Err() != nil {
+		return false
+	}
+	return h.sendPresenceSnapshot(ctx, client)
+}
+
+func (r *Registration) Replay(ctx context.Context) {
+	r.hub.replayPending(ctx, r.client)
+}
+
+func (h *Hub) presenceLock(userID uuid.UUID) chan struct{} {
+	return h.presenceOrder[userID[0]%byte(len(h.presenceOrder))]
+}
+
+func lockPresence(ctx context.Context, order chan struct{}) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case order <- struct{}{}:
+		if ctx.Err() != nil {
+			unlockPresence(order)
+			return false
+		}
+		return true
+	}
+}
+
+func unlockPresence(order chan struct{}) {
+	<-order
+}
+
+func (h *Hub) sendPresenceSnapshot(ctx context.Context, client Client) bool {
+	snapshotCtx, cancel := context.WithTimeout(ctx, presenceSnapshotTimeout)
+	defer cancel()
+	order := h.presenceSnapshot[client.Identity().UserID[0]%byte(len(h.presenceSnapshot))]
+	if !lockPresence(snapshotCtx, order) {
+		requestPresenceReconnect(client)
+		return false
+	}
+	defer unlockPresence(order)
+	var peers []uuid.UUID
+	if h.presence != nil {
+		var err error
+		peers, err = h.presence.PeerIDs(snapshotCtx, client.Identity().UserID)
+		if err != nil {
+			requestPresenceReconnect(client)
+			return false
+		}
+	}
+	if h.coord != nil {
+		online, err := h.coord.Online(snapshotCtx, peers)
+		if err != nil || snapshotCtx.Err() != nil {
+			requestPresenceReconnect(client)
+			return false
+		}
+		return h.sendPresenceSnapshotForPeers(snapshotCtx, client, peers, online)
 	}
 	h.mu.RLock()
 	online := h.onlineUsersLocked()
 	h.mu.RUnlock()
-	h.sendPresenceSnapshotForPeers(client, peers, online)
+	if snapshotCtx.Err() != nil {
+		requestPresenceReconnect(client)
+		return false
+	}
+	return h.sendPresenceSnapshotForPeers(snapshotCtx, client, peers, online)
 }
 
-func (h *Hub) sendPresenceSnapshotForPeers(client Client, peers []uuid.UUID, online map[uuid.UUID]bool) {
+func requestPresenceReconnect(client Client) {
+	if requester, ok := client.(closeRequester); ok {
+		requester.RequestClose()
+	}
+}
+
+func (h *Hub) reconnectPresenceRecipients(peers []uuid.UUID) {
+	for _, recipient := range h.presenceRecipients(peers) {
+		requestPresenceReconnect(recipient)
+	}
+}
+
+func (h *Hub) sendPresenceSnapshotForPeers(ctx context.Context, client Client, peers []uuid.UUID, online map[uuid.UUID]bool) bool {
+	if sender, ok := client.(presenceSnapshotSender); ok {
+		if !sender.SendPresenceSnapshot(ctx, peers, online) {
+			requestPresenceReconnect(client)
+			return false
+		}
+		return true
+	}
 	visible := make([]uuid.UUID, 0, len(peers))
 	for _, peerID := range peers {
 		if online[peerID] {
 			visible = append(visible, peerID)
 		}
 	}
-	client.SendJSON(serverEvent{Version: ProtocolVersion, Type: "presence.snapshot", Payload: struct {
+	return client.SendJSON(serverEvent{Version: ProtocolVersion, Type: "presence.snapshot", Payload: struct {
 		UserIDs []uuid.UUID `json:"user_ids"`
 	}{UserIDs: visible}})
 }
 func (h *Hub) Remove(ctx context.Context, client Client) {
 	clientKey := clientConnectionID(client)
+	userID := client.Identity().UserID
+	h.mu.RLock()
+	present := h.clients[clientKey] == client
+	h.mu.RUnlock()
+	if !present {
+		return
+	}
+	order := h.presenceLock(userID)
+	lockCtx, cancelLock := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelLock()
+	locked := lockPresence(lockCtx, order)
 	h.mu.Lock()
 	if h.clients[clientKey] != client {
 		h.mu.Unlock()
+		if locked {
+			unlockPresence(order)
+		}
 		return
 	}
 	delete(h.clients, clientKey)
@@ -311,23 +481,47 @@ func (h *Hub) Remove(ctx context.Context, client Client) {
 	h.mu.Unlock()
 	becameOffline := !isOnline
 	if h.coord != nil {
-		if transition, err := h.coord.Disconnect(ctx, client.Identity().UserID, presenceConnectionID(client)); err == nil {
+		disconnectCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		if transition, err := h.coord.Disconnect(disconnectCtx, client.Identity().UserID, presenceConnectionID(client)); err == nil {
 			becameOffline = transition
 		}
+		cancel()
+	}
+	if locked {
+		if becameOffline {
+			publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			h.publishPresenceTransition(publishCtx, userID, false)
+			cancel()
+		}
+		unlockPresence(order)
+	} else {
+		// Cleanup must not be abandoned when another transition owns the stripe.
+		// Reconcile against shared state so a remote sibling is not lost.
+		reconcileCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		if h.coord != nil {
+			h.reconcilePresence(reconcileCtx, userID)
+		} else {
+			h.publishPresenceTransition(reconcileCtx, userID, isOnline)
+		}
+		cancel()
 	}
 	if h.calls != nil {
-		calls, err := h.calls.EndByDevice(ctx, client.Identity().UserID, client.Identity().DeviceID, clientConnectionID(client))
+		callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		calls, err := h.calls.EndByDevice(callCtx, client.Identity().UserID, client.Identity().DeviceID, clientConnectionID(client))
 		if err == nil {
 			for _, call := range calls {
 				h.logCallLifecycle(ctx, "call ended after websocket disconnect", call, "event", "call.ended", "source", "disconnect", "outcome", "ended", "connection_id", clientConnectionID(client), "user_id", client.Identity().UserID, "device_id", client.Identity().DeviceID)
-				h.publishCall(ctx, CallChange{Type: "ended", Call: call})
+				h.publishCall(callCtx, CallChange{Type: "ended", Call: call})
 			}
 		} else {
 			h.logCallWarning(ctx, "could not end calls after websocket disconnect", err, "user_id", client.Identity().UserID, "device_id", client.Identity().DeviceID)
 		}
+		cancel()
 	}
 	if rooms, ok := h.coord.(GroupRoomCoordinator); ok {
-		changed, err := rooms.RemoveGroupConnection(ctx, client.Identity().UserID, client.Identity().DeviceID, clientConnectionID(client))
+		roomCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		changed, err := rooms.RemoveGroupConnection(roomCtx, client.Identity().UserID, client.Identity().DeviceID, clientConnectionID(client))
+		cancel()
 		if err == nil {
 			for _, room := range changed {
 				call := Call{ID: room.ID, SupportRef: room.SupportRef, ConversationID: room.ConversationID, Status: room.Status}
@@ -338,48 +532,152 @@ func (h *Hub) Remove(ctx context.Context, client Client) {
 					outcome = "room_ended"
 				}
 				h.logCallLifecycle(ctx, "group call room cleanup after websocket disconnect", call, "room_status", room.Status, "source", "disconnect", "outcome", outcome, "connection_id", clientConnectionID(client), "actor_user_id", client.Identity().UserID, "actor_device_id", client.Identity().DeviceID)
-				h.notifyGroupRoom(ctx, GroupRoomChange{Type: eventType, Room: room, FromUserID: client.Identity().UserID, FromDeviceID: client.Identity().DeviceID})
+				notifyCtx, cancelNotify := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+				h.notifyGroupRoom(notifyCtx, GroupRoomChange{Type: eventType, Room: room, FromUserID: client.Identity().UserID, FromDeviceID: client.Identity().DeviceID})
+				cancelNotify()
 			}
 		} else {
 			h.logCallWarning(ctx, "could not remove group room participant after websocket disconnect", err, "actor_user_id", client.Identity().UserID, "actor_device_id", client.Identity().DeviceID)
 		}
 	}
-	if becameOffline {
-		h.publishPresenceChange(ctx, client.Identity().UserID, false)
+}
+
+func (h *Hub) reconcilePresence(ctx context.Context, userID uuid.UUID) {
+	online, err := h.coord.Online(ctx, []uuid.UUID{userID})
+	if err == nil {
+		h.publishPresenceTransition(ctx, userID, online[userID])
 	}
 }
 
-func (h *Hub) peerIDs(ctx context.Context, userID uuid.UUID) []uuid.UUID {
+func (h *Hub) peerIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
 	if h.presence == nil {
-		return nil
+		return nil, nil
 	}
-	peers, err := h.presence.PeerIDs(ctx, userID)
-	if err != nil {
-		return nil
-	}
-	return peers
+	return h.presence.PeerIDs(ctx, userID)
 }
 
-func (h *Hub) publishPresence(peers []uuid.UUID, userID uuid.UUID, online bool) {
+func (h *Hub) presenceRecipients(peers []uuid.UUID) []Client {
+	if len(peers) == 0 {
+		return nil
+	}
+	local := make(map[uuid.UUID][]Client)
+	h.mu.RLock()
+	for _, recipient := range h.clients {
+		id := recipient.Identity().UserID
+		local[id] = append(local[id], recipient)
+	}
+	h.mu.RUnlock()
+	var recipients []Client
 	for _, peerID := range peers {
-		for _, recipient := range h.recipients(peerID) {
-			recipient.SendJSON(serverEvent{Version: ProtocolVersion, Type: "presence.changed", Payload: struct {
-				UserID uuid.UUID `json:"user_id"`
-				Online bool      `json:"online"`
-			}{UserID: userID, Online: online}})
+		if clients, ok := local[peerID]; ok {
+			recipients = append(recipients, clients...)
+			delete(local, peerID)
 		}
+	}
+	return recipients
+}
+
+func (h *Hub) publishPresence(ctx context.Context, peers []uuid.UUID, userID uuid.UUID, online bool) {
+	recipients := h.presenceRecipients(peers)
+	if len(recipients) == 0 {
+		return
+	}
+	var needed [64]bool
+	for _, recipient := range recipients {
+		id := recipient.Identity().UserID
+		needed[id[0]%byte(len(needed))] = true
+	}
+	var acquired []chan struct{}
+	defer func() {
+		for i := len(acquired) - 1; i >= 0; i-- {
+			unlockPresence(acquired[i])
+		}
+	}()
+	for index, required := range needed {
+		if !required {
+			continue
+		}
+		order := h.presenceSnapshot[index]
+		if !lockPresence(ctx, order) {
+			for _, recipient := range recipients {
+				requestPresenceReconnect(recipient)
+			}
+			return
+		}
+		acquired = append(acquired, order)
+	}
+	if _, ok := h.coord.(ConditionalPresencePublisher); ok {
+		current, err := h.coord.Online(ctx, []uuid.UUID{userID})
+		if err != nil {
+			for _, recipient := range recipients {
+				requestPresenceReconnect(recipient)
+			}
+			return
+		}
+		if current[userID] != online {
+			return
+		}
+	}
+	if ctx.Err() != nil {
+		for _, recipient := range recipients {
+			requestPresenceReconnect(recipient)
+		}
+		return
+	}
+	for _, recipient := range recipients {
+		recipient.SendJSON(serverEvent{Version: ProtocolVersion, Type: "presence.changed", Payload: struct {
+			UserID uuid.UUID `json:"user_id"`
+			Online bool      `json:"online"`
+		}{UserID: userID, Online: online}})
 	}
 }
 
 func (h *Hub) publishPresenceChange(ctx context.Context, userID uuid.UUID, online bool) {
-	h.publishPresence(h.peerIDs(ctx, userID), userID, online)
+	if publisher, ok := h.coord.(ConditionalPresencePublisher); ok {
+		published, err := publisher.PublishPresenceIfCurrent(ctx, userID, online)
+		if err != nil || !published {
+			return
+		}
+		fanoutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), presenceDeliveryTimeout)
+		defer cancel()
+		h.deliverPresenceIfCurrent(fanoutCtx, userID, online)
+		return
+	}
+	h.deliverPresenceIfCurrent(ctx, userID, online)
 	if h.coord != nil {
 		_ = h.coord.Publish(ctx, userID, online)
 	}
 }
 
+func (h *Hub) publishPresenceTransition(ctx context.Context, userID uuid.UUID, online bool) {
+	transitionCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	h.publishPresenceChange(transitionCtx, userID, online)
+}
+
 func (h *Hub) NotifyPresenceChanged(ctx context.Context, userID uuid.UUID, online bool) {
-	h.publishPresence(h.peerIDs(ctx, userID), userID, online)
+	h.deliverPresenceIfCurrent(ctx, userID, online)
+}
+
+// Serialize local socket enqueue separately from registration/removal. A slow
+// lookup cannot enqueue an old transition after a newer local or remote event.
+func (h *Hub) deliverPresenceIfCurrent(ctx context.Context, userID uuid.UUID, online bool) {
+	deliveryCtx, cancel := context.WithTimeout(ctx, presenceDeliveryTimeout)
+	defer cancel()
+	peers, err := h.peerIDs(deliveryCtx, userID)
+	if err != nil {
+		// No authorized recipient can be selected safely. Presence is ephemeral:
+		// this transition may remain stale until a later snapshot or refresh.
+		slog.WarnContext(deliveryCtx, "presence notification skipped", "reason", "peer_lookup_unavailable")
+		return
+	}
+	order := h.presenceDelivery[userID[0]%byte(len(h.presenceDelivery))]
+	if !lockPresence(deliveryCtx, order) {
+		h.reconnectPresenceRecipients(peers)
+		return
+	}
+	defer unlockPresence(order)
+	h.publishPresence(deliveryCtx, peers, userID, online)
 }
 
 func (h *Hub) NotifyConversationCreated(ctx context.Context, conversationID uuid.UUID, userIDs []uuid.UUID) error {
@@ -595,6 +893,7 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 			ConversationID   uuid.UUID           `json:"conversation_id"`
 			ClientMessageID  string              `json:"client_message_id"`
 			Body             string              `json:"body"`
+			BodyFormat       string              `json:"body_format"`
 			ContentType      string              `json:"content_type"`
 			Mentions         []messaging.Mention `json:"mentions,omitempty"`
 			ReplyToMessageID json.RawMessage     `json:"reply_to_message_id"`
@@ -616,7 +915,7 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 			Type      string `json:"type"`
 			RequestID string `json:"request_id"`
 		}
-		if json.Unmarshal(payload, &envelope) == nil && envelope.Type == "message.reply.send" && unambiguousEnvelope(payload, true) {
+		if json.Unmarshal(payload, &envelope) == nil && (envelope.Type == "message.reply.send" || envelope.Type == "message.formatted.reply.send" || envelope.Type == "message.formatted.send") && unambiguousEnvelope(payload, true) {
 			if protocolVersion != ProtocolVersion || envelope.Version != ProtocolVersion {
 				return &RequestError{RequestID: envelope.RequestID, Err: errors.New("unsupported protocol version")}
 			}
@@ -700,7 +999,9 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 		if err != nil || !allowed {
 			return &RequestError{RequestID: request.RequestID, Err: errors.New("presence refresh rate limit exceeded")}
 		}
-		h.sendPresenceSnapshot(ctx, client)
+		if !h.sendPresenceSnapshot(ctx, client) {
+			return &RequestError{RequestID: request.RequestID, Err: errors.New("presence unavailable")}
+		}
 		return nil
 	}
 	if len(request.Payload.Signal) > 16*1024 {
@@ -782,24 +1083,26 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 		}
 		return nil
 	}
-	if request.Type != "message.send" && request.Type != "message.reply.send" {
+	formatted := request.Type == "message.formatted.send" || request.Type == "message.formatted.reply.send"
+	reply := request.Type == "message.reply.send" || request.Type == "message.formatted.reply.send"
+	if request.Type != "message.send" && request.Type != "message.reply.send" && !formatted {
 		return &RequestError{RequestID: request.RequestID, Err: errors.New("unsupported event")}
 	}
 	if !unambiguousEnvelope(payload, true) {
 		return &RequestError{Err: messaging.ErrInvalidMessage}
 	}
 	var replyTo *uuid.UUID
-	if request.Type == "message.send" && request.Payload.ReplyToMessageID != nil {
+	if !reply && request.Payload.ReplyToMessageID != nil {
 		return &RequestError{RequestID: request.RequestID, Err: messaging.ErrInvalidMessage}
 	}
-	if request.Type == "message.reply.send" {
+	if reply {
 		var id uuid.UUID
 		if len(request.Payload.ReplyToMessageID) == 0 || json.Unmarshal(request.Payload.ReplyToMessageID, &id) != nil || id == uuid.Nil {
 			return &RequestError{RequestID: request.RequestID, Err: messaging.ErrInvalidMessage}
 		}
 		replyTo = &id
 	}
-	if request.Payload.ContentType != "text" {
+	if request.Payload.ContentType != "text" || (formatted && request.Payload.BodyFormat != "basic_v1") || (!formatted && request.Payload.BodyFormat != "") {
 		return &RequestError{RequestID: request.RequestID, Err: messaging.ErrInvalidMessage}
 	}
 	limiter, ok := h.coord.(MessageRateCoordinator)
@@ -810,7 +1113,7 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 	if err != nil || !allowed {
 		return &RequestError{RequestID: request.RequestID, Err: errors.New("message rate limit exceeded")}
 	}
-	message, created, err := h.sender.Send(ctx, messaging.SendRequest{SenderID: client.Identity().UserID, ConversationID: request.Payload.ConversationID, ClientMessageID: request.Payload.ClientMessageID, Body: request.Payload.Body, ContentType: request.Payload.ContentType, Mentions: request.Payload.Mentions, ReplyToMessageID: replyTo})
+	message, created, err := h.sender.Send(ctx, messaging.SendRequest{SenderID: client.Identity().UserID, ConversationID: request.Payload.ConversationID, ClientMessageID: request.Payload.ClientMessageID, Body: request.Payload.Body, BodyFormat: request.Payload.BodyFormat, ContentType: request.Payload.ContentType, Mentions: request.Payload.Mentions, ReplyToMessageID: replyTo})
 	if err != nil {
 		return &RequestError{RequestID: request.RequestID, Err: err}
 	}
@@ -859,6 +1162,22 @@ func unambiguousEnvelope(data []byte, inspectPayload bool) bool {
 		return err == nil
 	}
 	return check(data, true)
+}
+
+// RejectionCorrelation extracts only an unambiguous command identity for an
+// admission rejection before the command reaches the application handler.
+func RejectionCorrelation(data []byte) (string, string) {
+	if !unambiguousEnvelope(data, true) {
+		return "", ""
+	}
+	var envelope struct {
+		Type      string `json:"type"`
+		RequestID string `json:"request_id"`
+	}
+	if json.Unmarshal(data, &envelope) != nil {
+		return "", ""
+	}
+	return envelope.Type, envelope.RequestID
 }
 
 func allowRealtimeCallCommand(ctx context.Context, limiter RealtimeRateCoordinator, userID uuid.UUID, eventType string) (bool, error) {
@@ -2196,7 +2515,14 @@ func (h *Hub) replayPending(ctx context.Context, client Client) {
 		}
 		messageIDs := make([]uuid.UUID, 0, len(messages))
 		for _, message := range messages {
-			if !client.SendJSON(serverEvent{Version: ProtocolVersion, Type: "message.created", Payload: message}) {
+			event := serverEvent{Version: ProtocolVersion, Type: "message.created", Payload: message}
+			var accepted bool
+			if replay, ok := client.(replayClient); ok {
+				accepted = replay.SendReplayJSON(ctx, event)
+			} else {
+				accepted = client.SendJSON(event)
+			}
+			if !accepted {
 				if len(messageIDs) > 0 {
 					if err := h.markDelivered(ctx, client, messageIDs); err != nil {
 						return

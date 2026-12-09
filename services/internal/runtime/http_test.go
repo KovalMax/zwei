@@ -124,3 +124,19 @@ func TestWithCORSRejectsUnknownPreflightOrigin(t *testing.T) {
 		t.Fatalf("response = %d, want %d", response.Code, http.StatusForbidden)
 	}
 }
+
+func TestWithCORSExposesOnlyRetryAfterToAllowedOrigins(t *testing.T) {
+	handler := WithCORS(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "3599")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}), map[string]struct{}{"https://chat.localhost": {}})
+	for _, tc := range []struct{ origin, exposed string }{{"https://chat.localhost", "Retry-After"}, {"https://untrusted.example", ""}, {"", ""}} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Origin", tc.origin)
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != http.StatusTooManyRequests || res.Header().Get("Retry-After") != "3599" || res.Header().Get("Access-Control-Expose-Headers") != tc.exposed {
+			t.Fatalf("origin %q: status=%d expose=%q", tc.origin, res.Code, res.Header().Get("Access-Control-Expose-Headers"))
+		}
+	}
+}

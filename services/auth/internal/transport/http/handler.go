@@ -18,19 +18,13 @@ import (
 )
 
 type Handler struct {
-	auth             *application.Service
-	admins           *application.AdminService
-	sessions         *sharedauth.SessionValidator
-	adminIPs         *IPAllowlist
-	allowedOrigins   map[string]struct{}
-	vapidPublicKey   string
-	giphyAPIKey      string
-	browserDiscovery application.BrowserHeadDiscovery
-}
-
-// SetBrowserDiscovery wires the read-only v2 discovery capability.
-func (h *Handler) SetBrowserDiscovery(discovery application.BrowserHeadDiscovery) {
-	h.browserDiscovery = discovery
+	auth           *application.Service
+	admins         *application.AdminService
+	sessions       *sharedauth.SessionValidator
+	adminIPs       *IPAllowlist
+	allowedOrigins map[string]struct{}
+	vapidPublicKey string
+	giphyAPIKey    string
 }
 
 func NewHandler(auth *application.Service, admins *application.AdminService, sessions *sharedauth.SessionValidator, adminIPs *IPAllowlist, allowedOrigins map[string]struct{}, vapidPublicKey string, giphyAPIKey ...string) *Handler {
@@ -65,12 +59,13 @@ func (h *Handler) Register(mux *http.ServeMux) {
 }
 
 type credentialsRequest struct {
-	Email          string `json:"email"`
-	Password       string `json:"password"`
-	DisplayName    string `json:"display_name"`
-	DeviceID       string `json:"device_id"`
-	DeviceName     string `json:"device_name"`
-	InvitationCode string `json:"invitation_code"`
+	Email          string          `json:"email"`
+	Password       string          `json:"password"`
+	DisplayName    string          `json:"display_name"`
+	DeviceID       string          `json:"device_id"`
+	DeviceName     string          `json:"device_name"`
+	InvitationCode string          `json:"invitation_code"`
+	Mode           json.RawMessage `json:"mode"`
 }
 type profileUpdateRequest struct {
 	DisplayName           *string `json:"display_name"`
@@ -568,7 +563,4 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, value any) bool {
 }
 func errorJSON(w http.ResponseWriter, status int, message string) {
 	runtime.WriteJSON(w, status, map[string]string{"error": message})
-}
-func uniqueViolation(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "duplicate key value violates unique constraint")
 }

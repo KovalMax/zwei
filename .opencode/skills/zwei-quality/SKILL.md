@@ -104,3 +104,7 @@ For production browser permissions and security headers, the operator must verif
 ## Maintainability Review
 
 Prefer removing duplication and clarifying ownership over adding abstractions. Flag functions with mixed transport/business/persistence responsibilities, interfaces that are too broad, domain objects that are passive bags when invariants exist, and tests that assert implementation details instead of behavior.
+
+## Documentation policy
+
+Store every non-README guide, runbook, plan, spec, ADR, decision note, review, handoff, and other documentation only under ignored repository-root `.local/`. Keep only operational agent/skill workflow files in `.opencode/agents/` and `.opencode/skills/`; keep them procedural and point to `.local/` for all other documentation. Never store secrets in `.local/`.

@@ -12,6 +12,11 @@ on:
         required: false
         default: false
         type: boolean
+      frontend_configuration:
+        description: Validated frontend build configuration selected for the release
+        required: false
+        default: production
+        type: string
   push:
     branches:
       - main
@@ -150,7 +155,21 @@ jobs:
         run: npm test -- --coverage
 
       - name: Build Angular application
-        run: npm run build -- --configuration production
+        env:
+          FRONTEND_BUILD_CONFIGURATION: ${{ inputs.frontend_configuration || 'production' }}
+        run: |
+          case "$FRONTEND_BUILD_CONFIGURATION" in production|production,auth-v3) ;; *) exit 1 ;; esac
+          npm run build -- --configuration "$FRONTEND_BUILD_CONFIGURATION"
+
+      - name: Verify the selected v3 production browser artifact
+        if: inputs.frontend_configuration == 'production,auth-v3'
+        working-directory: e2e
+        env:
+          E2E_V3_PRODUCTION_APP: ${{ github.workspace }}/frontend-app/dist/messenger/browser
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npm test -- tests/auth-v3-release-artifact.spec.ts
 
       - name: Upload Angular coverage
         if: always()
@@ -166,7 +185,7 @@ jobs:
     if: inputs.release_validation != true
     needs: [go-test, frontend-quality, exporter-tests]
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -176,32 +195,14 @@ jobs:
       - name: Prepare local Compose files
         run: make -C infrastructure check_dist_files
 
-      - name: Test serial E2E validation without host resolver override
+      - name: Test E2E configuration without host resolver override
         run: bash infrastructure/scripts/test-e2e-env.sh
-
-      - name: Start application stack
-        run: >-
-          docker compose -p messenger
-          --env-file infrastructure/.env
-          -f infrastructure/docker-compose.yml
-          -f infrastructure/docker-compose.override.yml
-          up -d --build database auth chat realtime frontend traefik
-
-      - name: Apply database migrations
-        run: make migrate
-
-      - name: Wait for frontend
-        run: >-
-          curl --fail --silent --show-error --insecure
-          --retry 30 --retry-all-errors --retry-delay 2
-          --resolve chat.localhost:443:127.0.0.1
-          https://chat.localhost/
 
       - name: Prepare Playwright artifacts
         run: mkdir -p e2e/test-results
 
-      - name: Run Playwright tests
-        run: make e2e
+      - name: Run isolated Playwright groups
+        run: make e2e-parallel
 
       - name: Upload Playwright artifacts
         if: always()
@@ -214,7 +215,7 @@ jobs:
 
       - name: Stop application stack
         if: always()
-        run: docker compose -p messenger -f infrastructure/docker-compose.yml -f infrastructure/docker-compose.override.yml down -v
+        run: docker compose -p zwei -f infrastructure/docker-compose.yml -f infrastructure/docker-compose.override.yml down -v
 
   workflow-contracts:
     name: Release and security contract tests
@@ -230,3 +231,6 @@ jobs:
           sh infrastructure/scripts/release-deploy-test.sh
           sh infrastructure/scripts/release-image-manifest-test.sh
           sh infrastructure/scripts/coturn-config-test.sh
+
+      - name: Verify parallel E2E Compose isolation
+        run: make -C infrastructure e2e-parallel-config-test

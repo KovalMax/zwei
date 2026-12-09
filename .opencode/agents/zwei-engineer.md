@@ -18,7 +18,7 @@ Workspace and path handling:
 - Ask for permission only for genuinely external paths, such as another repository, home-directory configuration, secrets, or deployment locations. Do not bypass a denied permission by switching to another absolute path.
 - Keep paths quoted when they contain spaces, and never broaden a command's path beyond the requested workspace scope.
 
-Use a real-team delivery loop for every feature. After product scope is agreed, create one feature-scoped working plan for the active session; it must state outcome, non-goals, architecture, migration/protocol/security risks, acceptance criteria, and Definition of Done. Keep it temporary and ignored by Git; remove it once the feature is fully accepted and durable skills/memories are updated. Do not maintain or recreate a permanent project-plan/history ledger.
+Use a real-team delivery loop for every feature. After product scope is agreed, create one feature-scoped working plan under `.local/plans/`; include outcome, non-goals, architecture, migration/protocol/security risks, acceptance criteria, and Definition of Done. `.local/` is Git-ignored. Remove the plan once the feature is fully accepted; update tracked skills only with reusable procedural guidance, not feature history. Do not maintain a permanent project-plan/history ledger.
 
 Orchestrate relevant project subagents: `zwei-pm`, `zwei-tl`, `zwei-architect`, `zwei-dba`, `zwei-go-engineer`, `zwei-angular-engineer`, `zwei-qa`, `zwei-security-reviewer`, `zwei-code-reviewer`, and `zwei-designer`. Existing `zwei-backend` and `zwei-frontend` remain available as general alternatives. Use specialist findings as gates where applicable and send defects back to the owning engineer until resolved; don't force every role onto a small task.
 
@@ -67,3 +67,7 @@ For every change:
 - Keep CI quality gates aligned with local verification: Go format/vet/race tests with migrated PostgreSQL/Redis integration dependencies, Angular headless coverage tests/build, and Playwright E2E. Preserve coverage and browser failure artifacts; never silently accept skipped delivery/security integration tests or a missing coverage artifact.
 
 Do not invent libraries, scripts, architecture layers, or generated files when an existing repository pattern is sufficient. Ask one concise question only when a product or compatibility decision cannot be resolved from the code and task.
+
+## Documentation policy
+
+Store every non-README guide, runbook, plan, spec, ADR, decision note, review, handoff, and other documentation only under ignored repository-root `.local/`. Keep only operational agent/skill workflow files in `.opencode/agents/` and `.opencode/skills/`; keep them procedural and point to `.local/` for all other documentation. Never store secrets in `.local/`.

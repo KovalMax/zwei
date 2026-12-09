@@ -15,6 +15,18 @@ http:
         average: 30
         period: 1m
         burst: 100
+    zwei-cookie-bootstrap-rate-limit:
+      rateLimit:
+        # Uses Traefik's transport peer IP, not untrusted forwarded headers.
+        average: 5
+        period: 1m
+        burst: 10
+    zwei-cookie-bootstrap-response-headers:
+      headers:
+        # Traefik's computed retry delay is not an Auth cooldown guarantee.
+        # Keep Retry-After for application-owned OTP responses only.
+        customResponseHeaders:
+          Retry-After: ""
     zwei-search-rate-limit:
       rateLimit:
         average: 30
@@ -35,6 +47,14 @@ http:
         realm: Zwei KYC
         usersFile: /run/secrets/kyc.htpasswd
   routers:
+    zwei-cookie-bootstrap:
+      rule: (Host(`auth.chat.false.tel`) || Host(`kyc.chat.false.tel`)) && Path(`/api/auth/v3/cookies/bootstrap`)
+      entryPoints: [websecure]
+      service: zwei-auth
+      priority: 120
+      tls:
+        certResolver: letsencrypt
+      middlewares: [zwei-security-headers, zwei-cookie-bootstrap-response-headers, zwei-cookie-bootstrap-rate-limit]
     zwei-frontend:
       rule: Host(`chat.false.tel`)
       entryPoints: [websecure]

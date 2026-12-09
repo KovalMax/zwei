@@ -26,8 +26,11 @@ func (i *JWTIssuer) issue(identity sharedauth.Identity, purpose string, lifetime
 	if (identity.BrowserID == uuid.Nil) != (identity.BrowserGeneration == uuid.Nil) {
 		return "", errors.New("invalid browser binding")
 	}
+	if identity.BrowserEpoch != 0 && (identity.BrowserID == uuid.Nil || identity.BrowserEpoch != sharedauth.BrowserEpochV3) {
+		return "", errors.New("invalid browser epoch")
+	}
 	now := i.now()
-	claims := sharedauth.Claims{SessionVersion: identity.SessionVersion, DeviceID: identity.DeviceID, Purpose: purpose, RegisteredClaims: jwt.RegisteredClaims{Issuer: "p2p-webchat-auth", Subject: identity.UserID.String(), ID: uuid.NewString(), IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(lifetime)), NotBefore: jwt.NewNumericDate(now)}}
+	claims := sharedauth.Claims{SessionVersion: identity.SessionVersion, DeviceID: identity.DeviceID, BrowserEpoch: identity.BrowserEpoch, Purpose: purpose, RegisteredClaims: jwt.RegisteredClaims{Issuer: "p2p-webchat-auth", Subject: identity.UserID.String(), ID: uuid.NewString(), IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(lifetime)), NotBefore: jwt.NewNumericDate(now)}}
 	if identity.BrowserID != uuid.Nil {
 		claims.BrowserID = identity.BrowserID.String()
 		claims.BrowserGeneration = identity.BrowserGeneration.String()

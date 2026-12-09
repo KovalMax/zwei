@@ -13,6 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       commit: ${{ steps.resolve.outputs.commit }}
+      frontend_configuration: ${{ steps.frontend.outputs.configuration }}
     steps:
       - name: Check out published release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -23,6 +24,12 @@ jobs:
         id: resolve
         run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+      - name: Select frontend configuration for this release
+        id: frontend
+        run: |
+          configuration=$(sh infrastructure/scripts/release-frontend-configuration.sh)
+          printf 'configuration=%s\n' "$configuration" >> "$GITHUB_OUTPUT"
+
   verify-ci:
     name: Run release Go and Angular checks
     uses: ./.github/workflows/ci.yml
@@ -30,6 +37,7 @@ jobs:
     with:
       source_ref: ${{ needs.resolve-source.outputs.commit }}
       release_validation: true
+      frontend_configuration: ${{ needs.resolve-source.outputs.frontend_configuration }}
 
   verify-security:
     name: Run release security checks
@@ -64,7 +72,7 @@ jobs:
           - image: frontend
             dockerfile: infrastructure/production/Dockerfile.frontend
             target: ''
-            build-args: ''
+            build-args: FRONTEND_BUILD_CONFIGURATION=${{ needs.resolve-source.outputs.frontend_configuration }}
           - image: migrator
             dockerfile: infrastructure/production/Dockerfile.migrator
             target: ''
@@ -163,6 +171,7 @@ jobs:
 
       - name: Deploy verified image digests
         env:
+          FRONTEND_BUILD_CONFIGURATION: ${{ needs.resolve-source.outputs.frontend_configuration }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ vars.DEPLOY_USER }}
           DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
@@ -173,6 +182,7 @@ jobs:
           umask 077
           case "$DEPLOY_HOST" in ''|*[!A-Za-z0-9.-]*) echo 'Invalid deployment host.' >&2; exit 1 ;; esac
           case "$DEPLOY_USER" in ''|*[!A-Za-z0-9._-]*) echo 'Invalid deployment user.' >&2; exit 1 ;; esac
+          test "$FRONTEND_BUILD_CONFIGURATION" = production,auth-v3 || { echo 'Release requires the production,auth-v3 frontend.' >&2; exit 1; }
           ssh_dir=$(mktemp -d "$RUNNER_TEMP/zwei-ssh.XXXXXX")
           deployment_started=0
           cleanup() {
@@ -202,7 +212,8 @@ jobs:
             "install -d -m 750 '$DEPLOY_PATH' && test \"\$(realpath -m -- '$DEPLOY_PATH')\" = '$DEPLOY_PATH'"
           rsync --archive --compress --delete \
             --exclude '.env' \
-            --exclude '.deploy.env' \
+             --exclude '.deploy.env' \
+             --exclude '.browser-auth-v3' \
             -e "ssh -F $ssh_dir/config" \
             infrastructure/production/ "release-host:$DEPLOY_PATH/"
           ssh -F "$ssh_dir/config" release-host \
@@ -224,7 +235,7 @@ jobs:
              . ./.env
              . ./.deploy.env
              set +a
-             sh ./release-deploy.sh"; then
+             FRONTEND_BUILD_CONFIGURATION='$FRONTEND_BUILD_CONFIGURATION' sh ./release-deploy.sh"; then
             remote_stop
             exit 1
           fi

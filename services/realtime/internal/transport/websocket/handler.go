@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,16 +27,30 @@ const (
 	readTimeout  = 60 * time.Second
 	pingInterval = 30 * time.Second
 	closeTimeout = 5 * time.Second
+	// Bounded burst allowance; excess commands receive explicit rejection while
+	// the reader remains available for WebSocket control frames.
+	commandBufferSize     = 128
+	maxQueuedCommandBytes = 128 * 1024
+	// A reconciliation may contain 100 maximum-size messages, each expanded
+	// sixfold by JSON escaping, plus mention and cursor metadata.
+	maxQueuedSendBytes      = 4 * 1024 * 1024
+	maxQueuedRejectionBytes = 256 * 1024
 )
 
 type Handler struct {
-	hub                  *application.Hub
+	hub                  socketHub
 	sessions             *sharedauth.SessionValidator
 	tickets              TicketConsumer
 	origins              map[string]struct{}
 	context              context.Context
 	sessionCheckInterval time.Duration
 	active               sync.WaitGroup
+}
+
+type socketHub interface {
+	Register(context.Context, application.Client) *application.Registration
+	Remove(context.Context, application.Client)
+	HandleVersion(context.Context, application.Client, int, []byte) error
 }
 
 type TicketConsumer interface {
@@ -51,6 +67,8 @@ func (h *Handler) Wait() {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.active.Add(1)
+	defer h.active.Done()
 	identity, err := h.authenticate(r.Context(), r.URL.Query().Get("ticket"))
 	if err != nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -78,15 +96,28 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	client := &client{socket: socket, identity: identity, hub: h.hub, send: make(chan []byte, 16), closeRequest: make(chan struct{}, 1), done: make(chan struct{}), budget: budget, connectionID: connectionID, protocol: application.ProtocolVersion, sessions: h.sessions, sessionCheckInterval: h.sessionCheckInterval}
-	h.active.Add(2)
-	defer h.active.Done()
+	ctx, cancel := context.WithCancel(h.context)
+	client := &client{socket: socket, identity: identity, hub: h.hub, send: make(chan []byte, 16), sendAvailable: make(chan struct{}, 1), commands: make(chan []byte, commandBufferSize), rejections: make(chan []byte, commandBufferSize), ready: make(chan struct{}), closeRequest: make(chan struct{}, 1), done: make(chan struct{}), cancel: cancel, budget: budget, connectionID: connectionID, protocol: application.ProtocolVersion, sessions: h.sessions, sessionCheckInterval: h.sessionCheckInterval}
+	h.active.Add(3)
 	go func() {
 		defer h.active.Done()
-		client.writePump(h.context)
+		client.writePump(ctx)
 	}()
-	h.hub.Add(h.context, client)
-	client.readPump(h.context)
+	go func() {
+		defer h.active.Done()
+		registration := h.hub.Register(ctx, client)
+		if registration == nil || !registration.Prepare(ctx, h.context) || client.IsClosed() {
+			client.Close()
+			return
+		}
+		close(client.ready)
+		registration.Replay(ctx)
+	}()
+	go func() {
+		defer h.active.Done()
+		client.commandPump(ctx)
+	}()
+	client.readPump(ctx)
 }
 
 func (h *Handler) authenticate(ctx context.Context, ticket string) (sharedauth.Identity, error) {
@@ -102,22 +133,41 @@ func (h *Handler) authenticate(ctx context.Context, ticket string) (sharedauth.I
 }
 
 type client struct {
-	socket       *websocket.Conn
-	identity     sharedauth.Identity
-	hub          *application.Hub
-	send         chan []byte
-	closeRequest chan struct{}
-	done         chan struct{}
-	once         sync.Once
-	sendMu       sync.Mutex
-	closed       bool
-	budget       application.ConnectionBudget
-	connectionID string
-	protocol     int
-	sessions     interface {
+	socket               *websocket.Conn
+	identity             sharedauth.Identity
+	hub                  socketHub
+	send                 chan []byte
+	sendAvailable        chan struct{}
+	commands             chan []byte
+	rejections           chan []byte
+	ready                chan struct{}
+	closeRequest         chan struct{}
+	done                 chan struct{}
+	cancel               context.CancelFunc
+	once                 sync.Once
+	sendMu               sync.Mutex
+	commandMu            sync.Mutex
+	commandQueueMu       sync.Mutex
+	queuedCommandBytes   int
+	queuedSendBytes      int
+	queuedRejectionBytes int
+	pendingSnapshot      *presenceSnapshotJob
+	closed               bool
+	closeCode            int
+	closeReason          string
+	budget               application.ConnectionBudget
+	connectionID         string
+	protocol             int
+	sessions             interface {
 		Validate(context.Context, sharedauth.Identity, bool) error
 	}
 	sessionCheckInterval time.Duration
+}
+
+type presenceSnapshotJob struct {
+	peers  []uuid.UUID
+	online map[uuid.UUID]bool
+	done   chan bool
 }
 
 func (c *client) Identity() sharedauth.Identity { return c.identity }
@@ -129,62 +179,226 @@ func (c *client) IsClosed() bool {
 	c.sendMu.Unlock()
 	return closed
 }
+func (c *client) RequestClose() {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	if !c.closed {
+		c.requestCloseLocked()
+	}
+}
 func (c *client) Close() {
 	c.sendMu.Lock()
 	c.closed = true
 	c.sendMu.Unlock()
 	c.once.Do(func() {
+		if c.cancel != nil {
+			c.cancel()
+		}
 		if c.done != nil {
 			close(c.done)
 		}
+		// A writer can fail while a command is in flight. Cancel it first, then
+		// wait for its reservation work before disconnect cleanup runs.
+		c.commandMu.Lock()
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), closeTimeout)
 		defer cancel()
 		c.hub.Remove(cleanupCtx, c)
+		c.commandMu.Unlock()
 		if c.budget != nil {
-			_ = c.budget.ReleaseConnection(cleanupCtx, c.identity.UserID, c.connectionID)
+			budgetCtx, cancelBudget := context.WithTimeout(context.Background(), closeTimeout)
+			_ = c.budget.ReleaseConnection(budgetCtx, c.identity.UserID, c.connectionID)
+			cancelBudget()
 		}
 		_ = c.socket.Close()
 	})
 }
 func (c *client) SendJSON(value any) bool {
+	payload, ok := c.marshalEvent(value)
+	if !ok {
+		return false
+	}
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	if c.closed {
+		return false
+	}
+	if cap(payload) > maxQueuedSendBytes-c.queuedSendBytes {
+		code, reason := websocket.CloseTryAgainLater, "outbound queue limit"
+		if cap(payload) > maxQueuedSendBytes {
+			code, reason = websocket.CloseMessageTooBig, "outbound event too large"
+		}
+		c.requestCloseWithStatusLocked(code, reason)
+		return false
+	}
+	select {
+	case c.send <- payload:
+		c.queuedSendBytes += cap(payload)
+		return true
+	default:
+		// Queue admission can be called while the application owns a group
+		// conversation stripe. Defer lifecycle cleanup to the owned write pump.
+		c.requestCloseLocked()
+		return false
+	}
+}
+
+// SendPresenceSnapshot streams the existing v4 frame through the ordinary FIFO
+// writer. The caller retains the authorized lookup state until the write
+// completes; no full-size JSON or additional visible-ID copy is created.
+func (c *client) SendPresenceSnapshot(ctx context.Context, peers []uuid.UUID, online map[uuid.UUID]bool) bool {
+	job := &presenceSnapshotJob{peers: peers, online: online, done: make(chan bool, 1)}
+	for {
+		c.sendMu.Lock()
+		if c.closed || ctx.Err() != nil || c.pendingSnapshot != nil {
+			c.sendMu.Unlock()
+			return false
+		}
+		select {
+		case c.send <- nil:
+			c.pendingSnapshot = job
+			c.sendMu.Unlock()
+			select {
+			case ok := <-job.done:
+				return ok
+			case <-c.done:
+				return false
+			case <-ctx.Done():
+				return false
+			}
+		default:
+			c.sendMu.Unlock()
+		}
+		select {
+		case <-c.sendAvailable:
+		case <-c.done:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
+func (c *client) writePresenceSnapshot(peers []uuid.UUID, online map[uuid.UUID]bool) error {
+	writer, err := c.socket.NextWriter(websocket.TextMessage)
+	if err != nil {
+		return err
+	}
+	if _, err = io.WriteString(writer, `{"version":`+strconv.Itoa(c.protocol)+`,"type":"presence.snapshot","payload":{"user_ids":[`); err == nil {
+		first := true
+		for _, id := range peers {
+			if !online[id] {
+				continue
+			}
+			if !first {
+				_, err = io.WriteString(writer, ",")
+			}
+			if err == nil {
+				_, err = io.WriteString(writer, `"`+id.String()+`"`)
+			}
+			if err != nil {
+				break
+			}
+			first = false
+		}
+	}
+	if err == nil {
+		_, err = io.WriteString(writer, `]}}`)
+	}
+	closeErr := writer.Close()
+	if err != nil {
+		return err
+	}
+	return closeErr
+}
+
+// SendReplayJSON waits only for bounded queue capacity. A slow or disconnected
+// peer is closed so unaccepted durable rows can be replayed on reconnect.
+func (c *client) SendReplayJSON(ctx context.Context, value any) bool {
+	payload, ok := c.marshalEvent(value)
+	if !ok {
+		return false
+	}
+	if cap(payload) > maxQueuedSendBytes/2 {
+		c.sendMu.Lock()
+		c.requestCloseWithStatusLocked(websocket.CloseMessageTooBig, "replay event too large")
+		c.sendMu.Unlock()
+		return false
+	}
+	timer := time.NewTimer(writeTimeout)
+	defer timer.Stop()
+	for {
+		c.sendMu.Lock()
+		if c.closed || ctx.Err() != nil {
+			c.sendMu.Unlock()
+			return false
+		}
+		// Reserve half the shared bounded queue for live traffic. Only replay
+		// waits; live fan-out retains its existing fail-fast overflow policy.
+		limit := cap(c.send) / 2
+		if limit == 0 {
+			limit = 1
+		}
+		if len(c.send) < limit && cap(payload) <= maxQueuedSendBytes/2-c.queuedSendBytes {
+			select {
+			case c.send <- payload:
+				c.queuedSendBytes += cap(payload)
+				c.sendMu.Unlock()
+				return true
+			default:
+			}
+		}
+		c.sendMu.Unlock()
+		select {
+		case <-c.sendAvailable:
+		case <-c.done:
+			return false
+		case <-ctx.Done():
+			return false
+		case <-timer.C:
+			c.sendMu.Lock()
+			c.requestCloseLocked()
+			c.sendMu.Unlock()
+			return false
+		}
+	}
+}
+
+func (c *client) requestCloseLocked() {
+	c.requestCloseWithStatusLocked(0, "")
+}
+
+func (c *client) requestCloseWithStatusLocked(code int, reason string) {
+	if c.closed {
+		return
+	}
+	c.closed = true
+	c.closeCode, c.closeReason = code, reason
+	select {
+	case c.closeRequest <- struct{}{}:
+	default:
+	}
+}
+
+func (c *client) marshalEvent(value any) ([]byte, bool) {
 	payload, err := json.Marshal(value)
 	if err != nil {
-		return false
+		return nil, false
 	}
 	if c.protocol != application.ProtocolVersion {
 		var envelope map[string]json.RawMessage
 		if json.Unmarshal(payload, &envelope) == nil && envelope["version"] != nil {
 			version, marshalErr := json.Marshal(c.protocol)
 			if marshalErr != nil {
-				return false
+				return nil, false
 			}
 			envelope["version"] = version
 			payload, err = json.Marshal(envelope)
 			if err != nil {
-				return false
+				return nil, false
 			}
 		}
 	}
-	c.sendMu.Lock()
-	if c.closed {
-		c.sendMu.Unlock()
-		return false
-	}
-	select {
-	case c.send <- payload:
-		c.sendMu.Unlock()
-		return true
-	default:
-		// Queue admission can be called while the application owns a group
-		// conversation stripe. Defer lifecycle cleanup to the owned write pump
-		// rather than calling Hub.Remove on this stack.
-		select {
-		case c.closeRequest <- struct{}{}:
-		default:
-		}
-		c.sendMu.Unlock()
-		return false
-	}
+	return payload, true
 }
 func (c *client) readPump(ctx context.Context) {
 	defer c.Close()
@@ -215,7 +429,104 @@ func (c *client) readPump(ctx context.Context) {
 		if envelope.Type != "call.signal" && envelope.Type != "group.call.signal" {
 			slog.Info("websocket message received", "user_id", c.identity.UserID, "bytes", len(payload))
 		}
-		if err := c.hub.HandleVersion(ctx, c, c.protocol, payload); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		if !c.enqueueCommand(payload) {
+			if !c.rejectOverloadedCommand(payload) {
+				return
+			}
+		}
+	}
+}
+
+func (c *client) enqueueCommand(payload []byte) bool {
+	c.commandQueueMu.Lock()
+	defer c.commandQueueMu.Unlock()
+	if len(payload) > maxQueuedCommandBytes-c.queuedCommandBytes {
+		return false
+	}
+	if len(c.commands) == cap(c.commands) {
+		return false
+	}
+	// Gorilla's ReadMessage buffer can retain excess capacity. Store a right-sized
+	// copy so the byte budget bounds retained allocations, not just frame lengths.
+	queued := make([]byte, len(payload))
+	copy(queued, payload)
+	select {
+	case c.commands <- queued:
+		c.queuedCommandBytes += cap(queued)
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *client) rejectOverloadedCommand(command []byte) bool {
+	eventType, requestID := application.RejectionCorrelation(command)
+	rejectionType := "message.rejected"
+	if strings.HasPrefix(eventType, "call.") || strings.HasPrefix(eventType, "group.call.") {
+		rejectionType = "call.rejected"
+	}
+	payload, ok := c.marshalEvent(struct {
+		Version   int               `json:"version"`
+		Type      string            `json:"type"`
+		RequestID string            `json:"request_id,omitempty"`
+		Payload   map[string]string `json:"payload"`
+	}{Version: c.protocol, Type: rejectionType, RequestID: requestID, Payload: map[string]string{"error": "server busy; retry"}})
+	if !ok {
+		return false
+	}
+	c.sendMu.Lock()
+	if c.closed {
+		c.sendMu.Unlock()
+		return false
+	}
+	if cap(payload) > maxQueuedRejectionBytes-c.queuedRejectionBytes {
+		c.closed = true
+		c.sendMu.Unlock()
+		_ = c.socket.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseTryAgainLater, "server busy"), time.Now().Add(writeTimeout))
+		return false
+	}
+	select {
+	case c.rejections <- payload:
+		c.queuedRejectionBytes += cap(payload)
+		c.sendMu.Unlock()
+		return true
+	default:
+		// Even overload responses are bounded. Close explicitly rather than
+		// silently discarding a rejection when the outbound queue is saturated.
+		c.closed = true
+		c.sendMu.Unlock()
+		_ = c.socket.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseTryAgainLater, "server busy"), time.Now().Add(writeTimeout))
+		return false
+	}
+}
+
+func (c *client) commandPump(ctx context.Context) {
+	select {
+	case <-c.ready:
+	case <-ctx.Done():
+		return
+	}
+	for {
+		var payload []byte
+		select {
+		case payload = <-c.commands:
+			c.commandQueueMu.Lock()
+			c.queuedCommandBytes -= cap(payload)
+			c.commandQueueMu.Unlock()
+		case <-ctx.Done():
+			return
+		}
+		c.commandMu.Lock()
+		if c.IsClosed() || ctx.Err() != nil {
+			c.commandMu.Unlock()
+			return
+		}
+		err := c.hub.HandleVersion(ctx, c, c.protocol, payload)
+		c.commandMu.Unlock()
+		if err != nil {
 			requestID := ""
 			supportRef := uuid.Nil
 			var requestError *application.RequestError
@@ -283,11 +594,53 @@ func (c *client) writePump(ctx context.Context) {
 	for {
 		select {
 		case payload := <-c.send:
+			select {
+			case c.sendAvailable <- struct{}{}:
+			default:
+			}
 			_ = c.socket.SetWriteDeadline(time.Now().Add(writeTimeout))
-			if c.socket.WriteMessage(websocket.TextMessage, payload) != nil {
+			if payload == nil {
+				c.sendMu.Lock()
+				job := c.pendingSnapshot
+				c.pendingSnapshot = nil
+				c.sendMu.Unlock()
+				if job == nil {
+					return
+				}
+				err := c.writePresenceSnapshot(job.peers, job.online)
+				job.done <- err == nil
+				if err != nil {
+					return
+				}
+				continue
+			}
+			err := c.socket.WriteMessage(websocket.TextMessage, payload)
+			c.sendMu.Lock()
+			c.queuedSendBytes -= cap(payload)
+			c.sendMu.Unlock()
+			select {
+			case c.sendAvailable <- struct{}{}:
+			default:
+			}
+			if err != nil {
+				return
+			}
+		case payload := <-c.rejections:
+			_ = c.socket.SetWriteDeadline(time.Now().Add(writeTimeout))
+			err := c.socket.WriteMessage(websocket.TextMessage, payload)
+			c.sendMu.Lock()
+			c.queuedRejectionBytes -= cap(payload)
+			c.sendMu.Unlock()
+			if err != nil {
 				return
 			}
 		case <-c.closeRequest:
+			c.sendMu.Lock()
+			code, reason := c.closeCode, c.closeReason
+			c.sendMu.Unlock()
+			if code != 0 {
+				_ = c.socket.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(writeTimeout))
+			}
 			return
 		case <-c.done:
 			return

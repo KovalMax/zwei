@@ -34,4 +34,8 @@ Use this index to load project guidance deliberately. Skill files are internal a
 
 ## Maintenance
 
-When architecture, tooling, persistence, or workflow changes, update the affected skill(s) and this index in the same change. Keep local commands aligned with `AGENTS.md` and repository Make targets; the published-release workflow reuses CI/security checks and the first-launch operator procedure lives in `infrastructure/production/DEPLOYMENT.md`.
+When architecture, tooling, persistence, or workflow changes, update the affected skill(s) and this index in the same change. Keep local commands aligned with `AGENTS.md` and repository Make targets; the operator runbook is maintained privately at `.local/docs/infrastructure/production/DEPLOYMENT.md`.
+
+## Documentation policy
+
+Store every non-README guide, runbook, plan, spec, ADR, decision note, review, handoff, and other documentation only under ignored repository-root `.local/`. Keep only operational agent/skill workflow files in `.opencode/agents/` and `.opencode/skills/`; keep them procedural and point to `.local/` for all other documentation. Never store secrets in `.local/`.

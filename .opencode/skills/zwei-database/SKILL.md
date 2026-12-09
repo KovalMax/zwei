@@ -35,3 +35,7 @@ description: Use when changing PostgreSQL schema, migrations, SQL queries, index
 - Verify both fresh-database migration and upgrade-from-supported-schema paths when practical; test migration reruns where the deployment path requires it.
 - Run local database/application checks only through the Docker-backed Make workflow in `AGENTS.md`. Never point destructive migration or test commands at production or the development database when the E2E runner expects an isolated database.
 - Report exact migration/test commands, data-loss/locking risks, backward-compatibility assumptions, and any untested rollback path.
+
+## Documentation policy
+
+Store every non-README guide, runbook, plan, spec, ADR, decision note, review, handoff, and other documentation only under ignored repository-root `.local/`. Keep only operational agent/skill workflow files in `.opencode/agents/` and `.opencode/skills/`; keep them procedural and point to `.local/` for all other documentation. Never store secrets in `.local/`.

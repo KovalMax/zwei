@@ -18,6 +18,13 @@ type BrowserCandidateDiscovery interface {
 	DiscoverBrowserCandidates(context.Context, [][]byte) ([]BrowserCandidateHead, error)
 }
 
+// BrowserRefreshReferenceReader returns every supplied hash still referenced
+// by any session or browser head, including expired and revoked sessions.
+// It supports conservative cookie cleanup, never authentication or selection.
+type BrowserRefreshReferenceReader interface {
+	ReferencedBrowserRefreshHashes(context.Context, [][]byte) ([][]byte, error)
+}
+
 // MaxV2RefreshCandidates bounds multi-head discovery independently of legacy
 // refresh. The HTTP cookie byte limit provides an additional bound.
 const MaxV2RefreshCandidates = 128

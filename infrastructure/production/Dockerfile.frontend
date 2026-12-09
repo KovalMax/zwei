@@ -6,9 +6,15 @@ COPY frontend-app/package*.json ./
 RUN npm ci
 
 COPY frontend-app/ ./
-RUN npm run build -- --configuration production
+# This deployment ships only the v3 browser-auth client.
+ARG FRONTEND_BUILD_CONFIGURATION=production,auth-v3
+RUN test "$FRONTEND_BUILD_CONFIGURATION" = production,auth-v3 \
+    && npm run build -- --configuration production,auth-v3
 
 FROM nginx:1.30.6-alpine
+
+ARG FRONTEND_BUILD_CONFIGURATION=production,auth-v3
+LABEL io.zwei.frontend-build-configuration="${FRONTEND_BUILD_CONFIGURATION}"
 
 COPY infrastructure/production/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist/messenger/browser/ /usr/share/nginx/html/

@@ -1,17 +1,27 @@
 services:
   e2e:
     environment:
+      E2E_FRONTEND_CONFIGURATION: ${E2E_FRONTEND_CONFIGURATION:-e2e-auth-v3}
       E2E_ADMIN_EMAIL: e2e-admin@example.test
       E2E_ADMIN_PASSWORD: Password123!
       E2E_FIXTURE_DATABASE: messenger_test
       E2E_FIXTURE_DB_USER: ${APP_DB_USER:-messenger_user}
       E2E_FIXTURE_DB_PASSWORD: ${APP_DB_PASSWORD:-user-password}
   frontend:
-    command: npm run start -- --configuration=e2e
+    command: ["npm", "run", "start", "--", "--configuration=${E2E_FRONTEND_CONFIGURATION:-e2e-auth-v3}"]
   auth:
     environment:
       DATABASE_URL: "postgres://${APP_DB_USER:-messenger_user}:${APP_DB_PASSWORD:-user-password}@database:5432/messenger_test?sslmode=disable"
       REDIS_URL: "redis://redis:6379/1"
+      # Dedicated stable random keys are generated in ignored local .env.
+      LOGIN_OTP_VERIFIER_KEY: ${E2E_LOGIN_OTP_VERIFIER_KEY:?Run local secret preparation first}
+      LOGIN_OTP_BUDGET_KEY: ${E2E_LOGIN_OTP_BUDGET_KEY:?Run local secret preparation first}
+      LOGIN_OTP_VALIDATORS_READY: "true"
+      LOGIN_OTP_LOCAL_MAILPIT: "true"
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_USERNAME: ""
+      SMTP_PASSWORD: ""
       # Docker Desktop routes browser tests through its 192.168.65.0/24 host gateway.
       # This is isolated to the disposable E2E database/stack; production remains narrow.
       ADMIN_ALLOWED_IPS: "172.16.0.0/12,192.168.65.0/24,127.0.0.1/32,::1/128"

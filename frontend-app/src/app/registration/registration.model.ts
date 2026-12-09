@@ -1,6 +1,4 @@
 import {getDeviceID} from '../login/login';
-import {Token} from '../auth/token';
-import type {ContinuedBrowserSession} from '../auth/browser-session.model';
 
 export interface RegistrationForm {
     email: string;
@@ -24,7 +22,12 @@ export interface PendingRegistrationResponse {
     status: 'pending';
 }
 
-export type RegistrationResponse = Token | ContinuedBrowserSession | PendingRegistrationResponse;
+/** The browser session has already been created by the auth service. */
+export interface AcceptedRegistrationResponse { status: 'session-accepted'; }
+
+export type RegistrationResponse = PendingRegistrationResponse | AcceptedRegistrationResponse;
+
+export type IndependentInvitationRequest = Registration & {password: string; invitation_code: string; mode: 'independent'};
 
 export class RegistrationModel implements Registration {
     constructor(
