@@ -18,6 +18,21 @@ services:
     ports: !reset []
     volumes:
       - e2e-angular-cache:/app/.angular
+    depends_on:
+      angular-cache-init:
+        condition: service_completed_successfully
+
+  angular-cache-init:
+    image: alpine:3.24.4
+    user: "0:0"
+    command:
+      - sh
+      - -ec
+      - |
+        mkdir -p /cache
+        chown -R ${UID:-1000}:${GID:-1000} /cache
+    volumes:
+      - e2e-angular-cache:/cache
 
   database:
     ports: !reset []

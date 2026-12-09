@@ -247,6 +247,13 @@ for project, model in (("e2econfiga", first), ("e2econfigb", second)):
     volume = model["volumes"][cache["source"]]
     assert not volume.get("external", False)
     assert volume["name"] == f"{project}_e2e-angular-cache"
+    cache_initializer = model["services"]["angular-cache-init"]
+    assert cache_initializer["user"] == "0:0"
+    assert "chown -R" in cache_initializer["command"][-1]
+    assert any(mount["source"] == cache["source"] for mount in cache_initializer["volumes"])
+    assert model["services"]["frontend"]["depends_on"]["angular-cache-init"]["condition"] == (
+        "service_completed_successfully"
+    )
     cache_names.append(volume["name"])
 assert cache_names[0] != cache_names[1], "parallel caches are shared"
 print("E2E OTP and parallel frontend cache configuration checks passed.")
