@@ -282,6 +282,7 @@ test('password sign-in recovers a confirmed cookie scope copied without local st
     expect(await pwaPage.evaluate(() => localStorage.getItem('zwei.auth.v3.session:https://auth.localhost'))).toBeNull();
     expect(await pwaPage.evaluate(() => localStorage.getItem('zwei.auth.v3.bootstrap:https://auth.localhost'))).toBeNull();
     await pwaPage.getByLabel('Email address').fill(email);
+    await pwaPage.getByRole('button', {name: 'Use password', exact: true}).click();
     await pwaPage.getByLabel('Password').fill(password);
     await pwaPage.getByRole('button', {name: 'Sign in', exact: true}).click();
 
