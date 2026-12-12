@@ -55,8 +55,13 @@ export function proofFields(scopeId: string, cookieName: string) {
     return {scope_id: scopeId, cookie_name: cookieName};
 }
 
-export function matchesBootstrapScope(body: unknown, scopeId: string): void {
-    if (field(body, 'scope_id') !== scopeId) throw new BrowserCookieLedgerError('invalid-response');
+export function mapBootstrapScope(body: unknown, expectedScopeId: string): {readonly scopeId: string; readonly recovered: boolean} {
+    const scopeId = field(body, 'scope_id');
+    const recovered = field(body, 'recovered');
+    if (scopeId === expectedScopeId && recovered === undefined) return {scopeId, recovered: false};
+    if (scopeId === expectedScopeId && recovered === false) return {scopeId, recovered: false};
+    if (isBrowserUuid(scopeId) && scopeId !== expectedScopeId && recovered === true) return {scopeId, recovered: true};
+    throw new BrowserCookieLedgerError('invalid-response');
 }
 
 export function mapObservation(body: unknown): {readonly newlyObserved: boolean} {

@@ -57,7 +57,7 @@ grep -Fq 'sh infrastructure/scripts/coturn-config-test.sh' "$ci"
 
 grep -q '^  workflow_call:' "$security"
 grep -Fq 'ref: ${{ inputs.source_ref || github.sha }}' "$security"
-grep -Fq 'run: GOTOOLCHAIN=go1.27.4 go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./services/...' "$security"
+grep -Fq 'run: GOTOOLCHAIN=go1.27.5 go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./services/...' "$security"
 grep -Fq 'run: npm audit --audit-level=high' "$security"
 grep -Fq 'directory: [frontend-app, e2e, .opencode]' "$security"
 

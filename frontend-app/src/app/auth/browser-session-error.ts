@@ -9,5 +9,8 @@ export function browserSessionErrorMessage(status: number, body: unknown): strin
     if (status === 409 && typeof body === 'object' && body !== null && 'reason' in body && body.reason === 'browser_cookie_ledger_capacity') {
         return 'This sign-in service has reached its configured browser-session capacity. Clearing cookies or using another browser will not resolve it. Your existing sessions were not changed. Please contact support.';
     }
+    if (status === 409 && typeof body === 'object' && body !== null && 'reason' in body && body.reason === 'browser_cookie_scope_conflict') {
+        return 'This browser has conflicting sign-in data, so Zwei could not safely start sign-in. Your existing sessions were not changed. Try the browser you used for this app, or contact support for recovery steps.';
+    }
     return null;
 }

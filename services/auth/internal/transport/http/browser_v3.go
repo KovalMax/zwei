@@ -342,14 +342,28 @@ func (h *browserV3Cookies) bootstrap(w http.ResponseWriter, r *http.Request, fie
 	selector := application.BrowserCookieBootstrapSelector(bootstrap)
 	id := selector.String()
 	provisional, confirmed := browserV3ProvisionalPrefix+id, browserV3ConfirmedPrefix+id
-	if jar.hasConfirmedScopeOtherThan(id) {
-		browserV3Error(w, application.ErrBrowserCookieRequestUsed)
+	confirmedScopes, validScopes := jar.confirmedScopeSelectors()
+	if !validScopes || len(confirmedScopes) > 1 {
+		browserV3ScopeConflictError(w)
+		return
+	}
+	if len(confirmedScopes) == 1 && confirmedScopes[0] != id {
+		existingID := confirmedScopes[0]
+		if jar.hasProvisionalScopeOtherThan(existingID) {
+			browserV3ScopeConflictError(w)
+			return
+		}
+		if _, err := jar.exactScope(r.Host, existingID, browserV3ConfirmedPrefix); err != nil {
+			browserV3ScopeConflictError(w)
+			return
+		}
+		runtime.WriteJSON(w, http.StatusOK, map[string]any{"scope_id": existingID, "recovered": true})
 		return
 	}
 	if jar.contains(confirmed) {
 		// Do not reissue or renew a confirmed capability from bootstrap.
 		if _, err := jar.scope(r.Host, id, browserV3ConfirmedPrefix); err != nil {
-			browserV3Error(w, application.ErrBrowserCookieRequestUsed)
+			browserV3ScopeConflictError(w)
 			return
 		}
 		runtime.WriteJSON(w, http.StatusOK, map[string]string{"scope_id": id})
@@ -358,7 +372,7 @@ func (h *browserV3Cookies) bootstrap(w http.ResponseWriter, r *http.Request, fie
 	if !jar.contains(provisional) && (jar.hasProvisionalScopeOtherThan(id) || jar.hasPriorScopeEvidence()) {
 		// If the scope cookie was lost while proofs or receipts survived,
 		// a fresh scope would silently forget the old jar's charged cookies.
-		browserV3Error(w, application.ErrBrowserCookieRequestUsed)
+		browserV3ScopeConflictError(w)
 		return
 	}
 	result, err := h.ledger.BootstrapBrowserCookieScopeWithDisposition(r.Context(), h.key, bootstrap, r.Host, application.BrowserCookieScopeEpoch)
@@ -409,7 +423,7 @@ func (h *browserV3Cookies) confirm(w http.ResponseWriter, r *http.Request, field
 	if hasConfirmed {
 		prefix = browserV3ConfirmedPrefix
 	} else if jar.hasProvisionalScopeOtherThan(id) || jar.hasPriorScopeEvidence() {
-		browserV3Error(w, application.ErrBrowserCookieRequestUsed)
+		browserV3ScopeConflictError(w)
 		return
 	}
 	scope, err := jar.scope(r.Host, id, prefix)
@@ -546,6 +560,13 @@ func withBrowserV3Scope(w http.ResponseWriter, r *http.Request, fields map[strin
 	if err != nil {
 		browserV3Error(w, err)
 	}
+}
+
+func browserV3ScopeConflictError(w http.ResponseWriter) {
+	runtime.WriteJSON(w, http.StatusConflict, map[string]string{
+		"error":  "browser cookie scope conflict",
+		"reason": "browser_cookie_scope_conflict",
+	})
 }
 
 func browserV3Error(w http.ResponseWriter, err error) {

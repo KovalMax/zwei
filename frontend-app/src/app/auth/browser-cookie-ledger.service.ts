@@ -5,7 +5,7 @@ import {AuthCookieLockService} from './auth-cookie-lock.service';
 import {SKIP_AUTH_INTERCEPTOR} from './auth-http-context';
 import {
     deriveScopeId, field, isBootstrapId, isBrowserUuid, ledgerErrorReason, mapCookieRequestStatus, mapLedgerDeadline, mapLedgerStatus,
-    mapObservation, matchesBootstrapScope, proofFields, reservationFields,
+    mapBootstrapScope, mapObservation, proofFields, reservationFields,
 } from './browser-cookie-ledger.mapper';
 import {BrowserCookieIssuancePurpose, BrowserCookieLedgerDeadline, BrowserCookieLedgerError, BrowserCookieLedgerStatus, BrowserCookieRequestStatus, BrowserCookieReservation} from './browser-cookie-ledger.model';
 import {HostService} from './host.service';
@@ -110,15 +110,21 @@ export class BrowserCookieLedgerService {
         const key = this.storageKey(endpoint);
         const existing = this.readAttempt(key);
         if (existingScope !== undefined && !existing) throw new BrowserCookieLedgerError('scope-changed');
+        const recoveredScopeId = this.readRecoveredScope(key);
         const attempt = existing ?? crypto.randomUUID();
         if (!existing) this.writeAttempt(key, attempt);
         return defer(() => deriveScopeId(attempt)).pipe(switchMap(scopeId => {
-            const scope = this.scopeTransport(endpoint, key, attempt, scopeId, assertLocked);
+            const selectedScopeId = recoveredScopeId ?? scopeId;
             if (existingScope !== undefined) {
-                if (scopeId !== existingScope) throw new BrowserCookieLedgerError('scope-changed');
-                return of(scope);
+                if (selectedScopeId !== existingScope) throw new BrowserCookieLedgerError('scope-changed');
+                return of(this.scopeTransport(endpoint, key, attempt, selectedScopeId, assertLocked, recoveredScopeId ?? undefined));
             }
-            const confirm = () => this.selectedPost(endpoint, key, attempt, 'confirm', {scope_id: scopeId}, 204).pipe(map(() => scope));
+            const confirm = (selected: string, recovered = false) => this.selectedPost(
+                endpoint, key, attempt, 'confirm', {scope_id: selected}, 204, selected,
+            ).pipe(map(() => {
+                if (recovered) this.writeRecoveredScope(key, selected);
+                return this.scopeTransport(endpoint, key, attempt, selected, assertLocked, recovered ? selected : undefined);
+            }));
             const bootstrap = () => this.selectedPost(endpoint, key, attempt, 'bootstrap', {bootstrap_id: attempt}, 200).pipe(
                 catchError(error => {
                     if (error instanceof HttpErrorResponse && error.status === 409) {
@@ -134,13 +140,22 @@ export class BrowserCookieLedgerService {
                     throw error;
                 }),
                 switchMap(body => {
-                    matchesBootstrapScope(body, scopeId);
-                    return confirm();
+                    const selected = mapBootstrapScope(body, scopeId);
+                    return confirm(selected.scopeId, selected.recovered);
                 }),
             );
+            if (recoveredScopeId) {
+                return confirm(recoveredScopeId, true).pipe(catchError(error => {
+                    if (!(error instanceof HttpErrorResponse) || error.status !== 401) throw error;
+                    this.assertCurrent(key, attempt);
+                    this.writeRecoveredScope(key, null);
+                    this.writeAttempt(key, null);
+                    return this.selectLocked(undefined, assertLocked);
+                }));
+            }
             // A lost confirm can leave the provisional echo available even
             // though the server won't bootstrap a confirmed scope again.
-            return existing ? confirm().pipe(catchError(error => {
+            return existing ? confirm(scopeId).pipe(catchError(error => {
                 if (error instanceof HttpErrorResponse && error.status === 401) return bootstrap();
                 throw error;
             })) : bootstrap();
@@ -179,15 +194,18 @@ export class BrowserCookieLedgerService {
     }
 
     private scopeTransport(
-        endpoint: string, key: string, attempt: string, scopeId: string, assertLocked: () => void,
+        endpoint: string, key: string, attempt: string, scopeId: string, assertLocked: () => void, recoveredScopeId?: string,
     ): SelectedBrowserCookieScope {
         const assertCurrent = () => {
             assertLocked();
             this.assertCurrent(key, attempt);
+            if (recoveredScopeId !== undefined && this.readRecoveredScope(key) !== recoveredScopeId) {
+                throw new BrowserCookieLedgerError('scope-changed');
+            }
         };
         const post = (url: string, route: LedgerRoute | SessionRoute, fields: () => Record<string, string>, status: number) => defer(() => {
             assertCurrent();
-            return this.selectedPost(url, key, attempt, route, fields(), status);
+            return this.selectedPost(url, key, attempt, route, fields(), status, scopeId);
         });
         const proof = (route: 'observe' | 'retire' | 'retire/confirm' | 'retire/expired', name: string, status: number) =>
             post(endpoint, route, () => proofFields(scopeId, name), status);
@@ -213,17 +231,27 @@ export class BrowserCookieLedgerService {
             const key = this.storageKey(endpoint);
             const attempt = this.readAttempt(key);
             if (!attempt) throw new BrowserCookieLedgerError('scope-changed');
-            return defer(() => deriveScopeId(attempt)).pipe(switchMap(selected => {
+            const recoveredScopeId = this.readRecoveredScope(key);
+            return defer(() => deriveScopeId(attempt)).pipe(switchMap(derived => {
+                const selected = recoveredScopeId ?? derived;
                 if (selected !== scopeId) throw new BrowserCookieLedgerError('scope-changed');
-                return this.selectedPost(endpoint, key, attempt, route, fields(), status);
+                return this.selectedPost(endpoint, key, attempt, route, fields(), status, scopeId);
             }));
         });
     }
 
     private selectedPost(
         endpoint: string, key: string, attempt: string, route: LedgerRoute | SessionRoute, fields: Record<string, string>, status: number,
+        scopeId?: string,
     ): Observable<unknown> {
-        this.assertCurrent(key, attempt);
+        const assertCurrent = () => {
+            this.assertCurrent(key, attempt);
+            if (scopeId !== undefined) {
+                const recovered = this.readRecoveredScope(key);
+                if (recovered !== null && recovered !== scopeId) throw new BrowserCookieLedgerError('scope-changed');
+            }
+        };
+        assertCurrent();
         return this.http.post<unknown>(endpoint + route, fields, {
             withCredentials: true,
             context: new HttpContext().set(SKIP_AUTH_INTERCEPTOR, true),
@@ -231,12 +259,12 @@ export class BrowserCookieLedgerService {
         }).pipe(
             timeout({first: 30_000}),
             map(response => {
-                this.assertCurrent(key, attempt);
+                assertCurrent();
                 if (response.status !== status) throw new BrowserCookieLedgerError('invalid-response');
                 return response.body;
             }),
             catchError(error => {
-                this.assertCurrent(key, attempt);
+                assertCurrent();
                 if (error instanceof HttpErrorResponse && error.status === 431 && ledgerErrorReason(error.error) === 'browser_cookie_capacity') {
                     return throwError(() => new BrowserCookieLedgerError('capacity'));
                 }
@@ -247,6 +275,24 @@ export class BrowserCookieLedgerService {
 
     private storageKey(endpoint: string): string {
         return `zwei.auth.v3.bootstrap:${new URL(endpoint).origin}`;
+    }
+
+    private recoveredScopeKey(key: string): string { return `${key}:recovered`; }
+
+    private readRecoveredScope(key: string): string | null {
+        let value: string | null;
+        try { value = localStorage.getItem(this.recoveredScopeKey(key)); }
+        catch { throw new BrowserCookieLedgerError('storage-unavailable'); }
+        if (value !== null && !isBrowserUuid(value)) throw new BrowserCookieLedgerError('storage-unavailable');
+        return value;
+    }
+
+    private writeRecoveredScope(key: string, value: string | null): void {
+        try {
+            if (value === null) localStorage.removeItem(this.recoveredScopeKey(key));
+            else localStorage.setItem(this.recoveredScopeKey(key), value);
+        } catch { throw new BrowserCookieLedgerError('storage-unavailable'); }
+        if (this.readRecoveredScope(key) !== value) throw new BrowserCookieLedgerError('scope-changed');
     }
 
     private readAttempt(key: string): string | null {

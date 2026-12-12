@@ -144,6 +144,56 @@ func TestBrowserV3RoutesRetainV3Cookies(t *testing.T) {
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), scope.ID.String()) {
 		t.Fatalf("v3 request did not retain its scope cookie: status=%d body=%s", response.Code, response.Body.String())
 	}
+
+	t.Run("recovers one confirmed scope when bootstrap storage is missing", func(t *testing.T) {
+		freshBootstrap := uuid.MustParse("b43785b0-092b-40ae-9b2b-0f0b3a5db442")
+		recoveryRequest := httptest.NewRequest(http.MethodPost, "https://auth.localhost"+browserV3CookiePrefix+"bootstrap",
+			strings.NewReader(fmt.Sprintf(`{"bootstrap_id":%q}`, freshBootstrap)))
+		recoveryRequest.Header.Set("Content-Type", "application/json")
+		recoveryRequest.Header.Set("Origin", "https://chat.localhost")
+		recoveryRequest.Header.Set("Cookie", browserV3ConfirmedPrefix+scope.ID.String()+"="+encodeBrowserV3Scope(scope))
+		recoveryResponse := httptest.NewRecorder()
+
+		handler.ServeHTTP(recoveryResponse, recoveryRequest)
+
+		var body map[string]any
+		if err := json.Unmarshal(recoveryResponse.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if recoveryResponse.Code != http.StatusOK || body["scope_id"] != scope.ID.String() || body["recovered"] != true {
+			t.Fatalf("status=%d body=%v, want recovered existing scope", recoveryResponse.Code, body)
+		}
+		if len(recoveryResponse.Result().Cookies()) != 0 || ledger.bootstrapCalls != 0 {
+			t.Fatal("scope recovery must not mint or renew cookie-scope authority")
+		}
+
+		other := application.BrowserCookieScope{
+			ID: uuid.MustParse("1a9bd0e5-8814-4a56-bcde-895046130e1d"), Secret: [32]byte{9},
+			Authority: "auth.localhost", Epoch: application.BrowserCookieScopeEpoch,
+		}
+		conflictingRequest := httptest.NewRequest(http.MethodPost, "https://auth.localhost"+browserV3CookiePrefix+"bootstrap",
+			strings.NewReader(fmt.Sprintf(`{"bootstrap_id":%q}`, freshBootstrap)))
+		conflictingRequest.Header.Set("Content-Type", "application/json")
+		conflictingRequest.Header.Set("Origin", "https://chat.localhost")
+		conflictingRequest.Header.Set("Cookie", strings.Join([]string{
+			browserV3ConfirmedPrefix + scope.ID.String() + "=" + encodeBrowserV3Scope(scope),
+			browserV3ConfirmedPrefix + other.ID.String() + "=" + encodeBrowserV3Scope(other),
+		}, "; "))
+		conflictingResponse := httptest.NewRecorder()
+
+		handler.ServeHTTP(conflictingResponse, conflictingRequest)
+
+		var conflict map[string]string
+		if err := json.Unmarshal(conflictingResponse.Body.Bytes(), &conflict); err != nil {
+			t.Fatal(err)
+		}
+		if conflictingResponse.Code != http.StatusConflict || conflict["reason"] != "browser_cookie_scope_conflict" {
+			t.Fatalf("status=%d body=%v, want explicit fail-closed scope conflict", conflictingResponse.Code, conflict)
+		}
+		if ledger.bootstrapCalls != 0 {
+			t.Fatal("ambiguous scopes must not trigger a new bootstrap")
+		}
+	})
 }
 
 func TestBrowserV3CapacityAndAdmissionUnavailableRemainDistinct(t *testing.T) {

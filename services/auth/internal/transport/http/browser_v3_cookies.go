@@ -82,6 +82,21 @@ func (jar browserV3CookieJar) hasConfirmedScopeOtherThan(selector string) bool {
 	return false
 }
 
+func (jar browserV3CookieJar) confirmedScopeSelectors() ([]string, bool) {
+	var selectors []string
+	for name := range jar.values {
+		if !strings.HasPrefix(name, browserV3ConfirmedPrefix) {
+			continue
+		}
+		selector := strings.TrimPrefix(name, browserV3ConfirmedPrefix)
+		if id, valid := browserV3UUID(selector); !valid || id.String() != selector {
+			return nil, false
+		}
+		selectors = append(selectors, selector)
+	}
+	return selectors, true
+}
+
 func (jar browserV3CookieJar) hasProvisionalScopeOtherThan(selector string) bool {
 	for name := range jar.values {
 		if strings.HasPrefix(name, browserV3ProvisionalPrefix) && name != browserV3ProvisionalPrefix+selector {

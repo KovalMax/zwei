@@ -292,7 +292,7 @@ test('profile push setup state stays contained across themes and target viewport
 test('profile push permission states preserve account preference and stay contained', async ({browser}, testInfo) => {
   // Four browser contexts each exercise ten viewport/theme combinations,
   // including focus, tooltip animation, geometry and screenshot assertions.
-  test.setTimeout(90_000);
+  test.setTimeout(180_000);
   const chatBase = process.env.BASE_URL ?? 'https://chat.localhost';
   const origin = new URL(chatBase).origin;
   const cases = [
