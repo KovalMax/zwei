@@ -10,6 +10,7 @@ import {HostService} from './host.service';
 describe('BrowserCookieLedgerService (staged v3)', () => {
     const root = 'https://auth.localhost/api/auth/v3/cookies/';
     const storageKey = 'zwei.auth.v3.bootstrap:https://auth.localhost';
+    const recoveredScopeKey = `${storageKey}:recovered`;
     const bootstrapId = 'b0b48395-ca89-453d-9f4f-2cbc7e7b5118';
     // Independent fixture: first 16 bytes of SHA-256(domain || UUID bytes).
     const scopeId = 'eec7c083-9306-9a42-81c2-92f409463077';
@@ -21,6 +22,7 @@ describe('BrowserCookieLedgerService (staged v3)', () => {
 
     beforeEach(() => {
         localStorage.removeItem(storageKey);
+        localStorage.removeItem(recoveredScopeKey);
         vi.spyOn(crypto, 'randomUUID').mockReturnValue(bootstrapId);
         let queue = Promise.resolve();
         vi.stubGlobal('navigator', {locks: {request: (name: string, _: unknown, callback: () => Promise<void>) => {
@@ -46,6 +48,7 @@ describe('BrowserCookieLedgerService (staged v3)', () => {
     afterEach(() => {
         http.verify();
         localStorage.removeItem(storageKey);
+        localStorage.removeItem(recoveredScopeKey);
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
     });
@@ -110,6 +113,21 @@ describe('BrowserCookieLedgerService (staged v3)', () => {
         localStorage.removeItem(storageKey);
         confirming.flush(null, {status: 204, statusText: 'No Content'});
         expect(await second).toEqual(expect.objectContaining({kind: 'scope-changed'}));
+    });
+
+    it('recovers and persists one server-selected confirmed scope when local state is absent', async () => {
+        const selected = firstValueFrom(adapter.selectScope());
+        (await request('bootstrap', {bootstrap_id: bootstrapId})).flush({scope_id: otherScope, recovered: true});
+        expect(localStorage.getItem(recoveredScopeKey)).toBeNull();
+        (await request('confirm', {scope_id: otherScope})).flush(null, {status: 204, statusText: 'No Content'});
+        await expect(selected).resolves.toBe(otherScope);
+        expect(localStorage.getItem(recoveredScopeKey)).toBe(otherScope);
+
+        const next = firstValueFrom(adapter.selectScope());
+        (await request('confirm', {scope_id: otherScope})).flush(null, {status: 204, statusText: 'No Content'});
+        await expect(next).resolves.toBe(otherScope);
+        http.expectNone(root + 'bootstrap');
+        expect(crypto.randomUUID).toHaveBeenCalledTimes(1);
     });
 
     it('only clears the matching attempt after an explicit bootstrap expiry, without automatic reprovisioning', async () => {

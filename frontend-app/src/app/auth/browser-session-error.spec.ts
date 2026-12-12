@@ -14,4 +14,12 @@ describe('browserSessionErrorMessage', () => {
             .toContain('clear this site’s cookies');
         expect(browserSessionErrorMessage(409, {reason: 'unrecognized'})).toBeNull();
     });
+
+    it('explains that conflicting browser scope state was left unchanged', () => {
+        const message = browserSessionErrorMessage(409, {reason: 'browser_cookie_scope_conflict'});
+
+        expect(message).toContain('conflicting sign-in data');
+        expect(message).toContain('existing sessions were not changed');
+        expect(message).toContain('contact support');
+    });
 });
