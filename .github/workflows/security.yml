@@ -27,7 +27,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       - run: go mod verify
-      - run: GOTOOLCHAIN=go1.27.4 go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./services/...
+      - run: GOTOOLCHAIN=go1.27.5 go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./services/...
 
   npm-vulnerabilities:
     name: npm vulnerabilities (${{ matrix.directory }})

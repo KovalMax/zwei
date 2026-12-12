@@ -265,6 +265,38 @@ test('real HTTPS email code signs in, restores, signs out and cannot be replayed
   } finally { await context.close(); }
 });
 
+test('password sign-in recovers a confirmed cookie scope copied without local storage', async ({browser}) => {
+  const sourceContext = await browser.newContext({ignoreHTTPSErrors: true});
+  const pwaContext = await browser.newContext({ignoreHTTPSErrors: true});
+  try {
+    const sourcePage = await sourceContext.newPage();
+    const pwaPage = await pwaContext.newPage();
+    const email = `otp-pwa-scope-${crypto.randomUUID()}@example.test`;
+    await register(sourcePage, email, false);
+    const sourceBinding = await browserBinding(sourcePage);
+    const copiedCookies = await sourceContext.cookies();
+    expect(copiedCookies.some(cookie => cookie.name === `__Host-zwei_v3_scope_c_${sourceBinding.scopeId}`)).toBe(true);
+
+    await pwaContext.addCookies(copiedCookies);
+    await pwaPage.goto(`${chat}/login`);
+    expect(await pwaPage.evaluate(() => localStorage.getItem('zwei.auth.v3.session:https://auth.localhost'))).toBeNull();
+    expect(await pwaPage.evaluate(() => localStorage.getItem('zwei.auth.v3.bootstrap:https://auth.localhost'))).toBeNull();
+    await pwaPage.getByLabel('Email address').fill(email);
+    await pwaPage.getByRole('button', {name: 'Use password', exact: true}).click();
+    await pwaPage.getByLabel('Password').fill(password);
+    await pwaPage.getByRole('button', {name: 'Sign in', exact: true}).click();
+
+    await expect(pwaPage).toHaveURL(/\/home$/);
+    const pwaBinding = await browserBinding(pwaPage);
+    expect(pwaBinding.scopeId).toBe(sourceBinding.scopeId);
+    expect(await pwaPage.evaluate(() =>
+      localStorage.getItem('zwei.auth.v3.bootstrap:https://auth.localhost:recovered'),
+    )).toBe(sourceBinding.scopeId);
+  } finally {
+    await Promise.allSettled([sourceContext.close(), pwaContext.close()]);
+  }
+});
+
 test('real HTTPS OTP request response is uniform for eligible and unknown accounts', async ({browser, request}, testInfo) => {
   const viewport = {width: 1440, height: 900};
   const context = await browser.newContext({ignoreHTTPSErrors: true, viewport});
