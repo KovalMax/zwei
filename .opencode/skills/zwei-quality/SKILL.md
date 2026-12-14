@@ -86,7 +86,7 @@ The release path must not start a second Traefik on its fixed edge IP. Keep the 
 
 When npm advisories affect transitive build tooling, prefer a reviewed `overrides` entry pinned to a patched release and regenerate the lockfile. Do not suppress an advisory or lower `--audit-level=high`; document when an upstream package has no patched release and remove the vulnerable dependency path where possible.
 
-For production browser permissions and security headers, the operator must verify the public HTTPS response after deployment. Manual release acceptance requires `Permissions-Policy: geolocation=(), microphone=(self), camera=()` and rejects stale CSP origins such as removed external font hosts; local configuration tests alone do not prove the deployed edge was synchronized.
+For production browser permissions and security headers, the operator must verify the public HTTPS response after deployment. Manual release acceptance requires `Permissions-Policy: geolocation=(), microphone=(self), camera=(self)` for the chat frontend, and `camera=()` elsewhere. Reject stale CSP origins such as removed external font hosts; local configuration tests alone do not prove the deployed edge was synchronized.
 
 ## Review Gates
 
@@ -107,4 +107,4 @@ Prefer removing duplication and clarifying ownership over adding abstractions. F
 
 ## Documentation policy
 
-Store every non-README guide, runbook, plan, spec, ADR, decision note, review, handoff, and other documentation only under ignored repository-root `.local/`. Keep only operational agent/skill workflow files in `.opencode/agents/` and `.opencode/skills/`; keep them procedural and point to `.local/` for all other documentation. Never store secrets in `.local/`.
+Follow the documentation policy in `AGENTS.md`. Read `.local/GLOSSARY.md` when available and use its terms in requirements, interfaces, UI copy, and reviews. In a fresh checkout, use the README and source until the private glossary is available. Store internal docs and artifacts under ignored `.local/`; never store secrets there.

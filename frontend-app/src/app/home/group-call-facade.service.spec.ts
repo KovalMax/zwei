@@ -2264,7 +2264,7 @@ describe('GroupCallFacade', () => {
 
     it.each(['addTrack', 'addTransceiver'] as const)('closes a partially constructed peer when %s throws', async method => {
         const self = {user_id: 'self-1', device_id: 'device-1'};
-        const peer = {user_id: 'peer-a', device_id: 'device-a'};
+        const peer = {user_id: 'z-peer-a', device_id: 'device-a'};
         await facade.start('group-1', 'self-1');
         acceptStarted(room('group.call.started', 'active', 'group-1', 1, 1, [self]));
         const close = vi.fn();

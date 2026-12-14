@@ -117,11 +117,15 @@ func TestProtocolV4CallSignalSchemas(t *testing.T) {
 		{"type":"object","required":["type","sdp"],"properties":{"type":{"const":"offer"},"sdp":{"type":"string","minLength":1}},"additionalProperties":false},
 		{"type":"object","required":["type","sdp"],"properties":{"type":{"const":"answer"},"sdp":{"type":"string","minLength":1}},"additionalProperties":false},
 		{"type":"object","required":["type","candidate"],"properties":{"type":{"const":"candidate"},"candidate":{"type":"object"}},"additionalProperties":false},
+		{"type":"object","required":["type"],"properties":{"type":{"const":"camera-started"}},"additionalProperties":false},
+		{"type":"object","required":["type"],"properties":{"type":{"const":"camera-stopped"}},"additionalProperties":false},
 		{"type":"object","required":["type"],"properties":{"type":{"const":"screen-share-started"}},"additionalProperties":false},
 		{"type":"object","required":["type"],"properties":{"type":{"const":"screen-share-stopped"}},"additionalProperties":false}]}`
 	const group = `{"oneOf":[
 		{"type":"object","required":["type","sdp","negotiation_id"],"properties":{"type":{"enum":["offer","answer"]},"sdp":{"type":"string","minLength":1},"negotiation_id":{"type":"string","format":"uuid","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$","not":{"const":"00000000-0000-0000-0000-000000000000"}}},"additionalProperties":false},
 		{"type":"object","required":["type","candidate"],"properties":{"type":{"const":"candidate"},"candidate":{"$ref":"#/$defs/groupIceCandidate"}},"additionalProperties":false},
+		{"type":"object","required":["type"],"properties":{"type":{"const":"camera-started"}},"additionalProperties":false},
+		{"type":"object","required":["type"],"properties":{"type":{"const":"camera-stopped"}},"additionalProperties":false},
 		{"type":"object","required":["type"],"properties":{"type":{"const":"screen-share-started"}},"additionalProperties":false},
 		{"type":"object","required":["type"],"properties":{"type":{"const":"screen-share-stopped"}},"additionalProperties":false}]}`
 	for name, expected := range map[string]string{"callSignal": direct, "groupCallSignal": group} {

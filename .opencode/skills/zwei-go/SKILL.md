@@ -59,4 +59,4 @@ GitHub-hosted CI runs Go formatting, vet, and race tests directly on runners wit
 
 ## Documentation policy
 
-Store every non-README guide, runbook, plan, spec, ADR, decision note, review, handoff, and other documentation only under ignored repository-root `.local/`. Keep only operational agent/skill workflow files in `.opencode/agents/` and `.opencode/skills/`; keep them procedural and point to `.local/` for all other documentation. Never store secrets in `.local/`.
+Follow the documentation policy in `AGENTS.md`. Read `.local/GLOSSARY.md` when available and use its terms in requirements, interfaces, UI copy, and reviews. In a fresh checkout, use the README and source until the private glossary is available. Store internal docs and artifacts under ignored `.local/`; never store secrets there.

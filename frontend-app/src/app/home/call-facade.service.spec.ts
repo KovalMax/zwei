@@ -1021,6 +1021,18 @@ class MockPeerConnection {
     public constructor(public readonly configuration: RTCConfiguration) { }
     public readonly sender = { track: null as MediaStreamTrack | null, replaceTrack: vi.fn().mockName('replaceTrack').mockResolvedValue(undefined) };
     private readonly senders = [this.sender];
+    private readonly transceivers: RTCRtpTransceiver[] = [];
+    public getTransceivers(): RTCRtpTransceiver[] { return this.transceivers; }
+    public addTransceiver(track: string | MediaStreamTrack): RTCRtpTransceiver {
+        const transceiver = {
+            mid: String(this.transceivers.length + 1),
+            direction: 'sendrecv',
+            receiver: {track: {kind: typeof track === 'string' ? track : track.kind}},
+            sender: typeof track === 'string' ? {replaceTrack: vi.fn().mockResolvedValue(undefined)} : this.addTrack(track),
+        } as unknown as RTCRtpTransceiver;
+        this.transceivers.push(transceiver);
+        return transceiver;
+    }
     public addTrack(track: MediaStreamTrack): RTCRtpSender {
         if (track.kind === 'audio' && this.sender.track === null)
             this.sender.track = track;

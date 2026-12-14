@@ -2605,7 +2605,7 @@ func validateCallSignal(signal json.RawMessage, group bool) bool {
 	case "candidate":
 		candidate, ok := fields["candidate"]
 		return len(fields) == 2 && ok && validObject(candidate) && (!group || validGroupICECandidate(candidate))
-	case "screen-share-started", "screen-share-stopped":
+	case "screen-share-started", "screen-share-stopped", "camera-started", "camera-stopped":
 		return len(fields) == 1
 	default:
 		return false

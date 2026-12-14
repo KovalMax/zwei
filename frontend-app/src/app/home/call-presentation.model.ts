@@ -17,8 +17,14 @@ export interface CallPresentationParticipants {
     readonly name: string;
 }
 
+export interface CallCameraTile {
+    readonly id: string;
+    readonly name: string;
+    readonly stream?: MediaStream;
+}
+
 export type CallPresentationControlID = 'microphone' | 'speaker' | 'quality';
-export type CallPresentationActionID = 'mute' | 'screen-share';
+export type CallPresentationActionID = 'mute' | 'screen-share' | 'camera';
 export type CallPresentationActionStyle = 'square' | 'round';
 
 export interface CallPresentationControl {

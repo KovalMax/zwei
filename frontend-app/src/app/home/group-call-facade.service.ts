@@ -3,11 +3,12 @@ import {BehaviorSubject, Subscription} from 'rxjs';
 import {DataProviderService, GroupCallDiscoveredSocketEvent, GroupCallParticipant, GroupCallRoomEventPayload, GroupCallRoomPayload, GroupCallRoomSocketEvent, GroupCallSignal, GroupCallSignalSocketEvent, GroupCallSyncedSocketEvent, ICEServer, isGroupRoomEventPayload, MessageSocketEvent} from './data-provider.service';
 import {createRandomID} from '../login/login';
 import {iceCandidateIdentity, iceGenerations, IceCandidateIdentity, IceMediaGeneration, matchesIceGeneration, outgoingIceCandidate} from './group-ice-generation';
+import {CallCamera, CameraState, cameraTransceiver, RemoteCamera, replaceCameraTrack} from './call-camera';
 
 export type GroupCallPhase = 'idle' | 'requesting' | 'ringing' | 'joining' | 'active' | 'left' | 'ended' | 'error';
 export type GroupScreenQuality = '360p' | '720p' | '1080p' | '2k';
-export interface GroupCallPeer { readonly userID: string; readonly deviceID: string; readonly stream?: MediaStream; readonly presentation?: MediaStream; }
-export interface GroupCallState {
+export interface GroupCallPeer { readonly userID: string; readonly deviceID: string; readonly stream?: MediaStream; readonly presentation?: MediaStream; readonly cameraStream?: MediaStream; }
+export interface GroupCallState extends CameraState {
     readonly phase: GroupCallPhase;
     /** Conversation owning a short-lived terminal notice, even after room teardown. */
     readonly conversationID?: string;
@@ -47,6 +48,8 @@ interface PeerConnectionState {
     readonly connection: RTCPeerConnection;
     readonly generation: number;
     readonly participant: GroupCallParticipant;
+    readonly remoteCamera: RemoteCamera;
+    cameraReserved?: boolean;
     operationQueue: Promise<void>;
     queuedOperations: number;
     closed: boolean;
@@ -123,6 +126,7 @@ export class GroupCallFacade implements OnDestroy {
     private readonly stateSubject = new BehaviorSubject<GroupCallState>(idleState);
     private readonly subscription: Subscription;
     private readonly connections = new Map<string, PeerConnectionState>();
+    private readonly camera = new CallCamera();
     private readonly failedPeers = new Set<string>();
     private readonly uncertainPeers = new Set<string>();
     private readonly pendingSignals = new Map<string, {signal: GroupCallSignal; timer: number; deadline: number}[]>();
@@ -1143,9 +1147,36 @@ export class GroupCallFacade implements OnDestroy {
         if (!self) return false;
         return comparePeerIdentity(self.user_id, self.device_id, participant.user_id, participant.device_id) < 0;
     }
+    public async toggleCamera(): Promise<void> {
+        const generation = this.generation;
+        if (this.state.phase !== 'active' || !this.state.localStream) return;
+        await this.camera.toggle(
+            state => { if (this.current(generation)) this.setState({...this.state, ...state}); },
+            async track => {
+                const updates = await Promise.allSettled([...this.connections.values()].map(peer =>
+                    this.enqueuePeerOperation(peer, () => this.updatePeerCamera(peer, track))));
+                if (updates.some(result => result.status === 'rejected')) throw new Error('Could not update a peer camera sender');
+            },
+        );
+    }
+
+    private async updatePeerCamera(state: PeerConnectionState, track: MediaStreamTrack | null): Promise<void> {
+        const participant = state.participant;
+        const key = this.key(participant.user_id, participant.device_id);
+        const current = (): boolean => this.current(state.generation) && this.connections.get(key) === state;
+        if (!current() || track && this.camera.track !== track) return;
+        const media = cameraTransceiver(state.connection, 'group');
+        if (!media || media.currentDirection !== 'sendrecv') return;
+        if (track && media.sender.track === track) return;
+        if (!track) this.sendSignal(participant, {type: 'camera-stopped'}, state.generation);
+        await replaceCameraTrack(media.sender, track);
+        if (track && current() && this.camera.track === track) this.sendSignal(participant, {type: 'camera-started'}, state.generation);
+    }
+
     private peer(participant: GroupCallParticipant): GroupCallPeer {
         const existing = this.state.peers.find(peer => peer.userID === participant.user_id && peer.deviceID === participant.device_id);
-        return {userID: participant.user_id, deviceID: participant.device_id, stream: existing?.stream, presentation: existing?.presentation};
+        const remoteCamera = this.connections.get(this.key(participant.user_id, participant.device_id))?.remoteCamera;
+        return {userID: participant.user_id, deviceID: participant.device_id, stream: existing?.stream, presentation: existing?.presentation, cameraStream: remoteCamera?.visibleStream};
     }
     private connectionFor(participant: GroupCallParticipant, iceServers: ICEServer[], generation: number): PeerConnectionState | undefined {
         const key = this.key(participant.user_id, participant.device_id);
@@ -1159,7 +1190,11 @@ export class GroupCallFacade implements OnDestroy {
         try {
             connection = new RTCPeerConnection({iceServers});
             const peerConnection = connection;
-            const state: PeerConnectionState = {connection, generation, participant, operationQueue: Promise.resolve(), queuedOperations: 0, closed: false, cancellations: new Set(), restartPending: false, restartOffered: false, restartEpoch: 0, restartUpdating: false, restartAttempt: 1, restartRollback: false, microphoneRepairPending: false, currentIce: [], pendingIce: [], retiredIce: [], localIce: [], retiredLocalIce: [], unresolvedIce: [], unresolvedIceOverflow: false, candidates: [], signalOperations: new Set()};
+            const remoteCamera = new RemoteCamera(cameraStream => {
+                if (!this.current(generation) || this.connections.get(key) !== state) return;
+                this.setState({...this.state, peers: this.state.peers.map(peer => this.key(peer.userID, peer.deviceID) === key ? {...peer, cameraStream} : peer)});
+            });
+            const state: PeerConnectionState = {connection, generation, participant, remoteCamera, operationQueue: Promise.resolve(), queuedOperations: 0, closed: false, cancellations: new Set(), restartPending: false, restartOffered: false, restartEpoch: 0, restartUpdating: false, restartAttempt: 1, restartRollback: false, microphoneRepairPending: false, currentIce: [], pendingIce: [], retiredIce: [], localIce: [], retiredLocalIce: [], unresolvedIce: [], unresolvedIceOverflow: false, candidates: [], signalOperations: new Set()};
             stream.getTracks().forEach(track => this.mediaSenders.set(key, peerConnection.addTrack(track, stream)));
             // A participant can arrive after presentation began. Attach the current
             // owned track before the deterministic initial offer is created so its
@@ -1171,13 +1206,8 @@ export class GroupCallFacade implements OnDestroy {
                 this.presentationSenders.set(key, connection.addTrack(presentationTrack, presentation));
                 const audioTrack = presentation.getAudioTracks()[0];
                 if (audioTrack) this.presentationAudioSenders.set(key, connection.addTrack(audioTrack, presentation));
-            } else if (room.presenter && (room.presenter.user_id !== this.selfID || room.presenter.device_id !== this.selfDeviceID())) {
-                // The deterministic offerer may be the late joiner, which cannot
-                // add the presenter's sending track locally. Reserve a receive-only
-                // video m-line on this new peer so the presenter's answer can
-                // negotiate its existing sender even if presenter metadata is stale.
-                connection.addTransceiver('video', {direction: 'recvonly'});
             }
+            if (this.isOfferer(participant, room)) this.reserveVideoSlots(key, state);
             connection.onicecandidate = event => {
                 if (!event.candidate || !this.current(generation) || this.connections.get(key) !== state) return;
                 try {
@@ -1189,6 +1219,10 @@ export class GroupCallFacade implements OnDestroy {
             };
             connection.ontrack = event => {
                 if (!this.current(generation) || this.connections.get(key) !== state) return;
+                if (event.transceiver && event.transceiver === cameraTransceiver(peerConnection, 'group')) {
+                    remoteCamera.receive(event.track);
+                    return;
+                }
                 const remote = event.streams[0] || new MediaStream([event.track]);
                 if (event.track.kind === 'video') {
                     const currentRoom = this.state.room;
@@ -1299,6 +1333,10 @@ export class GroupCallFacade implements OnDestroy {
         const current = (): boolean => this.current(generation) && state.generation === generation && this.connections.get(key) === state;
         if (!current()) return;
         try {
+            if (signal.type === 'camera-started' || signal.type === 'camera-stopped') {
+                state.remoteCamera.setEnabled(signal.type === 'camera-started');
+                return;
+            }
             if (signal.type === 'candidate') {
                 const parsed = iceCandidateIdentity(signal.candidate);
                 if (!parsed) throw new Error('Ambiguous ICE candidate');
@@ -1328,6 +1366,8 @@ export class GroupCallFacade implements OnDestroy {
                 }
                 await state.connection.setRemoteDescription({type: 'offer', sdp: signal.sdp});
                 if (!current()) return;
+                const camera = cameraTransceiver(state.connection, 'group');
+                if (camera) camera.direction = 'sendrecv';
                 state.pendingIce = iceGenerations(state.connection.pendingRemoteDescription?.sdp || '');
                 await this.flushCandidates(state, current);
                 if (!current()) return;
@@ -1341,10 +1381,13 @@ export class GroupCallFacade implements OnDestroy {
                 state.pendingIce = [];
                 this.confirmIceRecovery(key, state);
                 if (answer.sdp && current()) this.sendSignal(participant, {type: 'answer', sdp: answer.sdp, negotiation_id: signal.negotiation_id}, generation);
+                if (this.camera.track) await this.updatePeerCamera(state, this.camera.track).catch(() => this.reportPeerCameraFailure(state));
                 if (current() && !state.restartPending) await this.repairMicrophoneAfterRollback(key, state, generation);
             } else if (signal.type === 'answer' && state.connection.signalingState === 'have-local-offer') {
                 if (!state.outstandingNegotiation || signal.negotiation_id !== state.outstandingNegotiation) return;
                 await state.connection.setRemoteDescription({type: 'answer', sdp: signal.sdp});
+                if (!current()) return;
+                if (this.camera.track) await this.updatePeerCamera(state, this.camera.track).catch(() => this.reportPeerCameraFailure(state));
                 if (!current()) return;
                 await this.repairMicrophoneAfterRollback(key, state, generation);
                 if (!current()) return;
@@ -1466,11 +1509,20 @@ export class GroupCallFacade implements OnDestroy {
         if (isEndedTrack(track) || sender.track !== track) throw new Error('Microphone unavailable after rollback repair.');
         state.microphoneRepairPending = false;
     }
+    private reserveVideoSlots(key: string, state: PeerConnectionState): void {
+        // An offer always places presentation before camera so the answerer's
+        // existing presentation sender is associated with the presentation slot.
+        if (!this.presentationSenders.has(key)) state.connection.addTransceiver('video', {direction: 'recvonly'});
+        state.connection.addTransceiver('video', {direction: 'sendrecv'});
+        state.cameraReserved = true;
+    }
+
     private async offer(participant: GroupCallParticipant, state: PeerConnectionState, generation: number, removeOnFailure = true): Promise<boolean> {
         const key = this.key(participant.user_id, participant.device_id);
         if (!this.current(generation) || this.connections.get(key) !== state || state.connection.signalingState !== 'stable') return false;
         const restartEpoch = state.restartEpoch;
         try {
+            if (!state.cameraReserved && !state.connection.remoteDescription) this.reserveVideoSlots(key, state);
             const offer = await state.connection.createOffer();
             if (!this.current(generation) || this.connections.get(key) !== state) return false;
             if (state.restartEpoch !== restartEpoch) return false;
@@ -1520,6 +1572,12 @@ export class GroupCallFacade implements OnDestroy {
         const key = this.key(participant.user_id, participant.device_id);
         this.closePeer(key);
         this.setState({...this.state, peers: this.state.peers.filter(peer => this.key(peer.userID, peer.deviceID) !== key)});
+    }
+    private reportPeerCameraFailure(state: PeerConnectionState): void {
+        const {user_id, device_id} = state.participant;
+        if (this.current(state.generation) && this.connections.get(this.key(user_id, device_id)) === state) {
+            this.setState({...this.state, cameraError: 'Your camera could not be connected to a participant.'});
+        }
     }
     private closePeer(key: string): void {
         this.uncertainPeers.delete(key);
@@ -1650,6 +1708,7 @@ export class GroupCallFacade implements OnDestroy {
         // previous revision, fences delayed events after a call ends.
         this.lastAppliedStateRevision = -1;
         this.generation += 1;
+        this.camera.reset();
         this.inputOperationQueue = Promise.resolve();
         this.presentationOperationQueue = Promise.resolve();
         if (this.presentationCapture) {

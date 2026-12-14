@@ -12,7 +12,7 @@ Zwei is a private, server-mediated messaging app for direct and small-group conv
 
 - **Direct and group messaging:** chat one-to-one or in groups of up to 16 active members. Group member lists show display names and roles, not email addresses.
 - **Stay in sync:** live messages, presence and typing indicators, delivery recovery, and conversation read state help people follow a conversation across devices.
-- **Audio and screen sharing:** direct audio calls and group calls of up to four participants use WebRTC; screen sharing is available during calls.
+- **Audio, camera, and screen sharing:** direct calls and group calls of up to four participants use WebRTC. Calls start with the camera off; participants can turn it on or share their screen during the call.
 - **Notifications and media:** browser push notifications and optional GIPHY search help people stay connected. Availability depends on browser support and configuration.
 - **A considerate interface:** responsive layouts, light and dark themes, keyboard-visible focus, and reduced-motion support.
 

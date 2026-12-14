@@ -11,6 +11,15 @@ function uniqueEmail(name: string): string {
   return `e2e-${name}-${Date.now()}-${Math.random().toString(16).slice(2)}@example.test`;
 }
 
+async function expectCameraFrame(page: Page, name: string): Promise<void> {
+  const video = page.locator('app-call-camera-tiles').getByLabel(`${name} camera`);
+  await expect(video).toBeVisible({timeout: 10_000});
+  await expect.poll(() => video.evaluate(element => {
+    const camera = element as HTMLVideoElement;
+    return camera.muted && camera.videoWidth > 0 && camera.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
+  }), {timeout: 10_000}).toBe(true);
+}
+
 type BrowserNotificationRecord = {title: string; body?: string; tag?: string};
 type RenderedContrast = {foreground: string; background: string; ratio: number};
 type RenderedTextContrast = {foreground: string; background: string; ratio: number; opacity: number; disabled: boolean; visible: boolean};
@@ -1543,7 +1552,9 @@ async function installDeterministicGroupMedia(page: Page, color: string): Promis
       }, 100);
       return stream;
     };
-    Object.defineProperty(mediaDevices, 'getUserMedia', {configurable: true, value: async () => {
+    const nativeCapture = mediaDevices.getUserMedia.bind(mediaDevices);
+    Object.defineProperty(mediaDevices, 'getUserMedia', {configurable: true, value: async (constraints: MediaStreamConstraints) => {
+      if (constraints.video) return nativeCapture(constraints);
       if ((window as Window & {__denyGroupMicrophone: boolean}).__denyGroupMicrophone) throw new DOMException('denied', 'NotAllowedError');
       return createAudioStream();
     }});
@@ -2112,7 +2123,7 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
           await page.screenshot({path: testInfo.outputPath(`group-call-collapse-focus-${theme}-${viewport.width}.png`), fullPage: false});
        }
      }
-    expect(metrics.iconActions).toHaveLength(2);
+    expect(metrics.iconActions).toHaveLength(3);
     expect(metrics.iconActions[0].right).toBeLessThanOrEqual(metrics.iconActions[1].left + 1);
     expect(metrics.iconActions[0].width).toBeGreaterThanOrEqual(44);
     expect(metrics.iconActions[1].height).toBeGreaterThanOrEqual(44);
@@ -2134,17 +2145,16 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
     expect(lastSelector.bottom).toBeLessThanOrEqual(controlsEnd.actionRect?.top ?? 0);
    expect(controlsEnd.actionRect).toBeDefined();
    expect(controlsEnd.actionRect?.top).toBeGreaterThanOrEqual(controlsEnd.contentRect.bottom - 1);
-       expect(controlsEnd.iconActions).toHaveLength(2);
+       expect(controlsEnd.iconActions).toHaveLength(3);
        expect(metrics.activeControlRow?.left).toBeGreaterThanOrEqual(metrics.card.rect.left - 1);
        expect(metrics.activeControlRow?.right).toBeLessThanOrEqual(metrics.card.rect.right + 1);
        const activeButtons = await panel.locator('.group-call-active-controls > button, .group-call-active-controls app-call-icon-actions button').evaluateAll(buttons => buttons.map(button => {
          const rect = button.getBoundingClientRect();
          return {left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height};
        }));
-       expect(activeButtons).toHaveLength(3);
-       expect(activeButtons[0].right).toBeLessThanOrEqual(activeButtons[1].left + 1);
-       expect(activeButtons[1].right).toBeLessThanOrEqual(activeButtons[2].left + 1);
-       for (const button of activeButtons) {
+       expect(activeButtons).toHaveLength(4);
+       for (const [index, button] of activeButtons.entries()) {
+         if (index > 0) expect(activeButtons[index - 1].right).toBeLessThanOrEqual(button.left + 1);
          expect(button.width).toBeGreaterThanOrEqual(44);
          expect(button.height).toBeGreaterThanOrEqual(44);
          expect(button.top).toBeGreaterThanOrEqual(metrics.activeControlRow?.top ?? 0);
@@ -2286,6 +2296,72 @@ async function assertGroupPresentationLayout(page: Page, testInfo: import('@play
   await page.screenshot({path: testInfo.outputPath(`group-call-presentation-${theme}-${viewport.width}-end.png`), fullPage: false, timeout: 15_000});
 }
 
+test('four group call participants can turn their cameras on independently', async ({browser}, testInfo) => {
+  test.setTimeout(150_000);
+  const people = ['a', 'b', 'c', 'd'].map(letter => ({name: `Camera ${letter.toUpperCase()}`, email: uniqueEmail(`camera-${letter}`)}));
+  const contexts = await Promise.all(people.map((_, index) =>
+    browser.newContext({viewport: index === 3 ? {width: 390, height: 844} : {width: 1440, height: 900}})));
+  const pages = await Promise.all(contexts.map(context => context.newPage()));
+  const [owner, , , lateJoiner] = pages;
+  try {
+    await Promise.all([owner, lateJoiner].map(page => installDeterministicGroupMedia(page, '#15803d')));
+    for (const [index, person] of people.entries()) await register(pages[index], person.email, person.name);
+    const token = await authenticatedToken(contexts[0], people[0].email, 'group-camera');
+    const members = await Promise.all(people.slice(1).map(person => userID(contexts[0], token, person.email)));
+    const created = await contexts[0].request.post(`${chatBase}/api/chat/groups`, {
+      headers: {Authorization: `${token.token_type} ${token.access_token}`},
+      data: {name: 'Group camera room', member_ids: members},
+    });
+    expect(created.status()).toBe(201);
+    for (const page of pages) {
+      await reloadSession(page);
+      await page.locator('.person-option').filter({hasText: 'Group camera room'}).click();
+    }
+    await setTheme(owner, 'dark');
+    await setTheme(lateJoiner, 'light');
+    await owner.getByRole('button', {name: 'Join or start group audio call'}).click();
+    await owner.getByRole('button', {name: 'Turn camera on'}).click();
+    await expectCameraFrame(owner, 'You');
+    for (const page of pages.slice(1)) await page.getByRole('button', {name: 'Join call'}).click();
+    await expectCameraFrame(lateJoiner, 'Camera A');
+
+    await Promise.all(pages.slice(1).map(page => page.getByRole('button', {name: 'Turn camera on'}).click()));
+    for (const [index, page] of pages.entries()) {
+      for (const [peerIndex, person] of people.entries()) await expectCameraFrame(page, peerIndex === index ? 'You' : person.name);
+      await expect(page.locator('.group-presentation')).toHaveCount(0);
+    }
+    for (const [page, artifact] of [[owner, 'desktop-dark'], [lateJoiner, 'mobile-light']] as const) {
+      const bounds = await page.locator('app-call-camera-tiles').evaluate(element => {
+        const column = element.getBoundingClientRect();
+        const tiles = Array.from(element.querySelectorAll('figure'), tile => tile.getBoundingClientRect());
+        return {column: {left: column.left, right: column.right}, tiles: tiles.map(tile => ({left: tile.left, right: tile.right})),
+          scrollWidth: document.documentElement.scrollWidth, viewport: document.documentElement.clientWidth};
+      });
+      expect(bounds.scrollWidth).toBeLessThanOrEqual(bounds.viewport);
+      for (const tile of bounds.tiles) {
+        expect(tile.left).toBeGreaterThanOrEqual(bounds.column.left - 1);
+        expect(tile.right).toBeLessThanOrEqual(bounds.column.right + 1);
+      }
+      await page.screenshot({path: testInfo.outputPath(`group-cameras-${artifact}.png`)});
+    }
+    await owner.getByRole('button', {name: 'Present screen'}).click();
+    const presentation = lateJoiner.locator('.group-presentation');
+    await expect(presentation).toBeVisible({timeout: 10_000});
+    await expect.poll(() => presentation.evaluate(element => (element as HTMLVideoElement).videoWidth), {timeout: 10_000}).toBeGreaterThan(0);
+    await expectCameraFrame(lateJoiner, 'Camera A');
+    await lateJoiner.screenshot({path: testInfo.outputPath('group-cameras-and-presentation-mobile-light.png')});
+    await owner.getByRole('button', {name: 'Turn camera off'}).click();
+    await expect(lateJoiner.locator('app-call-camera-tiles').getByLabel('Camera A camera')).toHaveCount(0);
+    await expect(presentation).toBeVisible();
+    await expectCameraFrame(lateJoiner, 'Camera B');
+    await assertGroupCallAudioConnected(lateJoiner);
+    await owner.getByRole('button', {name: 'End group call for everyone'}).click();
+    await expect(lateJoiner.locator('app-call-camera-tiles video')).toHaveCount(0);
+  } finally {
+    await Promise.allSettled(contexts.map(context => context.close()));
+  }
+});
+
 test('direct call offers and answers connect in the browser UI', async ({browser}, testInfo) => {
   test.setTimeout(180_000);
   const aliceEmail = uniqueEmail('direct-call-alice');
@@ -2354,6 +2430,35 @@ test('direct call offers and answers connect in the browser UI', async ({browser
     await bob.getByRole('button', {name: 'Accept'}).click();
     await expect(alice.getByText('Audio call connected.')).toBeVisible({timeout: 10_000});
     await expect(bob.getByText('Audio call connected.')).toBeVisible({timeout: 10_000});
+    const camera = alice.getByRole('button', {name: 'Turn camera on'});
+    await expect(camera).toBeEnabled();
+    await expect(bob.locator('app-call-camera-tiles video')).toHaveCount(0);
+    await alice.evaluate(() => {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        configurable: true, value: () => Promise.reject(new DOMException('denied', 'NotAllowedError')),
+      });
+    });
+    await camera.click();
+    await expect(alice.getByRole('status').filter({hasText: 'Camera permission was denied'})).toBeVisible();
+    await expect(alice.getByText('Audio call connected.')).toBeVisible();
+    await alice.evaluate(() => { Reflect.deleteProperty(navigator.mediaDevices, 'getUserMedia'); });
+    await camera.click();
+    await expectCameraFrame(alice, 'You');
+    await expectCameraFrame(bob, 'Alice');
+    await expect(bob.locator('.call-screen-stage')).toHaveCount(0);
+    await alice.getByRole('button', {name: 'Minimize call', exact: true}).click();
+    const returnToCamera = alice.getByRole('button', {name: /Return to call with Bob, your camera is on/});
+    await expect(returnToCamera).toBeVisible();
+    await expectCameraFrame(bob, 'Alice');
+    await returnToCamera.click();
+    await bob.screenshot({path: testInfo.outputPath('direct-camera-desktop-dark.png')});
+    await bob.setViewportSize({width: 390, height: 844});
+    await setTheme(bob, 'light');
+    await expectCameraFrame(bob, 'Alice');
+    await bob.screenshot({path: testInfo.outputPath('direct-camera-mobile-light.png')});
+    await Promise.all([bob.setViewportSize({width: 1440, height: 900}), setTheme(bob, 'dark')]);
+    await alice.getByRole('button', {name: 'Turn camera off'}).click();
+    await expect(bob.locator('app-call-camera-tiles video')).toHaveCount(0);
     const supportReferenceButton = alice.getByRole('button', {name: 'Copy support reference'});
     await expect(supportReferenceButton).toBeVisible();
     const supportReferenceLayout = await supportReferenceButton.evaluate(button => {
@@ -2543,7 +2648,7 @@ test('direct call offers and answers connect in the browser UI', async ({browser
         expect(metrics.endBottom).toBeLessThanOrEqual(metrics.viewportHeight + 1);
         expect(metrics.end?.width).toBeGreaterThanOrEqual(64);
         expect(metrics.end?.height).toBeGreaterThanOrEqual(64);
-        expect(metrics.iconActions).toHaveLength(2);
+        expect(metrics.iconActions).toHaveLength(3);
         for (const button of metrics.iconActions) {
           expect(button.width).toBeGreaterThanOrEqual(48);
           expect(button.height).toBeGreaterThanOrEqual(48);
@@ -8611,7 +8716,16 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     // Acceptance matrix: late join with a live share at 1440x900/dark, plus the
     // existing 2560/1440/1024/390 call-card layout checks in both themes and
     // light/dark presence contrast checks above.
+    await member.getByRole('button', {name: 'Turn camera on'}).click();
+    await expectCameraFrame(owner, 'Group member');
+    await expect(owner.locator('.group-presentation')).toBeVisible();
     await observer.getByRole('button', {name: 'Join call'}).click();
+    await expectCameraFrame(observer, 'Group member');
+    await expect(observer.locator('.group-presentation')).toBeVisible();
+    await observer.screenshot({path: testInfo.outputPath('group-camera-late-join-with-presentation.png')});
+    await member.getByRole('button', {name: 'Turn camera off'}).click();
+    await expect(observer.locator('app-call-camera-tiles video')).toHaveCount(0);
+    await expect(observer.locator('.group-presentation')).toBeVisible();
     await expect(observer.locator('.group-call-panel')).toContainText('3 participants in the group call.', {timeout: 10_000});
     await expect.poll(async () => observer.locator('.group-presentation').evaluate(video => {
       const presentation = video as HTMLVideoElement;

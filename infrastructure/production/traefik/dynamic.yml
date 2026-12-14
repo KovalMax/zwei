@@ -1,5 +1,9 @@
 http:
   middlewares:
+    zwei-chat-camera-headers:
+      headers:
+        customResponseHeaders:
+          Permissions-Policy: geolocation=(), microphone=(self), camera=(self)
     zwei-security-headers:
       headers:
         contentTypeNosniff: true
@@ -61,7 +65,7 @@ http:
       service: zwei-frontend
       tls:
         certResolver: letsencrypt
-      middlewares: [zwei-security-headers]
+      middlewares: [zwei-chat-camera-headers, zwei-security-headers]
     zwei-admin-frontend:
       rule: Host(`kyc.chat.false.tel`)
       entryPoints: [websecure]

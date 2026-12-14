@@ -30,11 +30,11 @@
 .group-call-devices ::ng-deep .share-audio-toggle input { scroll-margin-block: 24px; }
 .group-call-actions { display: flex; width: 100%; min-width: 0; flex: 0 0 auto; flex-direction: column; align-items: center; gap: 10px; color: var(--chat-text); }
 .group-call-supplemental-actions { display: flex; width: 100%; min-width: 0; box-sizing: border-box; justify-content: center; padding-top: 10px; border-top: 1px solid var(--chat-line); background: inherit; }
-.group-call-active-controls { display: grid; width: min(100%, 260px); grid-template-columns: 52px 68px 52px; align-items: center; justify-content: center; gap: 18px; }
-.group-call-active-controls app-call-icon-actions { width: 52px; }
-.group-call-active-controls app-call-icon-actions ::ng-deep .call-presentation-icon-actions { gap: 0; }
+.group-call-active-controls { display: grid; width: min(100%, 308px); grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 6px; }
+.group-call-active-controls .group-call-action-mute { justify-self: end; }
+.group-call-active-controls app-call-icon-actions ::ng-deep .call-presentation-icon-actions { display: flex; gap: 4px; }
 .group-call-active-controls app-call-icon-actions ::ng-deep button { width: 52px; height: 52px; border-radius: 50%; }
-.group-call-active-controls .group-call-action-share { justify-self: end; }
+.group-call-active-controls .group-call-action-share { justify-self: start; }
 .group-call-end-button { display: grid; width: 68px; height: 68px; min-width: 68px; place-items: center; border: 0; border-radius: 50%; background: var(--zwei-danger) !important; color: #fff !important; }
 .group-call-end-button:hover { filter: brightness(1.08); }
 .group-call-end-button zwei-icon { width: 28px; height: 28px; }
@@ -60,14 +60,13 @@
     .group-call-roster h3 { flex: 0 0 auto; }
     .group-call-roster .call-presentation-participants { flex: 1 1 auto; }
     .group-call-devices { padding-top: 0; }
-    .group-call-active-controls { grid-template-columns: 48px 64px 48px; gap: 14px; }
-    .group-call-active-controls app-call-icon-actions { width: 48px; }
+    .group-call-active-controls { grid-template-columns: minmax(0, 1fr) auto minmax(100px, 1fr); }
     .group-call-active-controls app-call-icon-actions ::ng-deep button { width: 48px; height: 48px; }
     .group-call-end-button { width: 64px; height: 64px; min-width: 64px; }
     .group-call-presentation { height: clamp(140px, 22vh, 190px); }
 }
 @media (max-width: 760px) and (max-height: 700px) {
-    .group-call-active-controls { gap: 10px; }
+    .group-call-active-controls { gap: 4px; }
     .group-call-end-button { width: 56px; height: 56px; min-width: 56px; }
     .group-call-actions .group-call-leave { min-height: 44px; height: 44px; }
     .group-call-actions { gap: 8px; }

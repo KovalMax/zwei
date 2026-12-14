@@ -99,7 +99,7 @@ export interface GroupCallSignalEvent { type: 'group.call.signal'; request_id: s
 export type CallSignal =
     | { type: 'offer' | 'answer'; sdp: string }
     | { type: 'candidate'; candidate: object }
-    | { type: 'screen-share-started' | 'screen-share-stopped' };
+    | { type: 'screen-share-started' | 'screen-share-stopped' | 'camera-started' | 'camera-stopped' };
 export type GroupCallSignal = Exclude<CallSignal, {type: 'offer' | 'answer' | 'candidate'}> | {type: 'candidate'; candidate: GroupIceCandidate} | {type: 'offer' | 'answer'; sdp: string; negotiation_id: string};
 
 export type ClientSocketEvent = MessageSendEvent | MessageReplySendEvent | FormattedMessageSendEvent | FormattedMessageReplySendEvent | TypingClientEvent | PresenceRefreshEvent | ConversationReadEvent | ConversationReconcileEvent | CallStartEvent | CallControlEvent | CallSignalEvent | CallRecoverEvent | GroupCallDiscoverEvent | GroupCallPrepareStartEvent | GroupCallCancelStartEvent | GroupCallStartEvent | GroupCallJoinEvent | GroupCallSyncEvent | GroupCallCredentialsEvent | GroupCallControlEvent | GroupCallSignalEvent;
@@ -291,7 +291,8 @@ function isValidCallSignal(value: unknown): value is CallSignal {
     if (value.type === 'candidate') {
         return keys.length === 2 && keys.includes('type') && keys.includes('candidate') && isRecord(value.candidate);
     }
-    if (value.type === 'screen-share-started' || value.type === 'screen-share-stopped') {
+    if (value.type === 'screen-share-started' || value.type === 'screen-share-stopped' ||
+        value.type === 'camera-started' || value.type === 'camera-stopped') {
         return keys.length === 1 && keys[0] === 'type';
     }
     return false;

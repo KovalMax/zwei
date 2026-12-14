@@ -14,6 +14,7 @@ export class MinimizedCallBannerComponent {
     @Input() public endText = 'End';
     @Input() public supportReference = '';
     @Input() public sharing = false;
+    @Input() public cameraOn = false;
     @Input() public variant: 'rail' | 'chat' | 'group' = 'group';
     @Output() public readonly restore = new EventEmitter<void>();
     @Output() public readonly end = new EventEmitter<void>();

@@ -5,6 +5,10 @@ tls:
 
 http:
   middlewares:
+    chat-camera-headers:
+      headers:
+        customResponseHeaders:
+          Permissions-Policy: geolocation=(), microphone=(self), camera=(self)
     security-headers:
       headers:
         contentTypeNosniff: true
@@ -81,7 +85,7 @@ http:
       entryPoints: [websecure]
       service: frontend
       tls: {}
-      middlewares: [security-headers]
+      middlewares: [chat-camera-headers, security-headers]
     admin-frontend:
       rule: Host(`kyc.localhost`)
       entryPoints: [websecure]
