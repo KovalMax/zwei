@@ -17,13 +17,15 @@
 :host(.call-panel-full) .call-actions button { width: 100%; min-height: 48px; border-radius: 12px; font-weight: 700; }
 :host(.call-panel-full) .call-actions button[mat-flat-button] { background-color: var(--chat-accent) !important; color: #fff !important; }
 :host(.call-panel-full) .call-actions button[color="warn"] { background-color: var(--zwei-danger) !important; }
-:host(.call-panel-full) .call-actions app-call-icon-actions { justify-self: center; }
-.direct-call-control-row { display: flex; width: min(100%, 260px); align-items: center; justify-content: center; gap: 18px; }
-.direct-call-control-row app-call-icon-actions { flex: 0 1 52px; }
+.direct-call-control-row { display: grid; width: min(100%, 292px); grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 6px; }
+.direct-call-control-row app-call-icon-actions:first-child { justify-self: end; }
+.direct-call-control-row app-call-icon-actions:last-child { justify-self: start; }
+.direct-call-control-row app-call-icon-actions ::ng-deep .call-presentation-icon-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .direct-call-control-row .call-presentation-icon-actions { width: 100%; justify-content: center; gap: 0; }
 .direct-call-control-row .call-presentation-icon-actions button { width: 52px; height: 52px; }
 .direct-call-control-row .call-presentation-icon-actions button.call-action-round { border-radius: 50%; }
 .direct-call-end-button { display: grid; width: 68px; height: 68px; flex: 0 0 68px; place-items: center; border: 0; border-radius: 50%; background: var(--zwei-danger) !important; color: #fff !important; }
+:host(.call-panel-full) .direct-call-control-row .direct-call-end-button { width: 68px; min-width: 68px; border-radius: 50%; }
 .direct-call-end-button:hover { filter: brightness(1.08); }
 .direct-call-end-button zwei-icon { width: 28px; height: 28px; }
 .direct-call-end-button:focus-visible { outline: 3px solid var(--zwei-focus); outline-offset: 3px; }
@@ -62,8 +64,9 @@
     :host(.call-panel-full) .call-actions:has(.direct-call-control-row) { gap: 12px; }
     :host(.call-panel-full) .call-actions:has(.direct-call-control-row) > app-copy-support-reference { justify-self: stretch; width: 100%; }
     :host(.call-panel-full) .call-sharing-indicator { display: none; }
-    .direct-call-control-row { width: min(100%, 280px); gap: 14px; }
+    .direct-call-control-row { gap: 4px; }
     .direct-call-end-button { width: 64px; height: 64px; flex-basis: 64px; }
+    :host(.call-panel-full) .direct-call-control-row .direct-call-end-button { width: 64px; min-width: 64px; }
     :host(.call-panel-full) .call-screen-stage { min-height: 120px; margin-top: 16px; }
     :host(.call-panel-full.call-screen-active) .call-devices { margin-top: 48px; }
     .call-screen-main { max-height: 180px; }

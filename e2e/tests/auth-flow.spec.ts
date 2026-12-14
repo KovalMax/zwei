@@ -723,7 +723,9 @@ test('serves the browser security headers', async ({request}) => {
   expect(response.headers()['x-content-type-options']).toBe('nosniff');
   expect(response.headers()['x-frame-options']).toBe('DENY');
   expect(response.headers()['referrer-policy']).toBe('strict-origin-when-cross-origin');
-  expect(response.headers()['permissions-policy']).toContain('camera=()');
+  expect(response.headers()['permissions-policy']).toContain('camera=(self)');
+  const admin = await request.get(adminBase);
+  expect(admin.headers()['permissions-policy']).toContain('camera=()');
   expect(response.headers()['permissions-policy']).toContain('microphone=(self)');
 });
 

@@ -1,6 +1,6 @@
 import {ChangeDetectionStrategy, Component, ElementRef, EventEmitter, HostListener, Input, OnDestroy, Output, ViewChild} from '@angular/core';
 import {GroupCallPeer, GroupCallState} from '../group-call-facade.service';
-import {CallPresentationAction, CallPresentationActionID, CallPresentationControl, CallPresentationControlChange, CallPresentationParticipants, CallPresentationProfile} from '../call-presentation.model';
+import {CallCameraTile, CallPresentationAction, CallPresentationActionID, CallPresentationControl, CallPresentationControlChange, CallPresentationParticipants, CallPresentationProfile} from '../call-presentation.model';
 
 export type GroupCallSurfaceIntent =
     | {readonly type: 'collapse'}
@@ -32,6 +32,7 @@ export class GroupCallSurfaceComponent implements OnDestroy {
     @Input() public ongoing = false;
     @Input() public profile?: CallPresentationProfile;
     @Input() public participants: readonly CallPresentationParticipants[] = [];
+    @Input() public cameras: readonly CallCameraTile[] = [];
     @Input() public memberIDs: readonly string[] = [];
     @Input() public controls: readonly CallPresentationControl[] = [];
     @Input() public actions: readonly CallPresentationAction[] = [];

@@ -32,6 +32,8 @@ export type ZweiIconName =
     | 'search'
     | 'send'
     | 'screen_share'
+    | 'videocam'
+    | 'videocam_off'
     | 'stop_screen_share'
     | 'swap_horiz'
     | 'sync'
@@ -69,6 +71,8 @@ const ICON_PATHS: Record<ZweiIconName, string> = {
     search: 'M9.5 3a6.5 6.5 0 0 1 5.2 10.4L21 19.7 19.7 21l-6.3-6.3A6.5 6.5 0 1 1 9.5 3zm0 2a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9z',
     send: 'm2.01 21L23 12 2.01 3 2 10l15 2-15 2 .01 7z',
     screen_share: 'M21 3H3c-1.1 0-2 .9-2 2v12h2V5h18v12h2V5c0-1.1-.9-2-2-2zm-9 5-5 5h3v4h4v-4h3l-5-5zm-7 13h14v-2H5v2z',
+    videocam: 'M17 10.5V6c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v12c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-4.5l4 4v-11z',
+    videocam_off: 'm2.8 1.4 19.8 19.8-1.4 1.4L17 18.4c-.16.36-.52.6-.94.6H4c-.55 0-1-.45-1-1V6c0-.34.17-.64.43-.82L1.4 2.8zM21 6.5v11l-4-4v1.1L7.4 5H16c.55 0 1 .45 1 1v4.5z',
     stop_screen_share: 'M21 3H3c-1.1 0-2 .9-2 2v12h2V5h18v12h2V5c0-1.1-.9-2-2-2zM7 11h10v5H7v-5zm-2 8h14v2H5v-2z',
     swap_horiz: 'M16 17v-3H4v-2h12V9l5 4-5 4zM8 7v3L3 6l5-4v3h12v2H8z',
     sync: 'M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.96-.7 2.8l1.46 1.46A7.93 7.93 0 0 0 20 12c0-4.42-3.58-8-8-8zm-6.76 3.74A7.93 7.93 0 0 0 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3c-3.31 0-6-2.69-6-6 0-1.01.25-1.96.7-2.8L5.24 7.74z',

@@ -19,7 +19,7 @@ import {messageSenderDisplayName, toGroupPeerReadCursor, toMessage, toMessageSen
 import {CallFacade, CallState} from './call-facade.service';
 import {GroupCallFacade, GroupCallPeer, GroupCallState} from './group-call-facade.service';
 import {HomeNotificationService} from './home-notification.service';
-import {CallPresentationAction, CallPresentationActionID, CallPresentationControl, CallPresentationControlChange, CallPresentationDevice, CallPresentationParticipants, CallPresentationProfile} from './call-presentation.model';
+import {CallCameraTile, CallPresentationAction, CallPresentationActionID, CallPresentationControl, CallPresentationControlChange, CallPresentationDevice, CallPresentationParticipants, CallPresentationProfile} from './call-presentation.model';
 import {GroupMemberAction, GroupMemberActionID, GroupMemberActionIntent} from './group-member-actions.model';
 import {GroupMemberListComponent} from './group-member-list.component';
 import {ZweiIconName} from '../shared/zwei-icon/zwei-icon.component';
@@ -413,6 +413,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         return [
             {id: 'mute', label: state.muted ? 'Unmute microphone' : 'Mute microphone', active: state.muted, disabled: false},
             {id: 'screen-share', label: state.presentation ? 'Stop presenting' : 'Present screen', active: Boolean(state.presentation), disabled: state.shareTransitioning},
+            {id: 'camera', label: state.cameraStream ? 'Turn camera off' : 'Turn camera on', active: Boolean(state.cameraStream), disabled: state.phase !== 'active' || !!state.cameraPending},
         ];
     }
 
@@ -424,6 +425,7 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     public onGroupCallAction(action: CallPresentationActionID): void {
         if (action === 'mute') this.groupCall?.toggleMute();
+        if (action === 'camera') void this.groupCall?.toggleCamera();
         if (action === 'screen-share') {
             if (this.groupCall?.state.presentation) this.groupCall.stopPresentation();
             else this.startGroupPresentation();
@@ -500,6 +502,15 @@ export class HomeComponent implements OnInit, OnDestroy {
         return (this.groupCall?.state.room?.participants || []).map(participant => ({id: participant.user_id, name: this.groupParticipantName(participant.user_id)}));
     }
 
+    public groupCallCameras(): readonly CallCameraTile[] {
+        const state = this.groupCall?.state;
+        if (!state?.cameraStream && !state?.peers.some(peer => peer.cameraStream)) return [];
+        return [
+            {id: 'local', name: 'You', stream: state.cameraStream},
+            ...state.peers.map(peer => ({id: peer.userID, name: this.groupParticipantName(peer.userID), stream: peer.cameraStream})),
+        ];
+    }
+
     public minimizeCall(): void {
         if (!this.isOngoingCall()) return;
         this.callMinimized = true;
@@ -533,6 +544,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         return [
             {id: 'mute', label: this.call.state.muted ? 'Unmute microphone' : 'Mute microphone', active: this.call.state.muted, disabled: false},
             {id: 'screen-share', label: this.call.state.screenShareStream ? 'Stop sharing' : 'Share screen', active: Boolean(this.call.state.screenShareStream), disabled: !this.call.screenShareSupported() || this.call.state.screenShareTransition},
+            {id: 'camera', label: this.call.state.cameraStream ? 'Turn camera off' : 'Turn camera on', active: Boolean(this.call.state.cameraStream), disabled: this.call.state.phase !== 'active' || !this.call.state.cameraReady || !!this.call.state.cameraPending},
         ];
     }
 
@@ -545,6 +557,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     public onDirectCallAction(action: CallPresentationActionID): void {
         if (action === 'mute') this.call.toggleMute();
         if (action === 'screen-share') this.call.toggleScreenShare();
+        if (action === 'camera') void this.call.toggleCamera();
     }
 
     public onDirectCallSurfaceIntent(intent: DirectCallSurfaceIntent): void {

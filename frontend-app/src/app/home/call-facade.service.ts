@@ -2,12 +2,13 @@ import {Injectable, OnDestroy} from '@angular/core';
 import {BehaviorSubject, Subscription} from 'rxjs';
 import {CallAcceptedSocketEvent, CallPayload, CallSignal, CallSignalSocketEvent, CallSocketEvent, ClientSocketEvent, DataProviderService, ICEServer} from './data-provider.service';
 import {createRandomID} from '../login/login';
+import {CallCamera, CameraState, cameraTransceiver, RemoteCamera, replaceCameraTrack} from './call-camera';
 
 export type CallPhase = 'idle' | 'requesting' | 'outgoing' | 'incoming' | 'connecting' | 'active' | 'ended' | 'error';
 export type CallRole = 'caller' | 'recipient';
 export type ScreenShareQuality = '360p' | '720p' | '1080p' | '2k';
 export interface CallDevice { readonly deviceID: string; readonly label: string; }
-export interface CallState {
+export interface CallState extends CameraState {
     readonly phase: CallPhase;
     readonly role?: CallRole;
     readonly callID?: string;
@@ -19,6 +20,8 @@ export interface CallState {
     readonly remoteStream?: MediaStream;
     readonly screenShareStream?: MediaStream;
     readonly remoteScreenStream?: MediaStream;
+    readonly remoteCameraStream?: MediaStream;
+    readonly cameraReady?: boolean;
     readonly screenShareQuality: ScreenShareQuality;
     readonly screenShareAudioEnabled: boolean;
     readonly screenShareAudioActive: boolean;
@@ -60,6 +63,8 @@ export class CallFacade implements OnDestroy {
     private readonly stateSubject = new BehaviorSubject<CallState>(idleState);
     private readonly subscription: Subscription;
     private connection?: RTCPeerConnection;
+    private readonly camera = new CallCamera();
+    private remoteCamera?: RemoteCamera;
     private screenSender?: RTCRtpSender;
     private screenAudioSender?: RTCRtpSender;
     private pendingSignals: CallSignal[] = [];
@@ -228,7 +233,7 @@ export class CallFacade implements OnDestroy {
         };
         try {
             if (sender) await this.replaceTrack(sender, track);
-            else this.screenSender = connection.addTrack(track, stream);
+            else this.screenSender = connection.addTransceiver(track, {direction: 'sendrecv', streams: [stream]}).sender;
             if (audioTrack) {
                 if (this.screenAudioSender) await this.replaceTrack(this.screenAudioSender, audioTrack);
                 else this.screenAudioSender = connection.addTrack(audioTrack, stream);
@@ -487,6 +492,25 @@ export class CallFacade implements OnDestroy {
         await this.applySignal(event.payload.signal);
     }
 
+    public async toggleCamera(): Promise<void> {
+        const connection = this.connection;
+        const generation = this.callGeneration;
+        const callID = this.state.callID;
+        if (!connection || !callID || this.state.phase !== 'active' || !this.state.cameraReady) return;
+        const current = (): boolean => this.isCurrentGeneration(generation) && this.connection === connection;
+        await this.camera.toggle(
+            state => { if (current()) this.setState({...this.state, ...state}); },
+            async track => {
+                if (!current()) return;
+                const sender = cameraTransceiver(connection)?.sender;
+                if (!sender) throw new Error('Camera sender unavailable');
+                if (!track) this.sendSignal({type: 'camera-stopped'}, generation, callID);
+                await replaceCameraTrack(sender, track);
+                if (track && current()) this.sendSignal({type: 'camera-started'}, generation, callID);
+            },
+        );
+    }
+
     private handleScreenLifecycleSignal(event: CallSignalSocketEvent): void {
         if (!this.matches(event.payload.call_id)) return;
         if (event.payload.signal.type === 'screen-share-stopped') {
@@ -511,6 +535,10 @@ export class CallFacade implements OnDestroy {
         const generation = this.callGeneration;
         const callID = this.state.callID;
         if (!connection || !callID) return;
+        if (signal.type === 'camera-started' || signal.type === 'camera-stopped') {
+            this.remoteCamera?.setEnabled(signal.type === 'camera-started');
+            return;
+        }
         if (signal.type === 'candidate') {
             if (!this.remoteDescriptionReady) {
                 this.pendingCandidates.push(signal.candidate as RTCIceCandidateInit);
@@ -532,12 +560,15 @@ export class CallFacade implements OnDestroy {
                     await connection.setLocalDescription({type: 'rollback'});
                 }
                 await connection.setRemoteDescription({type: 'offer', sdp: signal.sdp});
+                const camera = cameraTransceiver(connection);
+                if (camera) camera.direction = 'sendrecv';
                 this.remoteDescriptionReady = true;
                 await this.flushPendingCandidates(connection, generation);
                 const answer = await connection.createAnswer();
                 if (answer.type !== 'answer' || typeof answer.sdp !== 'string') throw new Error('answer unavailable');
                 await connection.setLocalDescription(answer);
                 this.sendSignal({type: 'answer', sdp: answer.sdp}, generation, callID);
+                if (camera && this.connection === connection) this.setState({...this.state, cameraReady: true});
                 this.restoreRemoteScreen();
                 if (this.localRenegotiationPending) {
                     this.localRenegotiationPending = false;
@@ -547,6 +578,7 @@ export class CallFacade implements OnDestroy {
             else if (signal.type === 'answer') {
                 if (connection.signalingState !== 'have-local-offer') return;
                 await connection.setRemoteDescription({type: 'answer', sdp: signal.sdp});
+                if (this.connection === connection && cameraTransceiver(connection)) this.setState({...this.state, cameraReady: true});
                 this.remoteDescriptionReady = true;
                 await this.flushPendingCandidates(connection, generation);
                 if (this.localRenegotiationPending) {
@@ -572,9 +604,20 @@ export class CallFacade implements OnDestroy {
             this.remoteDescriptionReady = false;
             this.pendingCandidates = [];
             localStream.getTracks().forEach(track => connection.addTrack(track, localStream));
+            if (this.state.role === 'caller') connection.addTransceiver('video', {direction: 'sendrecv'});
+            const remoteCamera = new RemoteCamera(remoteCameraStream => {
+                if (this.isCurrentGeneration(generation) && this.connection === connection) {
+                    this.setState({...this.state, remoteCameraStream});
+                }
+            });
+            this.remoteCamera = remoteCamera;
             connection.onicecandidate = event => { if (event.candidate && this.isCurrentGeneration(generation) && this.connection === connection) this.sendSignal({type: 'candidate', candidate: event.candidate.toJSON()}, generation, callID); };
             connection.ontrack = event => {
                 if (!this.isCurrentGeneration(generation) || this.connection !== connection || this.state.callID !== callID) return;
+                if (event.transceiver && event.transceiver === cameraTransceiver(connection)) {
+                    remoteCamera.receive(event.track);
+                    return;
+                }
                 const remoteStream = event.streams[0] || new MediaStream([event.track]);
                 if (event.track?.kind === 'video') {
                     this.remoteScreenStream = remoteStream;
@@ -729,6 +772,8 @@ export class CallFacade implements OnDestroy {
         }
     }
     private cleanup(): void {
+        this.camera.reset();
+        this.remoteCamera = undefined;
         const screenTracks = this.state.screenShareStream?.getTracks() || [];
         screenTracks.forEach(track => track.onended = null);
         this.stopStream(this.state.localStream);
