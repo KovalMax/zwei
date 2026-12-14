@@ -17,9 +17,9 @@ Use for non-trivial feature, behavior, or architecture planning where unresolved
 
 ## Domain and decision records
 
-- Keep `GLOSSARY.md` for concise agreed domain terms only. Create/update it lazily when a reusable term is introduced or clarified; do not add implementation notes.
+- Update the domain terms or component ownership map in `.local/GLOSSARY.md` when a reusable term or boundary is agreed. Keep implementation plans separate.
 - Record a consequential, hard-to-reverse decision in an ADR only when its rationale and alternatives will be useful. Store private ADRs under ignored `.local/adr/`; never add private decision history to tracked docs. Do not create an ADR merely to make a spec look complete.
-- Keep ordinary task decisions in the active `.local/plans/` feature plan and remove that plan after acceptance. Public domain terms may be documented in established tracked product docs when appropriate.
+- Keep ordinary task decisions in the active `.local/plans/` feature plan and remove that plan after acceptance.
 - No issue tracker, GitHub issue, commit, PR, or publication action is implied by this skill.
 
 ## Handoff
@@ -28,4 +28,4 @@ Involve PM, TL/architect, DBA, security, QA, or an implementation engineer only 
 
 ## Documentation policy
 
-Store every non-README guide, runbook, plan, spec, ADR, decision note, review, handoff, and other documentation only under ignored repository-root `.local/`. Keep only operational agent/skill workflow files in `.opencode/agents/` and `.opencode/skills/`; keep them procedural and point to `.local/` for all other documentation. Never store secrets in `.local/`.
+Follow the documentation policy in `AGENTS.md`. Read `.local/GLOSSARY.md` when available and use its terms in requirements, interfaces, UI copy, and reviews. In a fresh checkout, use the README and source until the private glossary is available. Store internal docs and artifacts under ignored `.local/`; never store secrets there.

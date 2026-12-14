@@ -75,9 +75,9 @@ Do not stop or remove the user's existing development stack unless the requested
 
 ## Documentation policy
 
-- Store every non-README guide, runbook, plan, spec, ADR, decision note, review, handoff, and other documentation only under repository-root `.local/`, preserving its relative path where useful. `.local/` is Git-ignored; never force-add or publish its contents.
-- Keep operational agent/skill workflow files in `.opencode/agents/` and `.opencode/skills/`; these are the only documentation exception. Keep them procedural and point them to `.local/` for all other documentation.
-- Do not create or maintain documentation under `docs/`, `protocol/`, `infrastructure/`, or other tracked paths. Update references that would otherwise point to moved docs.
+- Store internal Markdown and other internal documentation under repository-root `.local/`, including ADRs (`.local/adr/`), decisions, runbooks, specs, reviews, handoffs, and design briefs. This applies to internal docs named `README.md` too. Preserve relative paths where useful and update references when moving files. Never force-add or publish `.local/`.
+- Keep public project entry-point READMEs and operational workflow files (`AGENTS.md`, `.opencode/agents/`, `.opencode/skills/`) in place. Keep workflow files procedural and put supporting docs in `.local/`. Machine-readable contracts such as `protocol/websocket/v4.json` remain part of the codebase.
+- Read `.local/GLOSSARY.md` when available and use its terms in requirements, interfaces, UI copy, and reviews. Update it when an agreed term or ownership boundary changes. In a fresh checkout, use the public README and source until the private glossary is available.
 - Never store secrets or credentials in `.local/`. Keep one active feature plan only; remove it after acceptance and do not retain a project history ledger.
 
 ## Product and operational source of truth

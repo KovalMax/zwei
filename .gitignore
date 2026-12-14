@@ -4,7 +4,9 @@
 node_modules/
 e2e/test-results/
 infrastructure/e2e/test-results/
-.local/
+# Private project documentation and working artifacts.
+/.local/
+/.security-audit
 .playwright-mcp/
 
 # Keep project agent roles and skill guidance versioned despite global OpenCode ignores.
