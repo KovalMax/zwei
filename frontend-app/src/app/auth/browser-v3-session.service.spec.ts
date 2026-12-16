@@ -121,7 +121,7 @@ describe('BrowserV3SessionService (staged)', () => {
         http.expectNone(root + 'cookies/observe');
     });
 
-    it('uses the exact prior proof for refresh and keeps cleanup separate and confirmable', async () => {
+    it('uses the exact prior proof for refresh and remembers it after rotation', async () => {
         await signIn();
         const rotate = firstValueFrom(adapter.refresh(binding));
         const refreshFields = {...selectors, request_id: generation, cookie_name: cookieName};
@@ -130,12 +130,36 @@ describe('BrowserV3SessionService (staged)', () => {
         (await post('cookies/observe', {scope_id: scope, cookie_name: nextCookie})).flush({newly_observed: true});
         expect((await rotate).binding.cookieName).toBe(nextCookie);
         await expect(firstValueFrom(adapter.refresh(binding))).rejects.toMatchObject({kind: 'scope-changed'});
-        const cleanup = firstValueFrom(adapter.recoverCapacity(scope, cookieName));
+        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toEqual([cookieName]);
+    });
+
+    it('skips an unavailable revoked proof and retires enough other proofs before signing in once', async () => {
+        const unavailableCookie = '__Host-zwei_v3_refresh_22222222222222222222222222222222';
+        localStorage.setItem(sessionKey, JSON.stringify({
+            scopeId: scope, binding: null, pending: null, retiring: [unavailableCookie, cookieName, nextCookie],
+        }));
+        const result = firstValueFrom(adapter.login(login));
+        const rejectCapacity = async () => {
+            (await post('cookies/reserve', {...selectors, purpose: 'password'}))
+                .flush({reason: 'browser_cookie_capacity'}, {status: 431, statusText: 'Request Header Fields Too Large'});
+            http.expectNone(root + 'login');
+        };
+        await rejectCapacity();
+        for (const route of ['cookies/retire/confirm', 'cookies/retire', 'cookies/retire/expired']) {
+            (await post(route, {scope_id: scope, cookie_name: unavailableCookie}))
+                .flush({error: 'browser cookie operation not available'}, {status: 409, statusText: 'Conflict'});
+        }
         (await post('cookies/retire/confirm', {scope_id: scope, cookie_name: cookieName})).flush({}, {status: 409, statusText: 'Conflict'});
         (await post('cookies/retire', {scope_id: scope, cookie_name: cookieName})).flush({deadline});
         (await post('cookies/retire/confirm', {scope_id: scope, cookie_name: cookieName})).flush(null, {status: 204, statusText: 'No Content'});
-        await expect(cleanup).resolves.toBeUndefined();
-        await expect(firstValueFrom(adapter.recoverCapacity(scope, cookieName))).rejects.toMatchObject({kind: 'invalid-request'});
+        await rejectCapacity();
+        (await post('cookies/retire/confirm', {scope_id: scope, cookie_name: nextCookie})).flush(null, {status: 204, statusText: 'No Content'});
+        await reserve('password');
+        const issuedCookie = '__Host-zwei_v3_refresh_11111111111111111111111111111111';
+        (await post('login', {...selectors, email: login.email, password: login.password, device_id: login.deviceId})).flush(response(issuedCookie));
+        (await post('cookies/observe', {scope_id: scope, cookie_name: issuedCookie})).flush({newly_observed: true});
+        expect((await result).binding.cookieName).toBe(issuedCookie);
+        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toEqual([unavailableCookie]);
     });
 
     it('uses the original bound proof and request id to confirm a lost account logout', async () => {
@@ -226,7 +250,7 @@ describe('BrowserV3SessionService (staged)', () => {
         (await post('refresh', refreshFields)).flush(response(nextCookie));
         (await post('cookies/observe', {scope_id: scope, cookie_name: nextCookie})).flush({newly_observed: true});
         await expect(recover).resolves.toMatchObject({state: 'recovered', session: {binding: {...binding, cookieName: nextCookie}}});
-        expect(adapter.capacityRecoveryCandidates()).toEqual({scopeId: scope, cookieNames: [cookieName]});
+        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toEqual([cookieName]);
     });
 
     it('leaves the original recovery intent in place if its rotation cannot reserve capacity', async () => {

@@ -53,20 +53,6 @@ export class BrowserV3AuthFacade implements OnDestroy {
         return this.adapter.pendingPurpose();
     }
 
-    get capacityRecoveryAvailable(): boolean {
-        try { return !!this.adapter.capacityRecoveryCandidates()?.cookieNames.length; }
-        catch { return false; }
-    }
-
-    recoverCapacity(): Observable<void> {
-        return this.whenReady(() => {
-            const candidates = this.adapter.capacityRecoveryCandidates();
-            const name = candidates?.cookieNames[0];
-            if (!candidates || !name) throw new BrowserCookieLedgerError('invalid-request');
-            return this.adapter.recoverCapacity(candidates.scopeId, name);
-        });
-    }
-
     check(force = false): Observable<BrowserV3Readiness> {
         return defer(() => {
             if (this.capabilityCheck) return this.capabilityCheck;
