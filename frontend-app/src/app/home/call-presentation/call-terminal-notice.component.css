@@ -4,6 +4,9 @@
 .call-terminal-notice button:focus-visible { outline: 3px solid var(--zwei-focus); outline-offset: 2px; }
 .call-terminal-notice:has(.support-reference-manual) { display: grid; grid-template-columns: 20px minmax(0, 1fr); align-items: start; }
 .call-terminal-notice:has(.support-reference-manual) app-copy-support-reference { grid-column: 2; width: min(320px, 100%); }
+:host(.chat-terminal-notice) { display: block; align-self: center; flex: 0 0 auto; width: min(calc(100% - 40px), 1060px); margin-block: 12px; }
+:host(.chat-terminal-notice) .call-terminal-notice { width: 100%; margin: 0; }
+:host(.chat-terminal-notice) .call-terminal-message { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 600px) {
     .call-terminal-notice { display: grid; grid-template-columns: 20px minmax(0, 1fr); align-items: start; }
     .call-terminal-notice .call-terminal-message { min-width: 0; overflow-wrap: anywhere; }
@@ -11,6 +14,8 @@
     .call-terminal-notice > button { grid-column: 2; min-width: 0; width: 100%; }
     .call-terminal-notice app-copy-support-reference { display: block; }
     .call-terminal-notice > button { margin-left: 0; justify-self: start; }
+    :host(.chat-terminal-notice) .call-terminal-notice:not(:has(.support-reference-manual)) { display: flex; align-items: center; }
+    :host(.chat-terminal-notice) .call-terminal-notice:not(:has(.support-reference-manual)) app-copy-support-reference { flex: 0 0 auto; width: auto; }
 }
 :host-context(.light-theme) .call-terminal-notice.group-call-terminal { border-color: #cfd9e8; background: #e8f1fb; color: #172033; }
 :host-context(.light-theme) .call-terminal-notice.group-call-terminal zwei-icon { color: #2f6fae; }

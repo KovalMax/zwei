@@ -2302,7 +2302,7 @@ test('four group call participants can turn their cameras on independently', asy
   const contexts = await Promise.all(people.map((_, index) =>
     browser.newContext({viewport: index === 3 ? {width: 390, height: 844} : {width: 1440, height: 900}})));
   const pages = await Promise.all(contexts.map(context => context.newPage()));
-  const [owner, , , lateJoiner] = pages;
+  const [owner, , departing, lateJoiner] = pages;
   try {
     await Promise.all([owner, lateJoiner].map(page => installDeterministicGroupMedia(page, '#15803d')));
     for (const [index, person] of people.entries()) await register(pages[index], person.email, person.name);
@@ -2322,6 +2322,14 @@ test('four group call participants can turn their cameras on independently', asy
     await owner.getByRole('button', {name: 'Join or start group audio call'}).click();
     await owner.getByRole('button', {name: 'Turn camera on'}).click();
     await expectCameraFrame(owner, 'You');
+    const previewFits = await owner.locator('app-call-camera-tiles figure').first().evaluate(tile => {
+      const scroller = tile.closest('.group-call-content');
+      if (!scroller) return false;
+      const preview = tile.getBoundingClientRect();
+      const body = scroller.getBoundingClientRect();
+      return preview.top >= body.top && preview.bottom <= body.bottom;
+    });
+    expect(previewFits, 'The entire camera tile should fit above the group call controls').toBe(true);
     for (const page of pages.slice(1)) await page.getByRole('button', {name: 'Join call'}).click();
     await expectCameraFrame(lateJoiner, 'Camera A');
 
@@ -2344,12 +2352,42 @@ test('four group call participants can turn their cameras on independently', asy
       }
       await page.screenshot({path: testInfo.outputPath(`group-cameras-${artifact}.png`)});
     }
+    await departing.getByRole('button', {name: 'Leave call', exact: true}).click();
+    await expect(owner.locator('app-call-camera-tiles video')).toHaveCount(3);
     await owner.getByRole('button', {name: 'Present screen'}).click();
     const presentation = lateJoiner.locator('.group-presentation');
     await expect(presentation).toBeVisible({timeout: 10_000});
     await expect.poll(() => presentation.evaluate(element => (element as HTMLVideoElement).videoWidth), {timeout: 10_000}).toBeGreaterThan(0);
     await expectCameraFrame(lateJoiner, 'Camera A');
-    await lateJoiner.screenshot({path: testInfo.outputPath('group-cameras-and-presentation-mobile-light.png')});
+    for (const [page, artifact] of [[owner, 'desktop-dark'], [lateJoiner, 'mobile-light']] as const) {
+      await expect(page.locator('app-call-camera-tiles video')).toHaveCount(3);
+      const content = page.locator('.group-call-content');
+      await content.evaluate(element => { element.scrollTop = 0; });
+      const layout = await content.evaluate(element => {
+        const viewport = element.getBoundingClientRect();
+        const footer = element.closest('.group-call-card')?.querySelector('.zwei-call-frame-footer')?.getBoundingClientRect();
+        const media = Array.from(element.querySelectorAll('.group-call-presentation, app-call-camera-tiles figure'));
+        return {
+          mediaFits: media.length === 4 && media.every(tile => {
+            const rect = tile.getBoundingClientRect();
+            return rect.top >= viewport.top - 1 && rect.bottom <= viewport.bottom + 1 &&
+              rect.left >= viewport.left - 1 && rect.right <= viewport.right + 1;
+          }),
+          footerFits: !!footer && footer.top >= viewport.bottom - 1 && footer.bottom <= window.innerHeight,
+        };
+      });
+      expect(layout, artifact).toEqual({mediaFits: true, footerFits: true});
+      await page.screenshot({path: testInfo.outputPath(`three-group-cameras-and-presentation-${artifact}.png`)});
+      const quality = page.locator('.group-call-devices .call-quality-trigger');
+      await quality.scrollIntoViewIfNeeded();
+      const controlsFit = await quality.evaluate(control => {
+        const bounds = control.getBoundingClientRect();
+        const scroller = control.closest('.group-call-content')?.getBoundingClientRect();
+        return !!scroller && bounds.top >= scroller.top - 1 && bounds.bottom <= scroller.bottom + 1;
+      });
+      expect(controlsFit, `${artifact}: presentation quality remains reachable above the call actions`).toBe(true);
+      await page.screenshot({path: testInfo.outputPath(`three-group-cameras-and-presentation-${artifact}-settings.png`)});
+    }
     await owner.getByRole('button', {name: 'Turn camera off'}).click();
     await expect(lateJoiner.locator('app-call-camera-tiles').getByLabel('Camera A camera')).toHaveCount(0);
     await expect(presentation).toBeVisible();
@@ -2357,6 +2395,16 @@ test('four group call participants can turn their cameras on independently', asy
     await assertGroupCallAudioConnected(lateJoiner);
     await owner.getByRole('button', {name: 'End group call for everyone'}).click();
     await expect(lateJoiner.locator('app-call-camera-tiles video')).toHaveCount(0);
+    const terminalNotice = owner.locator('.chat-terminal-notice');
+    await expect(terminalNotice).toContainText('Group call ended.');
+    const aligned = await terminalNotice.evaluate(notice => {
+      const composer = document.querySelector('.composer');
+      if (!composer) return false;
+      const banner = notice.getBoundingClientRect();
+      const input = composer.getBoundingClientRect();
+      return Math.abs(banner.left - input.left) <= 1 && Math.abs(banner.right - input.right) <= 1;
+    });
+    expect(aligned, 'The ended banner should align with the message composer').toBe(true);
   } finally {
     await Promise.allSettled(contexts.map(context => context.close()));
   }
