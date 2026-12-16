@@ -33,7 +33,6 @@ export class LoginComponent implements OnInit, OnDestroy {
     public get requiresExplicitSession() { return this.client.requiresExplicitSession; }
     public get maintenance(): boolean { return this.client.maintenance; }
     public get pendingSession(): boolean { return this.client.pendingSession; }
-    public get capacityRecoveryAvailable(): boolean { return this.client.capacityRecoveryAvailable; }
     public verificationRecoveryError = '';
     public verificationRecovered = '';
     public logoutRecoveryError = false;
@@ -215,19 +214,6 @@ export class LoginComponent implements OnInit, OnDestroy {
         });
     }
 
-    public reclaimCapacity(): void {
-        if (!this.capacityRecoveryAvailable || this.maintenance || this.isLoading) return;
-        this.isLoading = true;
-        this.errorMessage = '';
-        this.client.recoverCapacity().pipe(takeUntil(this.destroyed), finalize(() => {
-            this.isLoading = false;
-            this.changeDetector.markForCheck();
-        })).subscribe({
-            next: () => { this.verificationRecovered = 'Browser sign-in capacity was recovered. You can try again.'; },
-            error: () => this.showError('Capacity recovery could not be confirmed. No new sign-in was attempted.'),
-        });
-    }
-
     private finishVerificationRecovery(message: string): void {
         this.clearCode();
         this.mode = this.isAdminHost || this.codeAvailability !== 'enabled' ? 'password' : 'email';
@@ -267,17 +253,6 @@ export class LoginComponent implements OnInit, OnDestroy {
         })).subscribe({error: () => { this.logoutRecoveryError = true; }});
     }
 
-    public retryRestore(): void {
-        if (this.pendingVerification || this.pendingLogout || this.isLoading) return;
-        this.isLoading = true;
-        this.client.restore().pipe(finalize(() => {
-            this.isLoading = false;
-            this.changeDetector.markForCheck();
-        })).subscribe(token => {
-            if (token) void this.router.navigate([this.client.defaultAuthenticatedRoute()]);
-        });
-    }
-
     public get email() {
         return this.loginForm.controls.email;
     }
@@ -290,7 +265,7 @@ export class LoginComponent implements OnInit, OnDestroy {
         if (error instanceof AuthCookieLockUnavailableError) return error.message;
         if (error instanceof BrowserAuthMaintenanceError) return error.message;
         if (error instanceof BrowserCookieLedgerError && error.kind === 'capacity') {
-            return 'This browser has no available sign-in capacity. Try another browser or review your browser’s cookie settings.';
+            return 'We couldn’t sign you in on this device. Try again, or use another browser.';
         }
         if (typeof error === 'string') {
             return error;

@@ -183,11 +183,52 @@ async function capture(page: Page, info: TestInfo, name: string): Promise<void> 
   }
 }
 
+test('one sign-in action recovers multiple revoked cookies when the browser is full', async ({browser}, info) => {
+  const context = await newBrowserContext(browser, {viewport: {width: 390, height: 844}});
+  try {
+    const page = await context.newPage();
+    const retiring = ['1', '2'].map(value => `__Host-zwei_v3_refresh_${value.repeat(32)}`);
+    await page.addInitScript(({key, scopeId, bootstrapId, retiring}) => {
+      localStorage.setItem('zwei.auth.v3.bootstrap:https://auth.localhost', bootstrapId);
+      localStorage.setItem(key, JSON.stringify({scopeId, binding: null, pending: null, retiring}));
+    }, {key: testIntentKey, scopeId: testScopeId, bootstrapId: testBootstrapId, retiring});
+    const attempts: string[] = [];
+    const headers = {'access-control-allow-origin': chat, 'access-control-allow-credentials': 'true'};
+    await page.route('**/api/auth/v3/login/code/availability', route => route.fulfill({json: {enabled: false}}));
+    await page.route('**/api/auth/v3/cookies/reserve', route => {
+      if (route.request().method() === 'OPTIONS') return route.fallback();
+      attempts.push('reserve');
+      if (attempts.length < 5) return route.fulfill({status: 431, headers, json: {reason: 'browser_cookie_capacity'}});
+      return route.fallback();
+    });
+    await page.route('**/api/auth/v3/cookies/retire/confirm', route => {
+      if (route.request().method() === 'OPTIONS') return route.fallback();
+      attempts.push(route.request().postDataJSON().cookie_name);
+      return route.fallback();
+    });
+    await page.route('**/api/auth/v3/login', route => {
+      attempts.push('login');
+      return route.fulfill({status: 401, headers, json: {error: 'invalid credentials'}});
+    });
+
+    await page.goto(`${chat}/login`);
+    await expect(page.getByRole('button', {name: /recover sign-in capacity|retry session/i})).toHaveCount(0);
+    await page.getByLabel('Email address').fill('person@example.test');
+    await page.getByLabel('Password').fill('Password123!');
+    await page.getByRole('button', {name: 'Sign in', exact: true}).click();
+    await expect(page.locator('.auth-request-error [role="alert"]')).toContainText('Email or password is incorrect.');
+    expect(attempts).toEqual(['reserve', retiring[0], 'reserve', retiring[1], 'reserve', 'login']);
+    await capture(page, info, 'sign-in-after-capacity-recovery');
+  } finally {
+    await context.close();
+  }
+});
+
 for (const theme of ['light', 'dark']) for (const viewport of viewports) {
   for (const failure of [
     {status: 409, reason: 'client_upgrade_required', text: 'app needs an update', verificationText: 'app needs an update'},
     {status: 409, reason: 'browser_cookie_ledger_capacity', text: 'clearing cookies or using another browser will not resolve it', verificationText: 'configured browser-session capacity'},
-    {status: 431, reason: 'browser_cookie_capacity', text: 'no available sign-in capacity', verificationText: 'temporarily unavailable'},
+    {status: 431, reason: 'browser_cookie_capacity', text: 'sign you in on this device', verificationText: 'temporarily unavailable'},
   ]) {
     test(`independent session ${failure.reason} warnings ${theme} ${viewport.width}`, async ({browser}, info) => {
       const routes = async (page: Page) => {
@@ -231,6 +272,7 @@ for (const theme of ['light', 'dark']) for (const viewport of viewports) {
         await page.getByLabel('Password').fill('Password123!');
         await page.getByRole('button', {name: 'Sign in', exact: true}).click();
         await expect(page.locator('.auth-request-error [role="alert"]')).toContainText(failure.text, {ignoreCase: true});
+        await expect(page.getByRole('button', {name: /recover sign-in capacity|retry session/i})).toHaveCount(0);
         await capture(page, info, `password-${failure.status}`);
       } finally { await passwordFlow.context.close(); }
 

@@ -48,7 +48,6 @@ export class AuthService {
     get pendingSession(): boolean { return !!this.browser.pendingPurpose && this.browser.pendingPurpose !== 'logout' && this.browser.pendingPurpose !== 'otp'; }
     get requiresExplicitSession(): boolean { return false; }
     get maintenance(): boolean { return this.browser.maintenance; }
-    get capacityRecoveryAvailable(): boolean { return this.browser.capacityRecoveryAvailable; }
 
     login(input: Login): Observable<Token> {
         return this.browser.login({
@@ -93,7 +92,6 @@ export class AuthService {
     retryPendingLogout(): Observable<void> { return this.browser.retryLogout(); }
     recoverPendingVerification(): Observable<VerificationRecoveryOutcome> { return this.browser.recoverOtp(); }
     recoverPendingSession(): Observable<Token | null> { return this.browser.recoverSession(); }
-    recoverCapacity(): Observable<void> { return this.browser.recoverCapacity(); }
 
     profile(): Observable<Profile> { return this.http.get<Profile>(this.host.authEndpoint('profile')); }
     updateProfile(update: ProfileUpdate): Observable<Profile> {

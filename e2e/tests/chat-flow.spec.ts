@@ -5368,7 +5368,11 @@ test('message push click selects an authorized conversation and highlights the t
     await recipient.reload();
     expect((await failedRefresh).status()).toBe(503);
     await expect(recipient).toHaveURL(/\/login$/);
-    await expect(recipient.getByRole('alert')).toContainText("We couldn't restore your session");
+    // The failed response doesn't prove the rotation didn't commit. Keep
+    // confirmation available without offering a second, independent sign-in.
+    await expect(recipient.getByRole('button', {name: 'Check sign-in'})).toBeVisible();
+    await expect(recipient.getByLabel('Email address')).toHaveCount(0);
+    await expect(recipient.getByRole('button', {name: /recover sign-in capacity|retry session/i})).toHaveCount(0);
     const failedRefreshURL = recipient.url();
     const failedRefreshClients = await dispatchServiceWorkerNotificationClick(recipient, {kind: 'message', conversation_id: conversation.id, message_id: target.id});
     expect(failedRefreshClients.clients).toBeGreaterThan(0);

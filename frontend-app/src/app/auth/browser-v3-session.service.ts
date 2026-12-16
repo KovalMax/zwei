@@ -1,6 +1,6 @@
 import {HttpErrorResponse} from '@angular/common/http';
 import {Injectable, inject} from '@angular/core';
-import {Observable, catchError, map, of, shareReplay, switchMap} from 'rxjs';
+import {Observable, catchError, defer, map, of, shareReplay, switchMap} from 'rxjs';
 import {field} from './browser-cookie-ledger.mapper';
 import {BrowserCookieLedgerError, BrowserCookieReservation} from './browser-cookie-ledger.model';
 import {BrowserCookieLedgerService, SelectedBrowserCookieScope} from './browser-cookie-ledger.service';
@@ -194,48 +194,35 @@ export class BrowserV3SessionService {
         }));
     }
 
-    capacityRecoveryCandidates(): {scopeId: string; cookieNames: readonly string[]} | null {
-        const {scopeId, retiring} = this.readIntent().current;
-        return scopeId === null ? null : {scopeId, cookieNames: retiring};
-    }
-
-    /** Only previously revoked, explicitly selected proofs are eligible. No automatic replay of issuance. */
-    recoverCapacity(scopeId: string, cookieName: string): Observable<void> {
-        return this.owned(interested => this.ledger.runLocked(select => {
-            const tx = this.readIntent();
-            if (tx.current.scopeId !== scopeId || !tx.current.retiring.includes(cookieName)) {
-                throw new BrowserCookieLedgerError('invalid-request');
-            }
-            return select(scopeId).pipe(switchMap(scope => {
+    private retireRevokedProof(scope: SelectedBrowserCookieScope, tx: BrowserV3IntentTransaction, cookieName: string, interested: () => boolean): Observable<void> {
+        this.assertInterested(interested);
+        tx.assertCurrent();
+        return scope.confirmRetirement(cookieName).pipe(
+            catchError(error => {
                 this.assertInterested(interested);
                 tx.assertCurrent();
-                return scope.confirmRetirement(cookieName).pipe(
-                    catchError(error => {
+                // The server sends a receipt only if the exact revoked proof is present.
+                if (!(error instanceof HttpErrorResponse) || error.status !== 409) throw error;
+                return scope.retire(cookieName).pipe(
+                    map(() => true),
+                    catchError(retireError => {
                         this.assertInterested(interested);
                         tx.assertCurrent();
-                        // The first confirmation may find no receipt. The server
-                        // will send it only if the original exact proof is still present.
-                        if (!(error instanceof HttpErrorResponse) || error.status !== 409) throw error;
-                        return scope.retire(cookieName).pipe(
-                            map(() => true),
-                            catchError(retireError => {
-                                this.assertInterested(interested);
-                                tx.assertCurrent();
-                                if (!(retireError instanceof HttpErrorResponse) || retireError.status !== 409) throw retireError;
-                                return scope.recoverExpiredProof(cookieName).pipe(map(() => false));
-                            }),
-                            switchMap(needsConfirmation => {
-                            tx.assertCurrent();
-                            return needsConfirmation ? scope.confirmRetirement(cookieName) : of(undefined);
-                        }));
+                        if (!(retireError instanceof HttpErrorResponse) || retireError.status !== 409) throw retireError;
+                        return scope.recoverExpiredProof(cookieName).pipe(map(() => false));
                     }),
-                    map(() => {
-                        scope.assertCurrent();
-                        tx.write({...tx.current, retiring: tx.current.retiring.filter(name => name !== cookieName)});
+                    switchMap(needsConfirmation => {
+                        this.assertInterested(interested);
+                        tx.assertCurrent();
+                        return needsConfirmation ? scope.confirmRetirement(cookieName) : of(undefined);
                     }),
                 );
-            }));
-        }));
+            }),
+            map(() => {
+                scope.assertCurrent();
+                tx.write({...tx.current, retiring: tx.current.retiring.filter(name => name !== cookieName)});
+            }),
+        );
     }
 
     private issue(operation: Issuance, requestFields: () => Record<string, string>): Observable<BrowserV3Session> {
@@ -265,7 +252,28 @@ export class BrowserV3SessionService {
                     ? {...request, purpose: pending.purpose, cookieName: pending.source.cookieName}
                     : {...request, purpose: pending.purpose};
                 tx.write({...tx.current, scopeId: scope.id, pending});
-                return scope.reserve(reservation).pipe(
+                const candidates = tx.current.retiring.values();
+                const retireNext = (capacityError: BrowserCookieLedgerError): Observable<void> => defer(() => {
+                    const candidate = candidates.next();
+                    if (candidate.done) throw capacityError;
+                    return this.retireRevokedProof(scope, tx, candidate.value, interested).pipe(catchError(error => {
+                        // Keep unconfirmed entries, but let another revoked proof make room.
+                        if (error instanceof HttpErrorResponse && error.status === 409 &&
+                            field(error.error, 'error') === 'browser cookie operation not available') return retireNext(capacityError);
+                        throw error;
+                    }));
+                });
+                const reserve = (): Observable<unknown> => defer(() => {
+                    this.assertInterested(interested);
+                    tx.assertCurrent();
+                    return scope.reserve(reservation).pipe(catchError(error => {
+                        if ((purpose !== 'password' && purpose !== 'otp') ||
+                            !(error instanceof BrowserCookieLedgerError) || error.kind !== 'capacity') throw error;
+                        // Capacity is an explicit reservation rejection. No writer has run.
+                        return retireNext(error).pipe(switchMap(reserve));
+                    }));
+                });
+                return reserve().pipe(
                     catchError(error => {
                         // A reservation may have committed; its pending debit
                         // stays on the server. No session writer was dispatched.
