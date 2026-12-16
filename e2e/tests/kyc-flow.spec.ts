@@ -255,6 +255,7 @@ async function captureTableBounds(page: Page, testInfo: TestInfo, name: string):
   console.log(`KYC table end geometry (${name}): ${JSON.stringify(lastRowGeometry)}`);
   expect(lastRowGeometry.top, `${name} final row must be fully inside viewport`).toBeGreaterThanOrEqual(0);
   expect(lastRowGeometry.bottom, `${name} final row must be fully inside viewport`).toBeLessThanOrEqual(lastRowGeometry.viewportHeight);
+  expect(lastRowGeometry.tableBottom - lastRowGeometry.bottom, `${name} table should end just below the final row`).toBeLessThanOrEqual(20);
   expect(lastRowGeometry.headerTop, `${name} table header must remain in viewport`).toBeGreaterThanOrEqual(0);
   expect(lastRowGeometry.headerBottom, `${name} table header must remain in viewport`).toBeLessThanOrEqual(lastRowGeometry.viewportHeight);
   expect(lastRowGeometry.headerTop, `${name} sticky header must remain pinned to the table scrollport`).toBeGreaterThanOrEqual(lastRowGeometry.tableTop + lastRowGeometry.tableBorderTop - 1);

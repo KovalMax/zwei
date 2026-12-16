@@ -16,7 +16,7 @@
         </nav>
 
         <div *ngIf="isLoading" class="admin-loading"><app-loading-spinner></app-loading-spinner></div>
-        <app-notice *ngIf="activationFeedback" [kind]="activationFeedback.kind" [message]="activationFeedback.message" actionLabel="Close" (action)="activationFeedback = null"></app-notice>
+        <app-notice *ngIf="activationFeedback" class="activation-feedback" [kind]="activationFeedback.kind" [message]="activationFeedback.message" actionLabel="Close" (action)="activationFeedback = null"></app-notice>
 
         <section *ngIf="!isLoading && activeView === 'accounts'" aria-labelledby="accounts-title">
             <h2 id="accounts-title">Accounts</h2>

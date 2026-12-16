@@ -199,7 +199,7 @@ describe('GroupMemberListComponent', () => {
         expect(show).not.toHaveBeenCalled();
     });
 
-    it('re-enables the tooltip before a real hover after pointer movement clears scroll suppression', async () => {
+    it('re-enables the tooltip on pointer movement over the action even without a new mouseenter', async () => {
         component.members = [member];
         component.actionsForMember = () => [{ id: 'remove-member', label: 'Remove', ariaLabel: 'Remove Member', icon: 'badge' }];
         fixture.detectChanges();
@@ -212,12 +212,15 @@ describe('GroupMemberListComponent', () => {
 
         document.dispatchEvent(new PointerEvent('pointermove'));
         expect(component.isTooltipDisabled(tooltip)).toBe(false);
-        component.showTooltipOnHover(tooltip);
+        component.restoreHoverOnPointerMove(tooltip);
 
         expect(tooltip.disabled).toBe(false);
         await flushTooltipFrame();
         expect(show).toHaveBeenCalledTimes(1);
         expect(show).toHaveBeenCalledWith(0);
+        component.restoreHoverOnPointerMove(tooltip);
+        await flushTooltipFrame();
+        expect(show).toHaveBeenCalledTimes(1);
     });
 
     it('cancels a queued hover display when the component is destroyed', async () => {

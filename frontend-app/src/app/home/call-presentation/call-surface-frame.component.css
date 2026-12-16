@@ -27,3 +27,6 @@
     .zwei-call-frame-footer { padding: 16px 0 env(safe-area-inset-bottom); }
 }
 @media (max-width: 760px) and (max-height: 700px) { .zwei-call-frame { padding: 12px 16px; } .zwei-call-frame-footer { padding-top: 10px; } }
+
+/* Keep the end-call tooltip above the controls and outside the scrollable device settings. */
+.group-call-panel-full .zwei-call-frame-footer { padding-top: 34px; }

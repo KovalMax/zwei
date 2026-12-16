@@ -155,13 +155,9 @@ export class GroupMemberListComponent implements OnChanges {
         this.scheduleTooltipHide(tooltip);
     }
     public restoreHoverOnPointerMove(tooltip: MatTooltip): void {
-        if (!this.suppressHoverAfterScroll) return;
+        if (!this.suppressHoverAfterScroll && this.hoveredTooltip === tooltip) return;
         this.suppressHoverAfterScroll = false;
-        this.hoveredTooltip = tooltip;
-        this.activateTooltip(tooltip);
-        tooltip.disabled = this.awaitingScrollHideSettle;
-        this.changeDetector.markForCheck();
-        this.scheduleTooltipShow(tooltip, () => this.activeTooltip === tooltip && this.hoveredTooltip === tooltip && !this.suppressHoverAfterScroll);
+        this.showTooltipOnHover(tooltip);
     }
     public hideTooltips(): void {
         const hasTooltipLifecycleToSettle = this.awaitingScrollHideSettle || this.activeTooltip !== undefined ||

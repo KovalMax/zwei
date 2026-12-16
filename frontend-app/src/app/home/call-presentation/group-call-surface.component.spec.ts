@@ -145,7 +145,7 @@ describe('GroupCallSurfaceComponent', () => {
         expect(intents).toEqual([{type: 'stay'}, {type: 'end'}]);
     });
 
-    it('shows a compact header copy control for a server reference and omits it for older servers', () => {
+    it('shows a compact copy control for a server reference and omits it for older servers', () => {
         fixture.componentRef.setInput('state', {...activeState(), supportRef: 'group-ref-1'});
         fixture.componentRef.setInput('ongoing', true);
         fixture.detectChanges();
@@ -167,6 +167,55 @@ describe('GroupCallSurfaceComponent', () => {
         const footer = fixture.nativeElement.querySelector('.zwei-call-frame-footer') as HTMLElement | null;
         const support = footer?.querySelector('.group-call-support app-copy-support-reference');
         expect(support).not.toBeNull();
+    });
+
+    it('fits a complete camera tile above the controls in a short call panel', () => {
+        fixture.componentRef.setInput('state', {...activeState(), supportRef: 'group-ref-1'});
+        fixture.componentRef.setInput('ongoing', true);
+        fixture.componentRef.setInput('cameras', [{id: 'local', name: 'You', stream: new MediaStream()}]);
+        const host = fixture.nativeElement as HTMLElement;
+        Object.assign(host.style, {display: 'flex', width: '340px', height: '500px'});
+        fixture.detectChanges();
+
+        const tile = host.querySelector('app-call-camera-tiles figure')?.getBoundingClientRect();
+        const scrollport = host.querySelector('.group-call-content')?.getBoundingClientRect();
+        const footer = host.querySelector('.zwei-call-frame-footer')?.getBoundingClientRect();
+        expect(tile).toBeDefined();
+        expect(scrollport).toBeDefined();
+        expect(footer).toBeDefined();
+        if (!tile || !scrollport || !footer) return;
+        expect(tile.height).toBeGreaterThan(30);
+        expect(tile.top).toBeGreaterThanOrEqual(scrollport.top);
+        expect(tile.bottom).toBeLessThanOrEqual(footer.top);
+        const leave = host.querySelector('.group-call-leave')?.getBoundingClientRect();
+        const support = host.querySelector('.group-call-support')?.getBoundingClientRect();
+        expect(leave).toBeDefined();
+        expect(support).toBeDefined();
+        if (!leave || !support) return;
+        expect(Math.abs((leave.left + leave.right - footer.left - footer.right) / 2)).toBeLessThanOrEqual(1);
+        expect(support.bottom).toBeLessThanOrEqual(leave.top);
+    });
+
+    it('keeps three cameras and a shared screen inside the same short call panel', () => {
+        const stream = new MediaStream();
+        fixture.componentRef.setInput('state', {...activeState(), supportRef: 'group-ref-1', presentation: stream});
+        fixture.componentRef.setInput('ongoing', true);
+        fixture.componentRef.setInput('cameras', ['A', 'B', 'C'].map(name => ({id: name, name, stream})));
+        const host = fixture.nativeElement as HTMLElement;
+        Object.assign(host.style, {display: 'flex', width: '390px', height: '610px'});
+        fixture.detectChanges();
+
+        const scrollport = host.querySelector('.group-call-content')?.getBoundingClientRect();
+        expect(scrollport).toBeDefined();
+        if (!scrollport) return;
+        const media = [...host.querySelectorAll('.group-call-presentation, app-call-camera-tiles figure')];
+        expect(media).toHaveLength(4);
+        for (const tile of media) {
+            const bounds = tile.getBoundingClientRect();
+            expect(bounds.height).toBeGreaterThan(30);
+            expect(bounds.top).toBeGreaterThanOrEqual(scrollport.top);
+            expect(bounds.bottom).toBeLessThanOrEqual(scrollport.bottom + 1);
+        }
     });
 
     it('keeps Join and room End separate before a local participant joins', () => {
