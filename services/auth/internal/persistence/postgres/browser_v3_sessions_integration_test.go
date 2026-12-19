@@ -443,17 +443,22 @@ func TestBrowserV3SessionsFullSchema(t *testing.T) {
 		Email: typedTarget.UserID.String() + "@example.test", Password: rawPassword, DeviceID: typedTarget.ClientDeviceID,
 	}, "198.51.100.1")
 	expect(err, nil)
+	verifyCount(0, `SELECT count(*) FROM password_login_attempts`)
+	admit := func(source, email string) error {
+		_, err := attempts.Admit(ctx, source, email)
+		return err
+	}
 	for attempt := 0; attempt < 12; attempt++ {
-		expect(attempts.Admit(ctx, fmt.Sprintf("198.51.100.%d", attempt+20), "limited@example.test"), nil)
+		expect(admit(fmt.Sprintf("198.51.100.%d", attempt+20), "limited@example.test"), nil)
 	}
-	expect(attempts.Admit(ctx, "198.51.100.100", "limited@example.test"), application.ErrPasswordLoginLimited)
-	expect(attempts.Admit(ctx, "198.51.100.100", "other@example.test"), nil)
+	expect(admit("198.51.100.100", "limited@example.test"), application.ErrPasswordLoginLimited)
+	expect(admit("198.51.100.100", "other@example.test"), nil)
 	for attempt := 0; attempt < 30; attempt++ {
-		expect(attempts.Admit(ctx, "198.51.100.101", fmt.Sprintf("person-%d@example.test", attempt)), nil)
+		expect(admit("198.51.100.101", fmt.Sprintf("person-%d@example.test", attempt)), nil)
 	}
-	expect(attempts.Admit(ctx, "198.51.100.101", "other@example.test"), application.ErrPasswordLoginLimited)
+	expect(admit("198.51.100.101", "other@example.test"), application.ErrPasswordLoginLimited)
 	exec(`UPDATE password_login_attempts SET occurred_at=clock_timestamp()-interval '61 seconds'`)
-	expect(attempts.Admit(ctx, "198.51.100.101", "limited@example.test"), nil)
+	expect(admit("198.51.100.101", "limited@example.test"), nil)
 	identity, err := sharedauth.NewSessionValidator(db, signingKey).AuthenticateBearer(ctx, "Bearer "+login.Tokens.AccessToken)
 	if err != nil || identity.BrowserEpoch != sharedauth.BrowserEpochV3 || identity.BrowserID != typedRequest.Browser {
 		t.Fatalf("v3 access identity did not validate: %v", err)

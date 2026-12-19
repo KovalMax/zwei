@@ -39,7 +39,17 @@ func TestBrowserV3PasswordLoginChecksDummyHashAndAdmitsBeforeLookup(t *testing.T
 	if err := login(); !errors.Is(err, ErrCredentials) || hasher.hash != dummyPasswordHash {
 		t.Fatalf("account without a password did not perform a dummy comparison: %v", err)
 	}
+	if attempts.releases != 0 {
+		t.Fatal("an unsuccessful password check released its debit")
+	}
+
+	repo.account = user.User{ID: uuid.New(), PasswordHash: "stored", KYCStatus: user.KYCActive, EmailVerified: true}
+	if err := login(); !errors.Is(err, errPasswordWriter) || attempts.releases != 1 {
+		t.Fatalf("verified password did not release its own debit before issuance: %v", err)
+	}
 }
+
+var errPasswordWriter = errors.New("stop at the session writer")
 
 type passwordLoginRepository struct {
 	BrowserV3SessionRepository
@@ -59,6 +69,10 @@ func (r *passwordLoginRepository) FindUserByEmail(context.Context, string) (user
 	return r.account, nil
 }
 
+func (*passwordLoginRepository) CreateBrowserV3Session(context.Context, BrowserCookieScope, BrowserCookieRequest, BrowserV3PasswordTarget, BrowserV3Issue, func(user.Session) error) error {
+	return errPasswordWriter
+}
+
 type passwordLoginHasher struct {
 	PasswordHasher
 	hash string
@@ -72,9 +86,13 @@ func (h *passwordLoginHasher) Compare(hash, _ string) error {
 type passwordLoginAttempts struct {
 	source, email string
 	err           error
+	releases      int
 }
 
-func (a *passwordLoginAttempts) Admit(_ context.Context, source, email string) error {
+func (a *passwordLoginAttempts) Admit(_ context.Context, source, email string) (func(context.Context) error, error) {
 	a.source, a.email = source, email
-	return a.err
+	return func(context.Context) error {
+		a.releases++
+		return nil
+	}, a.err
 }

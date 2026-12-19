@@ -19,7 +19,7 @@ var ErrPasswordLoginLimited = errors.New("password sign-in temporarily limited")
 const dummyPasswordHash = "$2y$10$U./erSU4hG3UU25sCFGF0.SEhqxurOj9xsQXOSA6b8Zc/b9yXxtkC"
 
 type PasswordAttemptBudget interface {
-	Admit(context.Context, string, string) error
+	Admit(context.Context, string, string) (func(context.Context) error, error)
 }
 
 const BrowserV3RefreshPrefix = "__Host-zwei_v3_refresh_"
@@ -96,7 +96,8 @@ func (s *BrowserV3Sessions) Login(ctx context.Context, scope BrowserCookieScope,
 	if s.attempts == nil {
 		return BrowserV3SessionResult{}, ErrBrowserV3Inactive
 	}
-	if err := s.attempts.Admit(ctx, source, email); err != nil {
+	release, err := s.attempts.Admit(ctx, source, email)
+	if err != nil {
 		return BrowserV3SessionResult{}, err
 	}
 	account, err := s.repository.FindUserByEmail(ctx, email)
@@ -111,6 +112,9 @@ func (s *BrowserV3Sessions) Login(ctx context.Context, scope BrowserCookieScope,
 	if account.KYCStatus != user.KYCActive || !account.EmailVerified {
 		return BrowserV3SessionResult{}, ErrAccountInactive
 	}
+	// Keep failed and in-flight checks charged. A verified credential is not
+	// a guess; release only its own debit, never another request's failures.
+	_ = release(ctx)
 	target := BrowserV3PasswordTarget{account.ID, account.SessionVersion, account.PasswordHash, credentials.DeviceID, credentials.DeviceName}
 	return s.issue(ctx, request, func(ctx context.Context, result BrowserV3Issue, issue func(user.Session) error) error {
 		return s.repository.CreateBrowserV3Session(ctx, scope, request, target, result, issue)
