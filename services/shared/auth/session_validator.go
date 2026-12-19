@@ -9,6 +9,7 @@ import (
 )
 
 var ErrSessionInvalid = errors.New("invalid or revoked session")
+var ErrSessionUnavailable = errors.New("session validation unavailable")
 
 type sessionVersionReader interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
@@ -69,7 +70,10 @@ func (v *SessionValidator) Validate(ctx context.Context, identity Identity, requ
 	}
 	var active bool
 	err := v.reader.QueryRow(ctx, query+")", identity.UserID, identity.SessionVersion, identity.BrowserID, identity.BrowserGeneration, epoch).Scan(&active)
-	if err != nil || !active {
+	if err != nil {
+		return ErrSessionUnavailable
+	}
+	if !active {
 		return ErrSessionInvalid
 	}
 	return nil

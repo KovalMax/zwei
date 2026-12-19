@@ -121,16 +121,29 @@ describe('BrowserV3SessionService (staged)', () => {
         http.expectNone(root + 'cookies/observe');
     });
 
-    it('uses the exact prior proof for refresh and remembers it after rotation', async () => {
+    it('uses the latest proof for queued refreshes and recovers when the ledger reaches capacity', async () => {
         await signIn();
         const rotate = firstValueFrom(adapter.refresh(binding));
         const refreshFields = {...selectors, request_id: generation, cookie_name: cookieName};
         await reserve('rotation', refreshFields);
-        (await post('refresh', refreshFields)).flush(response(nextCookie));
+        const sent = await post('refresh', refreshFields);
+        expect(adapter.selectedBinding()).toEqual(binding);
+        const queued = firstValueFrom(adapter.refresh(binding));
+        sent.flush(response(nextCookie));
         (await post('cookies/observe', {scope_id: scope, cookie_name: nextCookie})).flush({newly_observed: true});
         expect((await rotate).binding.cookieName).toBe(nextCookie);
-        await expect(firstValueFrom(adapter.refresh(binding))).rejects.toMatchObject({kind: 'scope-changed'});
-        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toEqual([cookieName]);
+        const latestCookie = '__Host-zwei_v3_refresh_11111111111111111111111111111111';
+        const nextFields = {...refreshFields, cookie_name: nextCookie};
+        (await post('cookies/reserve', {...nextFields, purpose: 'rotation'}))
+            .flush({reason: 'browser_cookie_capacity'}, {status: 431, statusText: 'Request Header Fields Too Large'});
+        http.expectNone(root + 'refresh');
+        (await post('cookies/retire/confirm', {scope_id: scope, cookie_name: cookieName})).flush(null, {status: 204, statusText: 'No Content'});
+        await reserve('rotation', nextFields);
+        (await post('refresh', nextFields)).flush(response(latestCookie));
+        (await post('cookies/observe', {scope_id: scope, cookie_name: latestCookie})).flush({newly_observed: true});
+        expect((await queued).binding.cookieName).toBe(latestCookie);
+        await expect(firstValueFrom(adapter.refresh({...binding, generation: browserId}))).rejects.toMatchObject({kind: 'scope-changed'});
+        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toEqual([nextCookie]);
     });
 
     it('skips an unavailable revoked proof and retires enough other proofs before signing in once', async () => {

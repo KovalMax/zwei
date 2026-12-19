@@ -4,7 +4,7 @@ import {BehaviorSubject, Observable, Subject, catchError, defer, filter, finaliz
 import {AuthCookieLockUnavailableError} from './auth-cookie-lock.service';
 import {BrowserV3Readiness} from './browser-cookie-ledger.service';
 import {BrowserCookieLedgerError} from './browser-cookie-ledger.model';
-import {BrowserV3Binding, BrowserV3Invitation, BrowserV3Login, BrowserV3OtpChallenge, BrowserV3PendingRegistration, BrowserV3Session, BrowserV3Setup, sameV3Binding} from './browser-v3-session.mapper';
+import {BrowserV3Binding, BrowserV3Invitation, BrowserV3Login, BrowserV3OtpChallenge, BrowserV3PendingRegistration, BrowserV3Session, BrowserV3Setup, sameV3Binding, sameV3Session} from './browser-v3-session.mapper';
 import {BrowserV3SessionService} from './browser-v3-session.service';
 import {HostService} from './host.service';
 import type {Token} from './token';
@@ -74,8 +74,7 @@ export class BrowserV3AuthFacade implements OnDestroy {
     sessionIsCurrent(): boolean {
         if (!this.token.value || !this.ownedBinding) return false;
         const selected = this.adapter.selectedBinding();
-        if (selected === null && this.restoring) return false;
-        if (!sameV3Binding(selected, this.ownedBinding)) {
+        if (!sameV3Session(selected, this.ownedBinding)) {
             this.clear();
             return false;
         }
@@ -145,6 +144,7 @@ export class BrowserV3AuthFacade implements OnDestroy {
     restore(): Observable<Token | null> {
         return defer(() => {
             if (this.restoring) return this.restoring;
+            const restoreRevision = this.revision;
             this.restoring = this.check().pipe(switchMap(state => {
                 if (!state.ready || this.mustSignIn) return of(null);
                 const token = this.token.value;
@@ -158,8 +158,11 @@ export class BrowserV3AuthFacade implements OnDestroy {
                     return this.publish(session, false);
                 }));
             }), catchError(error => {
+                if (restoreRevision !== this.revision) return of(null);
                 this.restoreFailure = error instanceof AuthCookieLockUnavailableError ? 'lock-unavailable' : 'temporarily-unavailable';
-                this.clear(false);
+                const unavailable = error instanceof AuthCookieLockUnavailableError ||
+                    (error instanceof HttpErrorResponse && (error.status === 0 || error.status === 429 || error.status >= 500));
+                if (!unavailable) this.clear(false);
                 return of(null);
             }), finalize(() => this.restoring = undefined), shareReplay({bufferSize: 1, refCount: false}));
             return this.restoring;

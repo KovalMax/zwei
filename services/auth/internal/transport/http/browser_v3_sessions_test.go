@@ -123,6 +123,11 @@ func TestBrowserV3SessionRoutesIssueOnlyCommittedCookies(t *testing.T) {
 	if len(r.Result().Cookies()) != 0 {
 		t.Fatal("a rejected commit emitted a cookie")
 	}
+	sessions.err = application.ErrPasswordLoginLimited
+	r = browserV3TestHTTP(t, h, "login", login, 429, scopeCookie)
+	if r.Header().Get("Retry-After") != "60" || len(r.Result().Cookies()) != 0 {
+		t.Fatal("a limited password attempt must expose a retry interval without issuing a cookie")
+	}
 	sessions.err = nil
 	r = browserV3TestHTTP(t, h, "login", login, 200, scopeCookie)
 	prior := cookieEcho(t, r, 0)
@@ -204,8 +209,12 @@ func TestBrowserV3PasswordLoginDoesNotRevealAccountStatus(t *testing.T) {
 }
 
 func newTestBrowserV3Handler(ledger application.BrowserCookieLedger, sessions browserV3SessionUseCases) *browserV3Cookies {
+	ips, err := NewIPAllowlist("198.51.100.0/24", "10.1.0.0/24")
+	if err != nil {
+		panic(err)
+	}
 	return &browserV3Cookies{bindings: map[string]string{"auth.localhost": "https://chat.localhost"}, key: [32]byte{1},
-		ledger: ledger, sessions: sessions, active: func(context.Context) (bool, error) { return true, nil }}
+		base: &Handler{adminIPs: ips}, ledger: ledger, sessions: sessions, active: func(context.Context) (bool, error) { return true, nil }}
 }
 
 func browserV3TestHTTP(t *testing.T, h http.Handler, path, body string, status int, headers ...string) *httptest.ResponseRecorder {
@@ -213,6 +222,8 @@ func browserV3TestHTTP(t *testing.T, h http.Handler, path, body string, status i
 	r := httptest.NewRequest(http.MethodPost, "https://auth.localhost"+browserV3Prefix+path, strings.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Origin", "https://chat.localhost")
+	r.RemoteAddr = "10.1.0.1:12345"
+	r.Header.Set("X-Forwarded-For", "198.51.100.1")
 	for _, header := range headers {
 		r.Header.Add("Cookie", header)
 	}
@@ -294,7 +305,7 @@ type testV3SessionUseCases struct {
 	email   string
 }
 
-func (s *testV3SessionUseCases) Login(_ context.Context, _ application.BrowserCookieScope, request application.BrowserCookieRequest, credentials application.Credentials) (application.BrowserV3SessionResult, error) {
+func (s *testV3SessionUseCases) Login(_ context.Context, _ application.BrowserCookieScope, request application.BrowserCookieRequest, credentials application.Credentials, _ string) (application.BrowserV3SessionResult, error) {
 	s.email = credentials.Email
 	return s.respond(request)
 }

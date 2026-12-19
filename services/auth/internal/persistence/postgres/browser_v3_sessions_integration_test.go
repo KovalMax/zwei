@@ -21,6 +21,7 @@ import (
 
 	"github.com/KovalMax/zwei/services/auth/internal/application"
 	"github.com/KovalMax/zwei/services/auth/internal/domain/user"
+	"github.com/KovalMax/zwei/services/auth/internal/infrastructure/otp"
 	passwordinfra "github.com/KovalMax/zwei/services/auth/internal/infrastructure/password"
 	"github.com/KovalMax/zwei/services/auth/internal/infrastructure/token"
 	httptransport "github.com/KovalMax/zwei/services/auth/internal/transport/http"
@@ -434,11 +435,30 @@ func TestBrowserV3SessionsFullSchema(t *testing.T) {
 	exec(`UPDATE users SET password_hash=$2 WHERE id=$1`, typedTarget.UserID, hash)
 	reserve(typedScope, typedRequest)
 	signingKey := []byte("v3-test-only-signing-key-not-for-production")
-	sessions := application.NewBrowserV3Sessions(repo, hasher, token.NewJWTIssuer(signingKey), time.Minute, time.Hour)
+	keys, err := otp.NewBudgetKeys(make([]byte, 32))
+	expect(err, nil)
+	attempts := NewPasswordLoginBudget(repo, keys)
+	sessions := application.NewBrowserV3Sessions(repo, hasher, token.NewJWTIssuer(signingKey), time.Minute, time.Hour, attempts)
 	login, err := sessions.Login(ctx, typedScope, typedRequest, application.Credentials{
 		Email: typedTarget.UserID.String() + "@example.test", Password: rawPassword, DeviceID: typedTarget.ClientDeviceID,
-	})
+	}, "198.51.100.1")
 	expect(err, nil)
+	verifyCount(0, `SELECT count(*) FROM password_login_attempts`)
+	admit := func(source, email string) error {
+		_, err := attempts.Admit(ctx, source, email)
+		return err
+	}
+	for attempt := 0; attempt < 12; attempt++ {
+		expect(admit(fmt.Sprintf("198.51.100.%d", attempt+20), "limited@example.test"), nil)
+	}
+	expect(admit("198.51.100.100", "limited@example.test"), application.ErrPasswordLoginLimited)
+	expect(admit("198.51.100.100", "other@example.test"), nil)
+	for attempt := 0; attempt < 30; attempt++ {
+		expect(admit("198.51.100.101", fmt.Sprintf("person-%d@example.test", attempt)), nil)
+	}
+	expect(admit("198.51.100.101", "other@example.test"), application.ErrPasswordLoginLimited)
+	exec(`UPDATE password_login_attempts SET occurred_at=clock_timestamp()-interval '61 seconds'`)
+	expect(admit("198.51.100.101", "limited@example.test"), nil)
 	identity, err := sharedauth.NewSessionValidator(db, signingKey).AuthenticateBearer(ctx, "Bearer "+login.Tokens.AccessToken)
 	if err != nil || identity.BrowserEpoch != sharedauth.BrowserEpochV3 || identity.BrowserID != typedRequest.Browser {
 		t.Fatalf("v3 access identity did not validate: %v", err)

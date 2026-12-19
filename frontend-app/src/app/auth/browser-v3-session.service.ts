@@ -8,7 +8,7 @@ import {BrowserV3IntentTransaction, PendingIssuance} from './browser-v3-session-
 import {
     BrowserV3Binding, BrowserV3Invitation, BrowserV3Login, BrowserV3OtpChallenge, BrowserV3OtpRequest, BrowserV3OtpVerification, BrowserV3PendingRegistration,
     BrowserV3RequestSelectors, BrowserV3Session, BrowserV3Setup, invitationFields, loginFields, mapBrowserV3OtpChallenge,
-    mapBrowserV3Session, otpFields, otpRecoveryFields, otpRequestFields, pendingRegistrationFields, sameV3Binding, selectorsFields, setupFields,
+    mapBrowserV3Session, otpFields, otpRecoveryFields, otpRequestFields, pendingRegistrationFields, sameV3Session, selectorsFields, setupFields,
 } from './browser-v3-session.mapper';
 import {HostService} from './host.service';
 
@@ -50,11 +50,11 @@ export class BrowserV3SessionService {
         } catch { return null; }
     }
 
-    /** A selector, not evidence of an authenticated session. Never discover ambient cookies. */
+    /** Rotation keeps the session identity; writers must resolve the current proof under the lock. */
     selectedBinding(): BrowserV3Binding | null {
         try {
             const intent = this.readIntent().current;
-            return intent.pending ? null : intent.binding;
+            return intent.pending && intent.pending.purpose !== 'rotation' ? null : intent.binding;
         } catch { return null; }
     }
 
@@ -166,11 +166,12 @@ export class BrowserV3SessionService {
     }
 
     /** Call only in response to the user's explicit account-wide logout intent. */
-    logoutAccount(binding: BrowserV3Binding): Observable<void> {
+    logoutAccount(owned: BrowserV3Binding): Observable<void> {
         return this.owned(interested => this.ledger.runLocked(select => {
             const tx = this.readIntent();
             this.assertIdle(tx);
-            if (!sameV3Binding(tx.current.binding, binding)) throw new BrowserCookieLedgerError('scope-changed');
+            const binding = tx.current.binding;
+            if (!sameV3Session(binding, owned)) throw new BrowserCookieLedgerError('scope-changed');
             return select(binding.scopeId).pipe(switchMap(scope => {
                 this.assertInterested(interested);
                 scope.assertCurrent();
@@ -228,7 +229,6 @@ export class BrowserV3SessionService {
     private issue(operation: Issuance, requestFields: () => Record<string, string>): Observable<BrowserV3Session> {
         return this.owned(interested => this.ledger.runLocked(select => {
             const {purpose} = operation;
-            const prior = operation.purpose === 'rotation' ? operation.prior : undefined;
             this.assertInterested(interested);
             if ((purpose === 'invitation' || purpose === 'setup' || purpose === 'otp') && this.host.isAdminHost()) {
                 throw new BrowserCookieLedgerError('invalid-request');
@@ -236,18 +236,27 @@ export class BrowserV3SessionService {
             const fields = requestFields();
             const tx = this.readIntent();
             this.assertIdle(tx);
-            if (prior && !sameV3Binding(tx.current.binding, prior)) throw new BrowserCookieLedgerError('scope-changed');
+            let prior: BrowserV3Binding | undefined;
+            if (operation.purpose === 'rotation') {
+                if (!sameV3Session(tx.current.binding, operation.prior)) throw new BrowserCookieLedgerError('scope-changed');
+                prior = tx.current.binding;
+            }
             const scopeId = operation.purpose === 'otp' ? operation.challenge.scopeId : tx.current.scopeId ?? undefined;
             if (tx.current.scopeId !== null && tx.current.scopeId !== scopeId) throw new BrowserCookieLedgerError('scope-changed');
             return select(scopeId).pipe(switchMap(scope => {
                 this.assertInterested(interested);
                 scope.assertCurrent();
+                tx.assertCurrent();
                 const request = this.createRequest(prior);
-                const pending: PendingIssuance = operation.purpose === 'rotation'
-                    ? {...request, purpose: 'rotation', phase: 'reserving', source: {subject: operation.prior.subject, cookieName: operation.prior.cookieName}}
-                    : operation.purpose === 'otp'
-                        ? {...request, purpose: 'otp', phase: 'reserving', challengeId: operation.challenge.challengeId, deviceId: operation.challenge.deviceId}
-                        : {...request, purpose: operation.purpose, phase: 'reserving'};
+                let pending: PendingIssuance;
+                if (operation.purpose === 'rotation') {
+                    if (!prior) throw new BrowserCookieLedgerError('scope-changed');
+                    pending = {...request, purpose: 'rotation', phase: 'reserving', source: {subject: prior.subject, cookieName: prior.cookieName}};
+                } else if (operation.purpose === 'otp') {
+                    pending = {...request, purpose: 'otp', phase: 'reserving', challengeId: operation.challenge.challengeId, deviceId: operation.challenge.deviceId};
+                } else {
+                    pending = {...request, purpose: operation.purpose, phase: 'reserving'};
+                }
                 const reservation: BrowserCookieReservation = pending.purpose === 'rotation'
                     ? {...request, purpose: pending.purpose, cookieName: pending.source.cookieName}
                     : {...request, purpose: pending.purpose};
@@ -267,7 +276,7 @@ export class BrowserV3SessionService {
                     this.assertInterested(interested);
                     tx.assertCurrent();
                     return scope.reserve(reservation).pipe(catchError(error => {
-                        if ((purpose !== 'password' && purpose !== 'otp') ||
+                        if ((purpose !== 'password' && purpose !== 'otp' && purpose !== 'rotation') ||
                             !(error instanceof BrowserCookieLedgerError) || error.kind !== 'capacity') throw error;
                         // Capacity is an explicit reservation rejection. No writer has run.
                         return retireNext(error).pipe(switchMap(reserve));
@@ -394,7 +403,8 @@ function knownWriterRejection(error: unknown, purpose: Writer): boolean {
     switch (purpose) {
         case 'password':
             return (error.status === 401 && message === 'invalid credentials') ||
-                (error.status === 403 && message === 'account is not active');
+                (error.status === 403 && message === 'account is not active') ||
+                (error.status === 429 && message === 'password sign-in temporarily limited');
         case 'setup':
         case 'invitation':
             return (error.status === 400 && message === 'invalid or expired enrollment link') ||

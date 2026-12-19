@@ -579,6 +579,10 @@ func browserV3Error(w http.ResponseWriter, err error) {
 		errorJSON(w, http.StatusUnauthorized, "invalid credentials")
 	case errors.Is(err, application.ErrAccountInactive):
 		errorJSON(w, http.StatusForbidden, "account is not active")
+	case errors.Is(err, application.ErrPasswordLoginLimited):
+		w.Header().Set("Retry-After", "60")
+		w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
+		errorJSON(w, http.StatusTooManyRequests, "password sign-in temporarily limited")
 	case errors.Is(err, application.ErrBrowserCookieCapacity):
 		runtime.WriteJSON(w, http.StatusRequestHeaderFieldsTooLarge, map[string]string{"error": "browser cookie capacity", "reason": "browser_cookie_capacity"})
 	case errors.Is(err, application.ErrBrowserCookieLedgerCapacity):

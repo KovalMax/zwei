@@ -12,7 +12,7 @@ import (
 )
 
 type browserV3SessionUseCases interface {
-	Login(context.Context, application.BrowserCookieScope, application.BrowserCookieRequest, application.Credentials) (application.BrowserV3SessionResult, error)
+	Login(context.Context, application.BrowserCookieScope, application.BrowserCookieRequest, application.Credentials, string) (application.BrowserV3SessionResult, error)
 	Rotate(context.Context, application.BrowserCookieScope, application.BrowserCookieRequest) (application.BrowserV3SessionResult, error)
 }
 
@@ -58,9 +58,17 @@ func (h *browserV3Cookies) passwordLogin(w http.ResponseWriter, r *http.Request,
 		if err != nil {
 			return err
 		}
+		if h.base == nil {
+			return application.ErrBrowserV3Inactive
+		}
+		source, trusted := loginOTPClientSource(h.base.adminIPs, r)
+		if !trusted {
+			errorJSON(w, http.StatusForbidden, "client source unavailable")
+			return nil
+		}
 		result, err := h.sessions.Login(r.Context(), scope, request, application.Credentials{
 			Email: fields["email"], Password: fields["password"], DeviceID: fields["device_id"], DeviceName: fields["device_name"],
-		})
+		}, source)
 		if err != nil {
 			// Account eligibility remains a typed application outcome, but
 			// password login must not reveal whether the account exists.

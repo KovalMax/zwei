@@ -187,7 +187,7 @@ func (f v3FlowFixture) otp(active, fenceBeforeCommit bool) {
 	source := "192.0.2.1"
 	sourceKey, err := crypto.Source(source)
 	f.expects(err, nil)
-	recovery := application.NewBrowserV3Sessions(repo, nil, nil, time.Minute, time.Hour)
+	recovery := application.NewBrowserV3Sessions(repo, nil, nil, time.Minute, time.Hour, nil)
 	p := application.RedeemLoginOTPParams{
 		ChallengeID: challenge[:], ProofHash: proof[:], Verifier: verifier[:], SourceKey: sourceKey[:],
 		ClientDeviceID: target.ClientDeviceID, Browser: q.Browser, Generation: q.Generation,

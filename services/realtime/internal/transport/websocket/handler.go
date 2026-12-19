@@ -71,6 +71,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer h.active.Done()
 	identity, err := h.authenticate(r.Context(), r.URL.Query().Get("ticket"))
 	if err != nil {
+		if errors.Is(err, sharedauth.ErrSessionUnavailable) {
+			http.Error(w, "session validation unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}

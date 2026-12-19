@@ -189,9 +189,8 @@ func (h *Handler) pushSubscriptionError(w http.ResponseWriter, err error) {
 }
 
 func (h *Handler) websocketTicket(w http.ResponseWriter, r *http.Request) {
-	identity, err := h.sessions.AuthenticateBearer(r.Context(), r.Header.Get("Authorization"))
-	if err != nil || identity.DeviceID == "" {
-		errorJSON(w, http.StatusUnauthorized, "session revoked")
+	identity, ok := h.authenticatedIdentity(w, r)
+	if !ok {
 		return
 	}
 	ticket, err := h.auth.WebSocketTicket(identity)
@@ -259,8 +258,7 @@ func (h *Handler) giphyKey(w http.ResponseWriter, r *http.Request) {
 	if !h.authHostAllowed(w, r) {
 		return
 	}
-	if _, err := h.sessions.AuthenticateBearer(r.Context(), r.Header.Get("Authorization")); err != nil {
-		errorJSON(w, http.StatusUnauthorized, "invalid access token")
+	if _, ok := h.bearerIdentity(w, r); !ok {
 		return
 	}
 	enabled, err := h.auth.MediaPolicy(r.Context())
@@ -327,18 +325,26 @@ func (h *Handler) updateAdminGiphy(w http.ResponseWriter, r *http.Request) {
 	runtime.WriteJSON(w, http.StatusOK, map[string]bool{"enabled": enabled})
 }
 func (h *Handler) userID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+	identity, ok := h.bearerIdentity(w, r)
+	return identity.UserID, ok
+}
+
+func (h *Handler) bearerIdentity(w http.ResponseWriter, r *http.Request) (sharedauth.Identity, bool) {
 	identity, err := h.sessions.AuthenticateBearer(r.Context(), r.Header.Get("Authorization"))
 	if err != nil {
-		errorJSON(w, http.StatusUnauthorized, "invalid access token")
-		return uuid.Nil, false
+		if errors.Is(err, sharedauth.ErrSessionUnavailable) {
+			errorJSON(w, http.StatusServiceUnavailable, "session validation unavailable")
+		} else {
+			errorJSON(w, http.StatusUnauthorized, "invalid access token")
+		}
+		return sharedauth.Identity{}, false
 	}
-	return identity.UserID, true
+	return identity, true
 }
 
 func (h *Handler) authenticatedIdentity(w http.ResponseWriter, r *http.Request) (sharedauth.Identity, bool) {
-	identity, err := h.sessions.AuthenticateBearer(r.Context(), r.Header.Get("Authorization"))
-	if err != nil {
-		errorJSON(w, http.StatusUnauthorized, "invalid access token")
+	identity, ok := h.bearerIdentity(w, r)
+	if !ok {
 		return sharedauth.Identity{}, false
 	}
 	if identity.DeviceID == "" || identity.SessionVersion <= 0 {
@@ -353,9 +359,8 @@ func (h *Handler) adminID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bo
 		errorJSON(w, http.StatusForbidden, "admin access denied")
 		return uuid.Nil, false
 	}
-	identity, err := h.sessions.AuthenticateBearer(r.Context(), r.Header.Get("Authorization"))
-	if err != nil {
-		errorJSON(w, http.StatusUnauthorized, "invalid access token")
+	identity, ok := h.bearerIdentity(w, r)
+	if !ok {
 		return uuid.Nil, false
 	}
 	isAdmin, err := h.admins.IsAdmin(r.Context(), identity.UserID)

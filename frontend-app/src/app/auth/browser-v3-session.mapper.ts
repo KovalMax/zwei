@@ -124,8 +124,12 @@ export function readV3Binding(value: unknown): BrowserV3Binding {
 }
 
 export function sameV3Binding(a: BrowserV3Binding | null, b: BrowserV3Binding): boolean {
+    return sameV3Session(a, b) && a.cookieName === b.cookieName;
+}
+
+export function sameV3Session(a: BrowserV3Binding | null, b: BrowserV3Binding): a is BrowserV3Binding {
     return a !== null && a.scopeId === b.scopeId && a.browserId === b.browserId && a.generation === b.generation &&
-        a.subject === b.subject && a.cookieName === b.cookieName;
+        a.subject === b.subject;
 }
 
 export function mapBrowserV3Session(

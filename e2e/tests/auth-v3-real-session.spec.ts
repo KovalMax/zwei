@@ -91,15 +91,27 @@ test('real HTTPS v3 password and OTP sessions rotate, restore, and revoke', asyn
   expect((await passwordLogin).status()).toBe(200);
   await expect(page).toHaveURL(/\/home$/);
 
-  const refresh = page.waitForResponse(response =>
+  const secondTab = await page.context().newPage();
+  const refresh = secondTab.waitForResponse(response =>
     new URL(response.url()).origin === auth &&
     new URL(response.url()).pathname === '/api/auth/v3/refresh' && response.request().method() === 'POST');
-  await page.reload();
+  await secondTab.goto(`${chat}/home`);
   expect((await refresh).status()).toBe(200);
+  await expect(secondTab.getByRole('button', {name: 'Account menu'})).toBeVisible();
   await expect(page.getByRole('button', {name: 'Account menu'})).toBeVisible();
   expect((await page.context().cookies(auth)).some(cookie =>
     cookie.name.startsWith('__Host-zwei_v3_refresh_') && cookie.httpOnly && cookie.secure)).toBe(true);
+  for (let renewal = 0; renewal < 8; renewal++) {
+    const refreshed = secondTab.waitForResponse(response =>
+      new URL(response.url()).origin === auth &&
+      new URL(response.url()).pathname === '/api/auth/v3/refresh' && response.request().method() === 'POST');
+    await secondTab.reload();
+    expect((await refreshed).status()).toBe(200);
+    await expect(secondTab.getByRole('button', {name: 'Account menu'})).toBeVisible();
+  }
   await logout();
+  await expect(secondTab.getByRole('button', {name: 'Account menu'})).toBeHidden();
+  await secondTab.close();
 
   await page.getByLabel('Email address').fill(email);
   await expect(page.getByRole('button', {name: 'Send sign-in code'})).toBeVisible();

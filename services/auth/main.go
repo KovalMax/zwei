@@ -136,7 +136,8 @@ func main() {
 		registration := application.NewBrowserRegistration(authService, nil, nil)
 		registration.SetPasswordSetupEmail(emailSender, cfg.ActivationURL)
 		browserV3 = &httptransport.BrowserV3Runtime{
-			Sessions:     application.NewBrowserV3Sessions(repository, passwords, issuer, cfg.AccessLifetime, cfg.RefreshLifetime),
+			Sessions: application.NewBrowserV3Sessions(repository, passwords, issuer, cfg.AccessLifetime, cfg.RefreshLifetime,
+				postgres.NewPasswordLoginBudget(repository, crypto)),
 			Registration: registration, OTP: application.NewLoginOTP(repository, nil, crypto, dispatcher),
 			OTPCrypto: crypto, ChatOrigin: cfg.OTPChatOrigin,
 		}
