@@ -2,7 +2,7 @@ import {TestBed} from '@angular/core/testing';
 import {HttpErrorResponse} from '@angular/common/http';
 import {firstValueFrom, of, Subject, throwError} from 'rxjs';
 import {BrowserV3AuthFacade} from './browser-v3-auth.facade';
-import {BrowserV3SessionService} from './browser-v3-session.service';
+import {BrowserV3Recovery, BrowserV3SessionService} from './browser-v3-session.service';
 import {HostService} from './host.service';
 
 describe('BrowserV3AuthFacade (selected cutover client)', () => {
@@ -21,6 +21,7 @@ describe('BrowserV3AuthFacade (selected cutover client)', () => {
             pendingPurpose: vi.fn(() => null),
             login: vi.fn(() => of({binding, token})),
             refresh: vi.fn(() => of({binding: next, token})),
+            recoverSession: vi.fn(() => of<BrowserV3Recovery>({state: 'pending'})),
             logoutAccount: vi.fn(() => of(undefined)),
             registerInvitation: vi.fn(() => of({binding, token})),
             registerPending: vi.fn(() => of({status: 'pending' as const})),
@@ -124,5 +125,18 @@ describe('BrowserV3AuthFacade (selected cutover client)', () => {
         await firstValueFrom(facade.logout(true));
         expect(adapter.logoutAccount).toHaveBeenCalledExactlyOnceWith(next);
         expect(facade.token.value).toBeNull();
+    });
+
+    it('only continues the selected session after an explicit check identifies it for renewal', async () => {
+        adapter.capabilities.mockReturnValue(of({ready: true}));
+        await firstValueFrom(facade.logout(false));
+        adapter.recoverSession.mockReturnValueOnce(of({state: 'unavailable'}));
+        await expect(firstValueFrom(facade.recoverSession())).resolves.toBeNull();
+        expect(adapter.refresh).not.toHaveBeenCalled();
+
+        adapter.recoverSession.mockReturnValueOnce(of({state: 'unavailable', resume: binding}));
+        adapter.selectedBinding.mockReturnValue(next);
+        await expect(firstValueFrom(facade.recoverSession())).resolves.toMatchObject({access_token: token.access_token});
+        expect(adapter.refresh).toHaveBeenCalledExactlyOnceWith(binding);
     });
 });
