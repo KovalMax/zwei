@@ -201,7 +201,7 @@ async function measureCallNotificationSurface(page: Page, cardSelector: string) 
     const profile = card?.querySelector<HTMLElement>('app-call-profile');
     const panelStyle = panel ? getComputedStyle(panel) : undefined;
     const panelBounds = panel?.getBoundingClientRect();
-    const header = panel?.parentElement?.querySelector<HTMLElement>('.chat-header');
+    const header = panel?.closest('.chat-panel')?.querySelector<HTMLElement>('.chat-header');
     const headerStyle = header ? getComputedStyle(header) : undefined;
     const cardStyle = card ? getComputedStyle(card) : undefined;
     const actionsStyle = actions ? getComputedStyle(actions) : undefined;
@@ -2357,6 +2357,36 @@ test('four group call participants can turn their cameras on independently', asy
         expect(tile.right).toBeLessThanOrEqual(bounds.column.right + 1);
       }
       await page.screenshot({path: testInfo.outputPath(`group-cameras-${artifact}.png`)});
+      const focus = page.getByRole('button', {name: 'Focus You', exact: true});
+      await focus.click();
+      await expect(page.locator('.camera-tiles figure:visible')).toHaveCount(1);
+      await focus.click();
+      await expect(page.locator('.camera-tiles figure:visible')).toHaveCount(4);
+      const toolbar = page.locator('.video-toolbar');
+      if (page === lateJoiner) await toolbar.getByText('Messages').click();
+      const draft = page.locator('.composer textarea');
+      await draft.fill('During the call');
+      const camera = page.locator('.camera-tiles video').first();
+      const stream = await camera.evaluateHandle((node: HTMLVideoElement) => node.srcObject);
+      const stage = await page.locator('.stage-column').boundingBox();
+      const thread = await page.locator('.call-thread').boundingBox();
+      expect(stage && thread && (page === lateJoiner ? stage.y + stage.height <= thread.y + 1 :
+        stage.x + stage.width <= thread.x + 1)).toBe(true);
+      await page.screenshot({path: testInfo.outputPath(`split-${artifact}.png`)});
+      expect(await page.locator('.group-call-content').evaluate(body => {
+        const bounds = body.getBoundingClientRect();
+        return Array.from(body.querySelectorAll('figure')).every(tile => {
+          const rect = tile.getBoundingClientRect();
+          return rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1;
+        });
+      })).toBe(true);
+      await toolbar.getByText('Focus video').click();
+      await expect(draft).toBeHidden();
+      await toolbar.getByText('Messages').click();
+      await expect(draft).toHaveValue('During the call');
+      expect(await camera.evaluate((node: HTMLVideoElement, original) => node.srcObject === original, stream)).toBe(true);
+      await stream.dispose();
+      if (page === lateJoiner) await toolbar.getByText('Focus video').click();
     }
     await departing.getByRole('button', {name: 'Leave call', exact: true}).click();
     await expect(owner.locator('app-call-camera-tiles video')).toHaveCount(3);
@@ -2500,6 +2530,14 @@ test('direct call offers and answers connect in the browser UI', async ({browser
     await expectCameraFrame(alice, 'You');
     await expectCameraFrame(bob, 'Alice');
     await expect(bob.locator('.call-screen-stage')).toHaveCount(0);
+    const toolbar = alice.locator('.video-toolbar');
+    await expect(toolbar).toBeVisible();
+    if (await toolbar.getByText('Messages').isVisible()) await toolbar.getByText('Messages').click();
+    await alice.locator('.composer textarea').fill('Live video message');
+    await alice.locator('.composer textarea').press('Enter');
+    await expect(bob.locator('.message-bubble').filter({hasText: 'Live video message'})).toHaveCount(1);
+    await toolbar.getByText('Focus video').click();
+    await expectCameraFrame(alice, 'You');
     await alice.getByRole('button', {name: 'Minimize call', exact: true}).click();
     const returnToCamera = alice.getByRole('button', {name: /Return to call with Bob, your camera is on/});
     await expect(returnToCamera).toBeVisible();

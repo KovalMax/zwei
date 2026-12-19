@@ -160,6 +160,52 @@ export class HomeComponent implements OnInit, OnDestroy {
     public callElapsedSeconds = 0;
     private callMinimized = false;
     public groupCallMinimized = false;
+    public narrowStage = window.innerWidth <= 760;
+    public inboxCollapsed = false;
+    private stageMessages?: boolean;
+
+    @HostListener('window:resize')
+    public updateStageWidth(): void {
+        const narrow = window.innerWidth <= 760;
+        if (narrow === this.narrowStage) return;
+        this.narrowStage = narrow;
+        this.stageMessages = undefined;
+        this.inboxCollapsed = false;
+    }
+
+    public get videoStage(): boolean {
+        const chat = this.selectedConversation;
+        if (!chat || this.isCreatingGroup) return false;
+        if (chat.kind === 'group') {
+            const state = this.groupCall?.state;
+            return !chat.accessNeedsVerification && !this.groupCallMinimized && state?.phase === 'active' &&
+                state.room?.conversation_id === chat.id && !!(state.cameraStream || state.peers.some(peer => peer.cameraStream));
+        }
+        const state = this.call.state;
+        return !this.callMinimized && state?.phase === 'active' && state.conversationID === chat.id &&
+            !!(state.cameraStream || state.remoteCameraStream);
+    }
+
+    public get showingStageMessages(): boolean {
+        return this.videoStage && (this.stageMessages ?? !this.narrowStage);
+    }
+
+    public get threadHidden(): boolean {
+        return !this.showingStageMessages && (this.isCallSurfaceVisible() || !!(this.groupCall?.isOngoing && !this.groupCallMinimized));
+    }
+
+    public toggleStageMessages(): void {
+        this.stageMessages = !this.showingStageMessages;
+        if (this.stageMessages) {
+            if (!this.awayFromLatest) this.scrollToLatest();
+            if (this.markSelectedConversationRead()) this.clearSelectedConversationUnreadCount();
+        }
+    }
+
+    private resetStage(): void {
+        this.stageMessages = undefined;
+        this.inboxCollapsed = false;
+    }
     private groupCallNoticeConversationID?: string;
     public groupScreenQuality: '360p' | '720p' | '1080p' | '2k' = '720p';
     private typingTimeout?: number;
@@ -306,7 +352,10 @@ export class HomeComponent implements OnInit, OnDestroy {
             else if (state.phase === 'idle') this.groupCallNoticeConversationID = undefined;
             if (state.room && ['requesting', 'joining', 'ringing', 'active'].includes(state.phase)) this.abortedGroupCallConversations.delete(state.room.conversation_id);
             if (state.room && ['requesting', 'joining'].includes(state.phase)) this.clearedGroupProjections.delete(state.room.conversation_id);
-            if (state.phase === 'idle' || state.phase === 'left' || state.phase === 'ended' || state.phase === 'error') this.groupCallMinimized = false;
+            if (state.phase === 'idle' || state.phase === 'left' || state.phase === 'ended' || state.phase === 'error') {
+                this.groupCallMinimized = false;
+                if (!this.isOngoingCall()) this.resetStage();
+            }
             this.changeDetector.markForCheck();
         });
     }
@@ -667,6 +716,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         }
         if (state.phase !== 'connecting') this.callMinimized = false;
         if (state.phase !== 'connecting') {
+            if (!this.groupCall?.isOngoing) this.resetStage();
             this.callStartedAt = undefined;
             this.callElapsedSeconds = 0;
             this.stopCallTimer();
@@ -1812,7 +1862,7 @@ export class HomeComponent implements OnInit, OnDestroy {
             this.messages = [...this.messages, message];
         }
         this.loadReplyQuotes();
-        const incomingDuringCall = event.type === 'message.created' && !this.isOwnMessage(message) && this.isCallSurfaceVisible() && this.call.state.conversationID === message.conversationId;
+        const incomingDuringCall = event.type === 'message.created' && !this.isOwnMessage(message) && this.threadHidden;
         if (event.type === 'message.created' && !this.isOwnMessage(message) && !incomingDuringCall) this.markSelectedConversationRead();
         this.updateConversationActivity(message.createdAt, incomingDuringCall);
         this.changeDetector.markForCheck();
