@@ -1,4 +1,4 @@
-.auth-page { display: grid; height: calc(100dvh - 72px); overflow-y: auto; place-items: center; padding: var(--zwei-space-page) 24px; background: radial-gradient(circle at 80% 10%, #f8dfc1 0, transparent 28%), var(--zwei-canvas); box-sizing: border-box; }
+.auth-page { display: grid; height: calc(100dvh - 72px); overflow-y: auto; place-items: center; padding: var(--zwei-space-page) 24px; box-sizing: border-box; }
 .auth-card { width: min(100%, 440px); padding: var(--zwei-card-padding); border: 1px solid var(--auth-card-border); border-radius: var(--zwei-radius-card); background: var(--auth-card-surface); box-shadow: var(--zwei-shadow-card); box-sizing: border-box; }
 :host-context(.dark-theme) .auth-page .auth-card { background: var(--login-card-surface); }
 .auth-intro { margin-bottom: 28px; }
@@ -38,8 +38,6 @@ h1 { margin: 8px 0 10px; color: var(--auth-title); font: 700 30px/1.08 var(--zwe
 .auth-mode-action:disabled { color: var(--login-muted); cursor: not-allowed; }
 .auth-switch a { font-weight: 800; text-decoration: none; }
 .auth-switch a:hover { text-decoration: underline; }
-.auth-loading { display: grid; min-height: 120px; place-items: center; }
-:host-context(.dark-theme) .auth-page { background-image: radial-gradient(circle at 80% 10%, rgba(196, 93, 63, .07) 0, transparent 28%); }
 
 @media (max-width: 600px) {
     .auth-page { height: calc(100dvh - 64px); padding: 24px 16px; align-items: start; }

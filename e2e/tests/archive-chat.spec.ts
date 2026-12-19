@@ -84,7 +84,7 @@ async function loadAllGroups(page: Page): Promise<void> {
 
 async function showAllChats(page: Page): Promise<void> {
   const activeTab = page.getByRole('button', {name: 'All chats'});
-  if (await activeTab.getAttribute('aria-pressed') !== 'true') {
+  if (await activeTab.isVisible()) {
     const groupsResponse = page.waitForResponse(response => {
       const url = new URL(response.url());
       return url.pathname === '/api/chat/groups' && url.searchParams.get('archived') !== 'true';
@@ -92,7 +92,7 @@ async function showAllChats(page: Page): Promise<void> {
     await activeTab.click();
     expect((await groupsResponse).status()).toBe(200);
   }
-  await expect(activeTab).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', {name: 'Archived', exact: true})).toBeVisible();
   await loadAllGroups(page);
 }
 
@@ -482,16 +482,16 @@ test('archive and explicitly restore direct and group chats per user; inbound me
               const targetRect = target.getBoundingClientRect();
               return tooltipRect.left < targetRect.right && tooltipRect.right > targetRect.left && tooltipRect.top < targetRect.bottom && tooltipRect.bottom > targetRect.top;
             };
-            const modeTabs = document.querySelector('.archive-mode-tabs');
+            const archiveNavigation = document.querySelector('.archive-navigation');
             const topRow = document.querySelector('.people-list .conversation-row');
             const rowContent = topRow ? Array.from(topRow.querySelectorAll<HTMLElement>('.person-avatar, .conversation-copy, .conversation-time, .unread-count')) : [];
             return {
-              hasModeTabs: !!modeTabs,
+              hasArchiveNavigation: !!archiveNavigation,
               hasTopRow: !!topRow,
               rowContent: rowContent.map(target => ({className: target.className, overlaps: intersects(target), bounds: target.getBoundingClientRect().toJSON()})),
             };
           });
-          expect(tooltipOverlap.hasModeTabs, `${state}: chat mode tabs should be present for overlap check`).toBe(true);
+          expect(tooltipOverlap.hasArchiveNavigation, `${state}: archive navigation should be present for overlap check`).toBe(true);
           expect(tooltipOverlap.hasTopRow, `${state}: first conversation row should be present for overlap check`).toBe(true);
           expect(tooltipOverlap.rowContent.length, `${state}: first conversation row should have visible content to check`).toBeGreaterThan(0);
           expect(tooltipOverlap.rowContent.filter(target => target.overlaps), `${state}: tooltip must not obscure visible first-row content ${JSON.stringify(tooltipOverlap.rowContent)}`).toHaveLength(0);
@@ -503,8 +503,7 @@ test('archive and explicitly restore direct and group chats per user; inbound me
           await alice.mouse.move(0, 0);
           await expect(tooltip).toBeHidden();
           {
-            const modeTab = alice.getByRole('button', {name: surface === 'active' ? 'All chats' : 'Archived'});
-            await modeTab.focus();
+            await alice.locator('.search-field input').focus();
             let reachedAction = await action.evaluate(element => document.activeElement === element);
             const tabStops = (await list.locator('.conversation-row').count()) * 2 + 2;
             for (let step = 0; step < tabStops && !reachedAction; step++) {
@@ -563,7 +562,7 @@ test('archive and explicitly restore direct and group chats per user; inbound me
       }
     }
 
-    await alice.getByRole('button', {name: 'Archived'}).click();
+    await expect(alice.locator('.rail-heading h1')).toHaveText('Archived');
     await alice.getByRole('button', {name: 'Restore Bob Archive'}).click();
     await alice.getByRole('button', {name: 'Restore Archive Crew'}).click();
     // These archived scroll-fixture groups belong to Bob. Remove the fixtures
