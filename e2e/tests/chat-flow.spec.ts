@@ -3223,7 +3223,7 @@ test('GIPHY media is click-to-load, profile opt-in persists, and disabled policy
         expect(geometry!.bubbleBottom).toBeLessThanOrEqual(geometry!.historyClientBottom);
         expect(geometry!.composerTop - geometry!.historyBottom).toBeGreaterThanOrEqual(8);
         expect(geometry!.documentWidth).toBeLessThanOrEqual(geometry!.clientWidth + 1);
-        expect(geometry!.bubbleBackground).toBe(theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(38, 53, 70)');
+        expect(geometry!.bubbleBackground).toBe(theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(32, 44, 42)');
         await bob.screenshot({path:testInfo.outputPath(`giphy-loaded-latest-${theme}-${viewport.width}.png`)});
       }
     }
@@ -3717,6 +3717,9 @@ test('searches, stages, cancels, and sends GIPHY URLs in direct and group chats'
         const emojiTrigger = sender.getByRole('button', {name:'Open emoji picker'});
         const giphyTrigger = sender.getByRole('button', {name:'Open GIPHY picker'});
         await draft.fill('preserved draft');
+        await draft.press('Shift+Enter');
+        await expect(draft).toHaveValue('preserved draft\n');
+        await draft.press('Backspace');
         const navigation = sender.getByRole('navigation', {name: 'Workspace'});
         if (viewport.width <= 760) {
           await expect(navigation).toBeHidden();
@@ -9697,6 +9700,9 @@ test('preserves formatted links and exact code copy across direct and group chat
         await expect(inline.locator('.message-code')).toHaveText(inlineText);
         await expect(block.locator('.message-code-block')).toHaveText(blockText);
         await expect(replacementMessage.locator('p')).toHaveText(replacement);
+        await replacementMessage.getByRole('button', {name: 'Copy message'}).click();
+        await expect(recipient.getByRole('status').filter({hasText: 'Message copied.'})).toBeVisible();
+        expect(await recipient.evaluate(() => navigator.clipboard.readText())).toBe(replacement);
         await expect(sharedPrefix.locator('p')).toHaveText('*abc\nx');
         await expect.poll(async () => (await mention.locator('.message-mention').allTextContents()).join('')).toBe('@Format*`😀');
         for (const edit of inlineEdits) await expect(recipient.locator('.message-bubble').filter({hasText: edit.value}).locator(edit.selector)).toHaveText(edit.value);
@@ -9712,6 +9718,18 @@ test('preserves formatted links and exact code copy across direct and group chat
         await setTheme(recipient, theme);
         for (const viewport of [{width: 2560, height: 1440}, desktop, {width: 1024, height: 768}, {width: 390, height: 844}]) {
           await recipient.setViewportSize(viewport);
+          const timeline = recipient.locator('.message-history');
+          await timeline.evaluate(node => node.scrollTop = 0);
+          const jump = recipient.getByRole('button', {name: 'Jump to latest'});
+          await expect(jump).toBeVisible();
+          expect(await jump.evaluate(node => {
+            const bounds = node.getBoundingClientRect();
+            return bounds.top >= document.querySelector('.message-history')!.getBoundingClientRect().bottom - 1 &&
+              bounds.bottom <= document.querySelector('.composer')!.getBoundingClientRect().top + 1;
+          })).toBe(true);
+          await recipient.screenshot({path: testInfo.outputPath(`timeline-${chat}-${theme}-${viewport.width}.png`)});
+          await jump.click();
+          await expect.poll(() => timeline.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThan(2);
           await block.scrollIntoViewIfNeeded();
           const copy = block.getByRole('button', {name: 'Copy code'});
           await copy.focus();
@@ -9805,6 +9823,8 @@ test('opens ordinary HTTP links from live and reloaded direct and group messages
         for (const viewport of [{width: 2560, height: 1440}, desktop, {width: 1024, height: 900}, {width: 390, height: 844}]) {
           await recipient.setViewportSize(viewport);
           await delivered.getByRole('button', {name: 'Reply to message'}).focus();
+          await recipient.keyboard.press('Tab');
+          await expect(delivered.getByRole('button', {name: 'Copy message'})).toBeFocused();
           await recipient.keyboard.press('Tab');
           await expect(link).toBeFocused();
           await expect(link).toHaveCSS('outline-style', 'solid');

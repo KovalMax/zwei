@@ -12,6 +12,7 @@
 @import "./app/home/home-messaging-media.css";
 @import "./app/grove-entry.css";
 @import "./app/home/workspace-shell.css";
+@import "./app/home/grove-messaging.css";
 app-home .archive-chat-button:focus-visible { outline: 3px solid var(--zwei-focus); outline-offset: 2px; }
 .dark-theme app-home .archive-chat-button { --zwei-focus: var(--chat-info); }
 app-home .conversation-row { display: flex; align-items: center; min-width: 0; }
