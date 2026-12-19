@@ -936,6 +936,12 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
     expect(tooltipRect.width, JSON.stringify({theme, viewport, action: action.id, tooltipRect})).toBeGreaterThan(0);
     expect(tooltipRect.height, JSON.stringify({theme, viewport, action: action.id, tooltipRect})).toBeGreaterThan(0);
     expect(`${tooltipClasses} ${panelClasses}`).toContain('group-member-action-tooltip');
+    const interceptsPointer = await tooltip.evaluate(surface => {
+      const rect = surface.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      return !!hit?.closest('.mat-mdc-tooltip-panel');
+    });
+    expect(interceptsPointer, `${theme}/${viewport.width} ${action.label} tooltip must not intercept pointer movement`).toBe(false);
     expect(tooltipStyle?.fontSize, `${theme} ${viewport.width}px member action tooltip font`).toBe('10px');
     expect(tooltipRect.height, `${theme} ${viewport.width}px compact member action tooltip height: ${JSON.stringify({tooltipClasses, panelClasses, tooltipStyle})}`).toBeLessThanOrEqual(18);
     const tip = {left: tooltipRect.left, right: tooltipRect.right, top: tooltipRect.top, bottom: tooltipRect.bottom};
@@ -3711,6 +3717,15 @@ test('searches, stages, cancels, and sends GIPHY URLs in direct and group chats'
         const emojiTrigger = sender.getByRole('button', {name:'Open emoji picker'});
         const giphyTrigger = sender.getByRole('button', {name:'Open GIPHY picker'});
         await draft.fill('preserved draft');
+        const navigation = sender.getByRole('navigation', {name: 'Workspace'});
+        if (viewport.width <= 760) {
+          await expect(navigation).toBeHidden();
+        } else {
+          await navigation.getByRole('button', {name: 'People'}).click();
+          await expect(sender.locator('.recent-people')).toBeVisible();
+          await navigation.getByRole('button', {name: 'Chats'}).click();
+          await expect(draft).toHaveValue('preserved draft');
+        }
         await draft.focus();
         await emojiTrigger.click();
         await expect(draft).toBeFocused();

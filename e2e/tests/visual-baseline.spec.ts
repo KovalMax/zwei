@@ -293,8 +293,37 @@ test('stable authenticated Home, search, and group-create visual baselines', asy
         }
         await expect(page.locator('.conversation-rail .people-list .empty-rail > span')).toHaveText('No conversations yet.');
         await saveAndCompare('home-empty', theme, viewport);
+        const nav = page.getByRole('navigation', {name: 'Workspace'});
+        await expect(nav).toBeInViewport({ratio: 1});
+        const shell = await nav.evaluate(element => {
+          const bounds = element.getBoundingClientRect();
+          const list = document.querySelector('.conversation-rail')!.getBoundingClientRect();
+          const thread = document.querySelector('.chat-panel')!.getBoundingClientRect();
+          const targets = Array.from(element.querySelectorAll('button'), button => button.getBoundingClientRect());
+          return {
+            separate: innerWidth <= 760 ? bounds.top >= list.bottom - 1 :
+              bounds.right <= list.left + 1 && list.right <= thread.left + 1 && Math.abs(list.top - thread.top) <= 1,
+            usable: targets.every(rect => rect.width >= 44 && rect.height >= 44),
+          };
+        });
+        expect(shell).toEqual({separate: true, usable: true});
+        await nav.getByRole('button', {name: 'People'}).click();
+        await page.getByPlaceholder('Name or email').fill('E2E Admin');
+        await expect(page.getByRole('button', {name: 'Start a conversation with E2E Admin'})).toBeVisible();
+        await nav.getByRole('button', {name: 'Me', exact: true}).click();
+        const profile = page.locator('.conversation-rail .profile-page');
+        await expect(profile.getByRole('heading', {name: 'Profile', exact: true})).toBeVisible();
+        await expect(profile.locator('.profile-details')).toBeVisible();
+        expect(await nav.evaluate(element => Array.from(element.querySelectorAll('button')).every(button =>
+          getComputedStyle(button.querySelector('svg')!).fill === getComputedStyle(button).color
+        ))).toBe(true);
+        expect(await profile.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        await page.screenshot({path: testInfo.outputPath(`me-${theme}-${viewport.width}.png`)});
+        await profile.getByRole('button', {name: 'Back to chats'}).click();
+        await expect(nav.getByRole('button', {name: 'Chats'})).toHaveAttribute('aria-current', 'page');
 
         const search = page.getByPlaceholder('Name or email');
+        await expect(search).toHaveValue('');
         await search.fill('E2E Admin');
         const result = page.getByRole('button', {name: 'Start a conversation with E2E Admin'});
         await expect(result).toBeVisible();
