@@ -1,7 +1,9 @@
 <section class="workspace" [class.conversation-open]="selectedConversation || isCreatingGroup || (groupRefreshStatusVisible() && showDepartedGroupStatus)" aria-label="Chat workspace">
-    <aside class="conversation-rail">
-        <div class="rail-heading">
-            <h1 aria-live="polite">{{ archiveMode === 'active' ? 'Chats' : 'Archived' }}</h1>
+    <app-workspace-navigation [section]="section" [minimized]="isCallMinimized() || !!(groupCall?.isOngoing && groupCallMinimized)"
+        (navigate)="changeSection($event)" (resume)="isCallMinimized() ? restoreCall() : restoreGroupCall()"></app-workspace-navigation>
+    <aside class="conversation-rail" [attr.data-section]="section">
+        <div class="rail-heading" *ngIf="section !== 'me'">
+            <h1 aria-live="polite">{{ section === 'people' ? 'People' : archiveMode === 'active' ? 'Chats' : 'Archived' }}</h1>
             <button type="button" class="new-group-button" (click)="openGroupCreation()" aria-label="Create group">New group</button>
         </div>
         <app-notice *ngIf="departedGroupRefreshFailed && !showDepartedGroupStatus" kind="error" [message]="(groupMembershipRefreshError || 'Could not refresh group membership.') + ' The group is hidden until access is verified.'" actionLabel="Refresh chats" (action)="refreshChats()"></app-notice>
@@ -13,6 +15,9 @@
             </ng-container>
         </ng-container>
 
+        <app-profile *ngIf="profileOpened" [hidden]="section !== 'me'" [embedded]="true"
+            (back)="changeSection('chats')" (profileChanged)="profile = $event"></app-profile>
+        @if (section !== 'me') {
         <mat-form-field class="search-field" appearance="outline">
             <mat-label>Search people</mat-label>
             <zwei-icon matPrefix name="search"></zwei-icon>
@@ -28,6 +33,23 @@
             </button>
         </div>
 
+        }
+        @if (section === 'people' && !searchQuery.trim()) {
+            <section class="recent-people" aria-label="Recent contacts">
+                <h2>{{ archiveMode === 'active' ? 'Recent conversations' : 'Archived contacts' }}</h2>
+                @for (person of (conversations | async); track person.id) {
+                    @if (person.kind === 'direct') {
+                        <button type="button" (click)="selectConversation(person)">
+                            <span class="person-avatar" aria-hidden="true">{{ initials(person) }}</span>
+                            <span>{{ conversationName(person) }}</span>
+                            <zwei-icon name="forum"></zwei-icon>
+                        </button>
+                    }
+                }
+                <p>Find someone by name or email to start a chat.</p>
+            </section>
+        }
+        @if (section === 'chats') {
         <app-notice *ngIf="archiveActionError" kind="error" [message]="archiveActionError"></app-notice>
         <div class="people-list" [class.has-conversations]="items.length > 0" *ngIf="!conversationsError && (conversations | async) as items" [zweiPullToRefresh]="!searchQuery.trim()" [pullToRefreshBusy]="pullRefreshing || groupSnapshotLoading || isLoading" (pullToRefresh)="refreshChats()">
             <button *ngIf="!searchQuery.trim()" class="pull-refresh-control" type="button" [disabled]="pullRefreshing || groupSnapshotLoading" (click)="refreshChats()">{{ pullRefreshing ? 'Refreshing chats…' : 'Refresh chats' }}</button>
@@ -54,6 +76,7 @@
             <zwei-icon [name]="archiveMode === 'active' ? 'archive' : 'arrow_back'"></zwei-icon>
             {{ archiveMode === 'active' ? 'Archived' : 'All chats' }}
         </button>
+        }
     </aside>
 
     <main class="chat-panel" [zweiSwipeBack]="!!selectedConversation && !isCreatingGroup && !showGroupManager && !showGroupPresence && !emojiPickerOpen && !giphyPickerOpen && !shouldRenderDirectCallSurface(call.state.phase) && !groupCall?.isOngoing && groupCall?.state.phase !== 'requesting'" (swipeBack)="closeConversation()">

@@ -1,7 +1,8 @@
-<main class="profile-page" aria-labelledby="profile-title" [zweiSwipeBack]="true" (swipeBack)="backLink.click()" [zweiPullToRefresh]="true" [pullToRefreshBusy]="refreshing || alertSaving || mediaSaving || pushSaving" (pullToRefresh)="refreshProfile()">
+<main class="profile-page" aria-labelledby="profile-title" [zweiSwipeBack]="true" (swipeBack)="embedded ? back.emit() : backLink.click()" [zweiPullToRefresh]="true" [pullToRefreshBusy]="refreshing || alertSaving || mediaSaving || pushSaving" (pullToRefresh)="refreshProfile()">
     <section class="profile-card">
         <div class="profile-navigation">
-            <a #backLink class="back-link" [routerLink]="backRoute"><zwei-icon name="arrow_back"></zwei-icon>{{ backLabel }}</a>
+            <a #backLink class="back-link" [hidden]="embedded" [routerLink]="backRoute"><zwei-icon name="arrow_back"></zwei-icon>{{ backLabel }}</a>
+            <button type="button" class="profile-refresh" *ngIf="embedded" (click)="back.emit()">Back to chats</button>
             <button type="button" class="profile-refresh" [disabled]="refreshing || alertSaving || mediaSaving || pushSaving" (click)="refreshProfile()">{{ refreshing ? 'Refreshing…' : 'Refresh profile' }}</button>
         </div>
         <app-notice *ngIf="refreshError" kind="error" message="Could not refresh your profile. Your current settings are unchanged." actionLabel="Retry" (action)="refreshProfile()"></app-notice>

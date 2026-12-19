@@ -1,6 +1,6 @@
 import {DOCUMENT} from '@angular/common';
-import {ChangeDetectionStrategy, ChangeDetectorRef, Component, DestroyRef, ElementRef, EventEmitter, HostListener, Inject, Input, OnChanges, Output, QueryList, Renderer2, SimpleChanges, ViewChild, ViewChildren} from '@angular/core';
-import {MatTooltip} from '@angular/material/tooltip';
+import {ChangeDetectionStrategy, ChangeDetectorRef, Component, DestroyRef, ElementRef, EventEmitter, HostListener, Inject, inject, Input, OnChanges, Output, QueryList, Renderer2, SimpleChanges, ViewChild, ViewChildren} from '@angular/core';
+import {MAT_TOOLTIP_DEFAULT_OPTIONS, MatTooltip} from '@angular/material/tooltip';
 import {Subscription} from 'rxjs';
 import {GroupMember} from './conversation.model';
 import {GroupMemberAction, GroupMemberActionID, GroupMemberActionIntent} from './group-member-actions.model';
@@ -11,6 +11,14 @@ const SCROLL_TOOLTIP_HIDE_SETTLE_MS = 250;
 
 @Component({
     selector: 'app-group-member-list',
+    // A repositioning overlay must never steal the next member action's hover.
+    providers: [{
+        provide: MAT_TOOLTIP_DEFAULT_OPTIONS,
+        useFactory: () => ({
+            ...inject(MAT_TOOLTIP_DEFAULT_OPTIONS, {skipSelf: true}),
+            disableTooltipInteractivity: true,
+        }),
+    }],
     standalone: false,
     templateUrl: './group-member-list.component.html',
     styleUrls: ['./group-member-list.component.css'],
