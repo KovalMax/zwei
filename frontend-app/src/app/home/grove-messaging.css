@@ -1,0 +1,97 @@
+app-home .workspace .chat-panel section.message-history[aria-label] {
+    background: radial-gradient(var(--grove-dots) 1px, transparent 1px) 0 0 / 19px 19px var(--grove-paper);
+    font-family: var(--zwei-font);
+}
+app-home .message-history .message-list .message-bubble:not(.message-system) {
+    background: var(--grove-panel);
+    border-radius: 6px 18px 18px;
+    box-shadow: 0 2px 6px #102e1f12;
+}
+app-home .message-history .message-list .message-bubble.message-own {
+    background: var(--zwei-brand-surface);
+    border-radius: 18px 6px 18px 18px;
+}
+app-home .message-list .message-heading .message-sender { min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+app-home .message-list .message-bubble .message-meta time { font-size: 12px; }
+app-home .message-list .message-bubble .message-heading .reply-action { color: var(--zwei-brand-text); }
+app-home .message-list .message-bubble .copy-code {
+    min-height: var(--zwei-target);
+    padding: 0 12px;
+    color: var(--zwei-brand-text);
+    background: var(--zwei-brand-surface);
+    border: 1px solid var(--zwei-brand-edge);
+    border-radius: 12px;
+    cursor: pointer;
+}
+app-home .message-history .message-bubble .message-mention {
+    color: var(--zwei-mint-ink);
+    background: var(--zwei-mint);
+    padding-inline: 3px;
+    border-radius: 6px;
+}
+.message-heading .copy-message, .chat-panel .jump-latest {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: var(--zwei-target);
+    border: 0;
+    cursor: pointer;
+    border-radius: 14px;
+}
+.message-heading .copy-message {
+    flex: 0 0 var(--zwei-target);
+    margin-left: auto;
+    color: var(--zwei-brand-text);
+    background: transparent;
+}
+.message-heading .copy-message zwei-icon { width: 18px; height: 18px; }
+.message-heading .copy-message:hover { background: var(--zwei-mint); color: var(--zwei-mint-ink); }
+.chat-panel .jump-latest {
+    flex: none;
+    align-self: center;
+    padding-inline: 16px 10px;
+    gap: 8px;
+    background: var(--zwei-mint);
+    color: var(--zwei-mint-ink);
+    font: 700 14px var(--zwei-font);
+}
+.message-list .unread-divider {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 8px 0;
+    color: var(--zwei-brand-text);
+    font: 700 13px var(--zwei-font);
+}
+.unread-divider::before, .unread-divider::after { content: ""; flex: 1; background: var(--zwei-brand-edge); height: 1px; }
+app-home .chat-panel .history-loading-state { gap: 18px; padding: 16px; }
+app-home .chat-panel form.composer:has(textarea:enabled) {
+    background: var(--grove-panel);
+    border-radius: 22px;
+}
+app-home .chat-panel form.composer:focus-within { box-shadow: 0 0 0 2px var(--zwei-brand-edge); }
+app-home .chat-panel .composer:has(textarea:enabled) .format-toolbar { gap: var(--zwei-space-sm); }
+app-home .chat-panel .composer:has(textarea:enabled) .format-toolbar button {
+    min-width: var(--zwei-target);
+    min-height: var(--zwei-target);
+    border-radius: 12px;
+}
+app-home .chat-panel .composer textarea:enabled { font: 500 16px/1.45 var(--zwei-font); }
+app-home .chat-panel .composer:has(textarea:enabled) :is(.composer-picker-trigger, button[mat-fab]) {
+    width: var(--zwei-target);
+    height: var(--zwei-target);
+}
+app-home .chat-panel .composer:has(textarea:enabled) button[mat-fab],
+app-home .chat-panel .composer .format-toolbar button:enabled:hover {
+    background: var(--zwei-mint);
+    color: var(--zwei-mint-ink);
+}
+app-home .chat-panel .composer .composer-mentions span {
+    background: var(--zwei-brand-surface);
+    color: var(--zwei-brand-text);
+    font: 700 13px var(--zwei-font);
+}
+.chat-panel :is(.jump-latest, .copy-message, .format-toolbar button):focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: -3px;
+}
