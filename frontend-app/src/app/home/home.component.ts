@@ -1,5 +1,6 @@
 import {ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, HostListener, Inject, OnDestroy, OnInit, Optional, QueryList, ViewChild, ViewChildren} from '@angular/core';
 import {MatTooltip} from '@angular/material/tooltip';
+import {WorkspaceSection} from './workspace-navigation.component';
 import {BehaviorSubject, finalize, map, Observable, Subscription, timeout} from 'rxjs';
 import {Conversation, GroupConversation, GroupMember, GroupPeerReadCursor, GroupRole} from './conversation.model';
 import {compareConversationActivityDescending} from './conversation-activity';
@@ -123,6 +124,18 @@ export class HomeComponent implements OnInit, OnDestroy {
     private mentionQueryEnd = -1;
     private readonly draftMentions: MessageMention[] = [];
     public searchQuery = '';
+    public section: WorkspaceSection = 'chats';
+    public profileOpened = false;
+
+    public changeSection(section: WorkspaceSection): void {
+        if (section === this.section) return;
+        this.section = section;
+        if (section === 'me') this.profileOpened = true;
+        if (this.searchQuery) {
+            this.searchQuery = '';
+            this.searchUsers();
+        }
+    }
     public searchResults: UserSearchResult[] = [];
     public searchState: 'idle' | 'loading' | 'results' | 'empty' | 'error' = 'idle';
     public groupName = '';
@@ -1351,6 +1364,7 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     public openGroupCreation(): void {
         if (this.groupLoading) return;
+        this.changeSection('chats');
         this.closeConversation();
         this.navigationIntentVersion++;
         this.groupName = '';
@@ -1482,6 +1496,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public selectConversation(conversation: Conversation, preserveCallSurface = false): void {
+        this.changeSection('chats');
         this.navigationIntentVersion++;
         this.selectConversationInternal(conversation, preserveCallSurface);
     }

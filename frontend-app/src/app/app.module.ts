@@ -11,7 +11,6 @@ import {HTTP_INTERCEPTORS, HttpClientModule} from '@angular/common/http';
 import {AuthService} from './auth/auth.service';
 import {AuthInterceptorService} from './auth/auth-interceptor.service';
 import {RegistrationService} from './registration/registration.service';
-import {ProfileComponent} from './profile/profile.component';
 import {PendingComponent} from './pending/pending.component';
 import {ActivationComponent} from './activation/activation.component';
 import {RootRedirectComponent} from './shared/root-redirect/root-redirect.component';
@@ -25,7 +24,6 @@ import {SharedModule} from './shared/shared.module';
         HeaderComponent,
         LoginComponent,
         RegistrationComponent,
-        ProfileComponent,
         PendingComponent,
         ActivationComponent,
         RootRedirectComponent,

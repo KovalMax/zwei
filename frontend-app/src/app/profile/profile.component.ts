@@ -1,4 +1,8 @@
-import {ChangeDetectionStrategy, ChangeDetectorRef, Component, Inject, OnInit, Optional} from '@angular/core';
+import {ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Inject, Input, OnInit, Optional, Output} from '@angular/core';
+import {CommonModule} from '@angular/common';
+import {RouterLink} from '@angular/router';
+import {MatTooltipModule} from '@angular/material/tooltip';
+import {SharedModule} from '../shared/shared.module';
 import {AuthService} from '../auth/auth.service';
 import {Profile} from '../auth/profile.model';
 import {HostService} from '../auth/host.service';
@@ -7,13 +11,17 @@ import {firstValueFrom} from 'rxjs';
 import {PushEnrollmentService} from '../pwa/push-enrollment.service';
 
 @Component({
-    standalone: false,
+    standalone: true,
+    imports: [CommonModule, RouterLink, MatTooltipModule, SharedModule],
     changeDetection: ChangeDetectionStrategy.OnPush,
     selector: 'app-profile',
     templateUrl: './profile.component.html',
     styleUrls: ['./profile.component.css']
 })
 export class ProfileComponent implements OnInit {
+    @Input() public embedded = false;
+    @Output() public readonly back = new EventEmitter<void>();
+    @Output() public readonly profileChanged = new EventEmitter<Profile>();
     public profile?: Profile;
     public error = false;
     public refreshing = false;
@@ -95,6 +103,7 @@ export class ProfileComponent implements OnInit {
             await this.notifications.prepareCapabilities(mode);
             const profile = await firstValueFrom(this.authService.updateProfile({alert_mode: mode}));
             this.profile = profile;
+            this.profileChanged.emit(profile);
             const alertMode = profile.alert_mode ?? 'off';
             this.alertMode = alertMode;
             this.notifications.setMode(alertMode);
@@ -113,7 +122,7 @@ export class ProfileComponent implements OnInit {
         this.mediaSaving = true;
         this.mediaSaveError = false;
         this.authService.updateProfile({auto_load_approved_media: enabled}).subscribe({
-            next: profile => { this.profile = profile; this.mediaSaving = false; this.changeDetector.markForCheck(); },
+            next: profile => { this.profile = profile; this.profileChanged.emit(profile); this.mediaSaving = false; this.changeDetector.markForCheck(); },
             error: () => { if (this.profile) this.profile = {...this.profile, auto_load_approved_media: previous}; this.mediaSaving = false; this.mediaSaveError = true; this.changeDetector.markForCheck(); },
         });
     }
@@ -129,6 +138,7 @@ export class ProfileComponent implements OnInit {
         this.authService.profile().subscribe({
             next: profile => {
                 this.profile = profile;
+                this.profileChanged.emit(profile);
                 this.error = false;
                 this.alertMode = profile.alert_mode ?? 'off';
                 this.notifications.setMode(this.alertMode);

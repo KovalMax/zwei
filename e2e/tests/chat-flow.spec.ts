@@ -3711,6 +3711,15 @@ test('searches, stages, cancels, and sends GIPHY URLs in direct and group chats'
         const emojiTrigger = sender.getByRole('button', {name:'Open emoji picker'});
         const giphyTrigger = sender.getByRole('button', {name:'Open GIPHY picker'});
         await draft.fill('preserved draft');
+        const navigation = sender.getByRole('navigation', {name: 'Workspace'});
+        if (viewport.width <= 760) {
+          await expect(navigation).toBeHidden();
+        } else {
+          await navigation.getByRole('button', {name: 'People'}).click();
+          await expect(sender.locator('.recent-people')).toBeVisible();
+          await navigation.getByRole('button', {name: 'Chats'}).click();
+          await expect(draft).toHaveValue('preserved draft');
+        }
         await draft.focus();
         await emojiTrigger.click();
         await expect(draft).toBeFocused();

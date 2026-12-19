@@ -1,0 +1,58 @@
+app-home .workspace > app-workspace-navigation { grid-area: 1 / 1; }
+app-workspace-navigation button zwei-icon svg { fill: var(--nav-ink); transition: none; }
+app-home .conversation-rail .search-result > span:not(.person-avatar) {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+app-home .conversation-rail .search-result :is(strong, small) {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+@media (max-width: 760px) {
+    app-home .workspace:not(.conversation-open) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr) auto;
+    }
+    app-home .workspace > app-workspace-navigation { grid-area: 2 / 1; }
+    app-home .workspace.conversation-open > app-workspace-navigation { display: none; }
+    app-home .workspace:not(.conversation-open) .conversation-rail { padding-bottom: 8px; }
+}
+app-home .conversation-rail > app-profile { min-height: 0; flex: 1; display: block; }
+app-home .conversation-rail app-profile[hidden],
+app-home .conversation-rail app-profile .back-link[hidden] { display: none; }
+app-home .conversation-rail[data-section="me"] app-profile .profile-page {
+    display: block;
+    background: var(--grove-panel);
+    padding: 4px;
+}
+app-home .conversation-rail[data-section="me"] app-profile .profile-card {
+    margin: 0 auto;
+    padding: 0;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    overflow-wrap: anywhere;
+}
+app-home .conversation-rail .profile-navigation { flex-wrap: wrap; gap: 8px; }
+app-home .conversation-rail[data-section="me"] .profile-navigation button {
+    background: var(--zwei-brand-surface);
+    color: var(--zwei-brand-text);
+    border-color: var(--zwei-brand-edge);
+    min-height: var(--zwei-target);
+}
+app-home .conversation-rail[data-section="me"] .profile-card .eyebrow { color: var(--zwei-brand-edge); }
+app-home .conversation-rail[data-section="me"] .profile-card :is(.profile-description, dt, .alert-settings p, .alert-options small) { color: var(--chat-muted); }
+app-home .conversation-rail .recent-people { min-height: 0; overflow: auto; padding: 4px; }
+.recent-people h2, .recent-people p { font: 600 14px/1.5 var(--zwei-font); color: var(--chat-muted); }
+.recent-people button {
+    width: 100%; display: flex; align-items: center; padding: 10px 8px;
+    background: transparent; border: 0; color: var(--chat-text); text-align: left;
+    border-radius: 14px; cursor: pointer; font: 700 14px var(--zwei-font);
+}
+.recent-people button span:nth-child(2) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.recent-people button:hover { background: var(--zwei-brand-surface); }
+.recent-people button:focus-visible { outline: 2px solid var(--zwei-brand-edge); }
