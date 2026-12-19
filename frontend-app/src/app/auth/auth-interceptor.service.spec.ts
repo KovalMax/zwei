@@ -82,6 +82,23 @@ describe('AuthInterceptorService connectivity confirmation', () => {
         expect(receivedError).toBe(unauthorized);
     });
 
+    it('keeps the active session when validation is temporarily unavailable', () => {
+        const active = {token_type: 'Bearer', access_token: 'current', expires_in: Date.now() + 60_000};
+        const token = new BehaviorSubject(active);
+        const instance = new AuthInterceptorService({...auth, token} as never, router as never, pwa as never, host as never);
+        const unavailable = new HttpErrorResponse({status: 503});
+        const handler = {handle: vi.fn().mockReturnValue(throwError(() => unavailable))};
+        let receivedError: unknown;
+
+        instance.intercept(new HttpRequest('GET', '/api/status'), handler)
+            .subscribe({error: error => receivedError = error});
+
+        expect(receivedError).toBe(unavailable);
+        expect(token.value).toBe(active);
+        expect(auth.logout).not.toHaveBeenCalled();
+        expect(router.navigate).not.toHaveBeenCalled();
+    });
+
     it('passes code endpoints through without session renewal or logout on invalid codes', () => {
         const token = new BehaviorSubject({token_type: 'Bearer', access_token: 'old', expires_in: 1});
         const logout = vi.fn();

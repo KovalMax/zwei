@@ -13,6 +13,14 @@ import (
 )
 
 var ErrBrowserV3Inactive = errors.New("browser v3 epoch inactive")
+var ErrPasswordLoginLimited = errors.New("password sign-in temporarily limited")
+
+// A public dummy bcrypt hash at the same cost as stored passwords.
+const dummyPasswordHash = "$2y$10$U./erSU4hG3UU25sCFGF0.SEhqxurOj9xsQXOSA6b8Zc/b9yXxtkC"
+
+type PasswordAttemptBudget interface {
+	Admit(context.Context, string, string) error
+}
 
 const BrowserV3RefreshPrefix = "__Host-zwei_v3_refresh_"
 
@@ -67,13 +75,14 @@ type BrowserV3Sessions struct {
 	tokens                        TokenIssuer
 	accessLifetime, proofLifetime time.Duration
 	clock                         func() time.Time
+	attempts                      PasswordAttemptBudget
 }
 
-func NewBrowserV3Sessions(repo BrowserV3SessionRepository, passwords PasswordHasher, tokens TokenIssuer, accessLifetime, proofLifetime time.Duration) *BrowserV3Sessions {
-	return &BrowserV3Sessions{repo, passwords, tokens, accessLifetime, proofLifetime, time.Now}
+func NewBrowserV3Sessions(repo BrowserV3SessionRepository, passwords PasswordHasher, tokens TokenIssuer, accessLifetime, proofLifetime time.Duration, attempts PasswordAttemptBudget) *BrowserV3Sessions {
+	return &BrowserV3Sessions{repo, passwords, tokens, accessLifetime, proofLifetime, time.Now, attempts}
 }
 
-func (s *BrowserV3Sessions) Login(ctx context.Context, scope BrowserCookieScope, request BrowserCookieRequest, credentials Credentials) (BrowserV3SessionResult, error) {
+func (s *BrowserV3Sessions) Login(ctx context.Context, scope BrowserCookieScope, request BrowserCookieRequest, credentials Credentials, source string) (BrowserV3SessionResult, error) {
 	if request.Validate() != nil || request.Purpose != BrowserCookiePassword ||
 		!validLogin(credentials.Email, credentials.Password, credentials.DeviceID) || len(credentials.Password) > 72 {
 		return BrowserV3SessionResult{}, ErrInvalidInput
@@ -83,8 +92,20 @@ func (s *BrowserV3Sessions) Login(ctx context.Context, scope BrowserCookieScope,
 	if _, err := s.repository.BrowserCookieScopeStatus(ctx, scope); err != nil {
 		return BrowserV3SessionResult{}, err
 	}
-	account, err := s.repository.FindUserByEmail(ctx, normalizeEmail(credentials.Email))
-	if err != nil || s.passwords.Compare(account.PasswordHash, credentials.Password) != nil {
+	email := normalizeEmail(credentials.Email)
+	if s.attempts == nil {
+		return BrowserV3SessionResult{}, ErrBrowserV3Inactive
+	}
+	if err := s.attempts.Admit(ctx, source, email); err != nil {
+		return BrowserV3SessionResult{}, err
+	}
+	account, err := s.repository.FindUserByEmail(ctx, email)
+	hash := account.PasswordHash
+	if err != nil || hash == "" {
+		hash = dummyPasswordHash
+	}
+	passwordErr := s.passwords.Compare(hash, credentials.Password)
+	if err != nil || account.PasswordHash == "" || passwordErr != nil {
 		return BrowserV3SessionResult{}, ErrCredentials
 	}
 	if account.KYCStatus != user.KYCActive || !account.EmailVerified {

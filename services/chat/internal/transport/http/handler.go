@@ -625,6 +625,10 @@ func (h *Handler) userID(w http.ResponseWriter, r *http.Request) (uuid.UUID, boo
 func (h *Handler) identity(w http.ResponseWriter, r *http.Request) (sharedauth.Identity, bool) {
 	identity, err := h.sessions.AuthenticateBearer(r.Context(), r.Header.Get("Authorization"))
 	if err != nil {
+		if errors.Is(err, sharedauth.ErrSessionUnavailable) {
+			errorJSON(w, http.StatusServiceUnavailable, "session validation unavailable")
+			return sharedauth.Identity{}, false
+		}
 		errorJSON(w, http.StatusUnauthorized, "invalid access token")
 		return sharedauth.Identity{}, false
 	}

@@ -1,5 +1,6 @@
 import {TestBed} from '@angular/core/testing';
-import {firstValueFrom, of, Subject} from 'rxjs';
+import {HttpErrorResponse} from '@angular/common/http';
+import {firstValueFrom, of, Subject, throwError} from 'rxjs';
 import {BrowserV3AuthFacade} from './browser-v3-auth.facade';
 import {BrowserV3SessionService} from './browser-v3-session.service';
 import {HostService} from './host.service';
@@ -62,6 +63,50 @@ describe('BrowserV3AuthFacade (selected cutover client)', () => {
         await expect(firstValueFrom(facade.verifyCode('different', '12345678', credentials.deviceId))).rejects.toMatchObject({kind: 'scope-changed'});
         await firstValueFrom(facade.verifyCode('challenge', '12345678', credentials.deviceId));
         expect(adapter.verifyCode).toHaveBeenCalledWith({scopeId: binding.scopeId, challengeId: 'challenge', deviceId: credentials.deviceId, code: '12345678'});
+    });
+
+    it('keeps the session when another tab rotates its proof and renews using the new proof', async () => {
+        let now = Date.now();
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+        try {
+            adapter.capabilities.mockReturnValue(of({ready: true}));
+            const initial = await firstValueFrom(facade.login(credentials));
+            const changes = vi.fn();
+            const subscription = facade.sessionChanges.subscribe(changes);
+            adapter.selectedBinding.mockReturnValue(next);
+            window.dispatchEvent(new StorageEvent('storage', {key: 'zwei.auth.v3.session:https://auth.localhost'}));
+            expect(facade.token.value).toBe(initial);
+
+            now = initial.expires_in;
+            await expect(firstValueFrom(facade.restore())).resolves.toMatchObject({access_token: token.access_token});
+            expect(adapter.refresh).toHaveBeenCalledExactlyOnceWith(next);
+            expect(changes).not.toHaveBeenCalled();
+
+            adapter.selectedBinding.mockReturnValue({...next, generation: 'replacement'});
+            window.dispatchEvent(new StorageEvent('storage', {key: 'zwei.auth.v3.session:https://auth.localhost'}));
+            expect(facade.token.value).toBeNull();
+            subscription.unsubscribe();
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
+    it('keeps the active session after a temporary renewal outage and can retry', async () => {
+        adapter.capabilities.mockReturnValue(of({ready: true}));
+        const initial = await firstValueFrom(facade.login(credentials));
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(initial.expires_in);
+        try {
+            adapter.refresh.mockReturnValueOnce(throwError(() => new HttpErrorResponse({status: 503})));
+            await expect(firstValueFrom(facade.restore())).resolves.toBeNull();
+            expect(facade.token.value).toBe(initial);
+            expect(facade.restoreFailure).toBe('temporarily-unavailable');
+
+            adapter.selectedBinding.mockReturnValue(next);
+            await expect(firstValueFrom(facade.restore())).resolves.toMatchObject({access_token: token.access_token});
+            expect(facade.restoreFailure).toBeNull();
+        } finally {
+            clock.mockRestore();
+        }
     });
 
     it('shares one restore rotation, then sends only the resulting binding for account-wide logout', async () => {

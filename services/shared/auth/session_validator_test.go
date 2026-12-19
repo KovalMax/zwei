@@ -65,6 +65,33 @@ type testSessionVersionReader struct {
 	calls   int
 }
 
+func TestSessionValidationDistinguishesUnavailableFromRevoked(t *testing.T) {
+	identity := Identity{UserID: uuid.New(), BrowserID: uuid.New(), BrowserGeneration: uuid.New(), BrowserEpoch: BrowserEpochV3}
+	for _, test := range []struct {
+		name string
+		row  unavailableSessionRow
+		want error
+	}{
+		{"revoked", unavailableSessionRow{}, ErrSessionInvalid},
+		{"database unavailable", unavailableSessionRow{err: errors.New("connection failed")}, ErrSessionUnavailable},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			validator := NewSessionValidator(test.row, nil)
+			if err := validator.Validate(context.Background(), identity, false); !errors.Is(err, test.want) {
+				t.Fatalf("got %v, want %v", err, test.want)
+			}
+		})
+	}
+}
+
+type unavailableSessionRow struct{ err error }
+
+func (r unavailableSessionRow) QueryRow(context.Context, string, ...any) pgx.Row { return r }
+func (r unavailableSessionRow) Scan(dest ...any) error {
+	*dest[0].(*bool) = false
+	return r.err
+}
+
 func (r *testSessionVersionReader) QueryRow(context.Context, string, ...any) pgx.Row {
 	r.calls++
 	return testSessionVersionRow{version: r.version}
