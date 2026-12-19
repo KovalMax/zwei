@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title">
-  <title id="title">Zwei chat bubbles</title>
-  <path fill="#77cdbb" d="M100 112h278a54 54 0 0 1 54 54v115a54 54 0 0 1-54 54H226l-89 65 19-65h-56a54 54 0 0 1-54-54V166a54 54 0 0 1 54-54z"/>
-  <path fill="#f1b46b" d="M176 202h238a52 52 0 0 1 52 52v103a52 52 0 0 1-52 52h-31l15 53-72-53H176a52 52 0 0 1-52-52V254a52 52 0 0 1 52-52z"/>
-  <circle cx="220" cy="305" r="15" fill="#111827"/>
-  <circle cx="294" cy="305" r="15" fill="#111827"/>
-  <circle cx="368" cy="305" r="15" fill="#111827"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 32 32">
+ <title>Zwei</title>
+ <rect width="32" height="32" rx="8" fill="#a6e5c4"/>
+ <g fill="#163a2c" transform="translate(4 3.25) scale(.75)">
+  <path d="M5 5h12a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4h-7l-6 4v-4a4 4 0 0 1-3-4V9a4 4 0 0 1 4-4Z"/>
+  <path d="M23 11h4a4 4 0 0 1 4 4v7a4 4 0 0 1-3 4v4l-6-4h-7a4 4 0 0 1-4-4h6a6 6 0 0 0 6-6Z"/>
+ </g>
 </svg>

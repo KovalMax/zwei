@@ -3,8 +3,8 @@ import {Component} from '@angular/core';
 @Component({
     standalone: false,
     selector: 'app-loading-spinner',
-    template:
-        '<div class="lds-ring"><div></div><div></div><div></div><div></div></div>',
+    templateUrl: '../../../assets/zwei-app-icon.svg',
+    host: {role: 'status', 'aria-label': 'Loading'},
     styleUrls: ['./loading-spinner.component.css']
 })
 export class LoadingSpinnerComponent {

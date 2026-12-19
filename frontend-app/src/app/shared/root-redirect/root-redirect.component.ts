@@ -7,7 +7,7 @@ import {AuthService} from '../../auth/auth.service';
     selector: 'app-root-redirect',
     template: '<div role="status" aria-live="polite" aria-atomic="true"><span class="visually-hidden">Restoring session</span><app-loading-spinner aria-hidden="true"></app-loading-spinner></div>',
     styles: [`
-        :host { display: grid; height: 100%; place-items: center; --loading-spinner-color: var(--zwei-ink); }
+        :host { display: grid; height: 100%; place-items: center; }
         [role="status"] { line-height: 0; }
     `],
 })

@@ -61,6 +61,14 @@ html, body {
 .cdk-overlay-container .account-menu-panel-light .account-menu-email.mat-mdc-menu-item { color: #4c6077 !important; }
 
 :root {
+    --zwei-font: 'Manrope', sans-serif;
+    --zwei-space-sm: 8px;
+    --zwei-target: 44px;
+    --zwei-mint: #a6e5c4;
+    --zwei-mint-ink: #163a2c;
+    --zwei-brand-surface: #d9f1e4;
+    --zwei-brand-text: var(--zwei-mint-ink);
+    --zwei-brand-edge: #36795b;
     --zwei-font-body: 'Manrope', sans-serif;
     --zwei-font-display: 'DM Sans', sans-serif;
     --zwei-call-card-max-width: 720px;
@@ -147,6 +155,9 @@ html, body {
 }
 
 html.dark-theme, body.dark-theme {
+    --zwei-brand-surface: #243f36;
+    --zwei-brand-text: #e2f8eb;
+    --zwei-brand-edge: var(--zwei-mint);
     --zwei-ink: #edf2fa;
     --zwei-canvas: #182330 !important;
     --zwei-surface: #202c3b;

@@ -730,9 +730,12 @@ test('serves the browser security headers', async ({request}) => {
 });
 
 test('publishes raster PWA icons for browser installation', async ({request}) => {
+  const favicon = await request.get('/favicon.ico');
+  expect((await favicon.body()).subarray(0, 6).toString('hex')).toBe('000001000300');
   const manifestResponse = await request.get('/manifest.webmanifest');
   expect(manifestResponse.ok()).toBeTruthy();
-  const manifest = await manifestResponse.json() as {icons: Array<{src: string; sizes: string; type: string}>};
+  const manifest = await manifestResponse.json() as {icons: Array<{src: string; sizes: string; type: string; purpose: string}>};
+  expect(manifest.icons.some(icon => icon.purpose === 'maskable' && icon.sizes === '512x512')).toBeTruthy();
 
   expect(manifest.icons.some(icon => icon.src === 'assets/zwei-app-icon-192.png' && icon.sizes === '192x192' && icon.type === 'image/png')).toBeTruthy();
   expect(manifest.icons.some(icon => icon.src === 'assets/zwei-app-icon-512.png' && icon.sizes === '512x512' && icon.type === 'image/png')).toBeTruthy();
@@ -740,6 +743,8 @@ test('publishes raster PWA icons for browser installation', async ({request}) =>
     const response = await request.get(`/${icon.src}`);
     expect(response.ok()).toBeTruthy();
     expect(response.headers()['content-type']).toContain('image/png');
+    const png = await response.body();
+    expect(`${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`).toBe(icon.sizes);
   }
 });
 
