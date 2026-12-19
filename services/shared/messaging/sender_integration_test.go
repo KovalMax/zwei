@@ -305,6 +305,147 @@ func TestSenderPersistsAuthorizedMentionsAndReturnsThemOnRetryAndDelivery(t *tes
 	}
 }
 
+func TestSenderRechecksMembershipAfterConversationLock(t *testing.T) {
+	databaseURL := os.Getenv("ZWEI_TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("set ZWEI_TEST_DATABASE_URL to run PostgreSQL integration tests")
+	}
+	db, err := pgxpool.New(t.Context(), databaseURL)
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	defer db.Close()
+	sender := NewSender(db, "sender-membership-test-key")
+	for _, test := range []struct {
+		name            string
+		retry, rollback bool
+		wantMessages    int64
+	}{
+		{name: "new send after removal"},
+		{name: "idempotent retry after removal", retry: true, wantMessages: 1},
+		{name: "send after rollback", rollback: true, wantMessages: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			request := insertGroupForMembershipSend(t, ctx, db)
+			if test.retry {
+				if _, created, err := sender.Send(ctx, request); err != nil || !created {
+					t.Fatalf("seed original send: created = %t, error = %v", created, err)
+				}
+			}
+
+			membership, err := db.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin membership transaction: %v", err)
+			}
+			defer membership.Rollback(ctx)
+			var blockerPID int32
+			if err := membership.QueryRow(ctx, `SELECT pg_backend_pid() FROM conversations WHERE id = $1 FOR UPDATE`, request.ConversationID).Scan(&blockerPID); err != nil {
+				t.Fatalf("lock conversation: %v", err)
+			}
+			sendCtx, cancelSend := context.WithCancel(ctx)
+			defer cancelSend()
+			var message Message
+			var created bool
+			var sendErr error
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				message, created, sendErr = sender.Send(sendCtx, request)
+			}()
+			// Confirm Send is waiting on this transaction's conversation lock
+			// before changing membership, as the group repository does.
+			for {
+				var blocked bool
+				if err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND $1::int = ANY(pg_blocking_pids(pid)))`, blockerPID).Scan(&blocked); err != nil {
+					t.Fatalf("inspect conversation lock wait: %v", err)
+				}
+				if blocked {
+					break
+				}
+				select {
+				case <-done:
+					t.Fatalf("send finished before the membership transaction released its lock: %v", sendErr)
+				case <-time.After(5 * time.Millisecond):
+				case <-ctx.Done():
+					t.Fatalf("wait for conversation lock: %v", ctx.Err())
+				}
+			}
+			if _, err := membership.Exec(ctx, `UPDATE conversation_members SET active = false, left_at = now() WHERE conversation_id = $1 AND user_id = $2`, request.ConversationID, request.SenderID); err != nil {
+				t.Fatalf("change membership: %v", err)
+			}
+			if _, err := membership.Exec(ctx, `UPDATE conversations SET membership_revision = membership_revision + 1 WHERE id = $1`, request.ConversationID); err != nil {
+				t.Fatalf("advance membership revision: %v", err)
+			}
+			if test.rollback {
+				err = membership.Rollback(ctx)
+			} else {
+				err = membership.Commit(ctx)
+			}
+			if err != nil {
+				t.Fatalf("finish membership transaction: %v", err)
+			}
+			select {
+			case <-done:
+			case <-ctx.Done():
+				t.Fatalf("wait for send: %v", ctx.Err())
+			}
+			if test.rollback {
+				if sendErr != nil || !created || message.Sequence != 1 {
+					t.Fatalf("send after rollback: sequence = %d, created = %t, error = %v, want created sequence 1", message.Sequence, created, sendErr)
+				}
+			} else if !errors.Is(sendErr, ErrConversationNotFound) || created || message.ID != uuid.Nil || message.Body != "" {
+				t.Fatalf("send after removal: message ID = %v, created = %t, error = %v, want %v and empty result", message.ID, created, sendErr, ErrConversationNotFound)
+			}
+
+			var messages, deliveries, pushIntents, unread, nextSequence int64
+			if err := db.QueryRow(ctx, `SELECT
+				(SELECT count(*) FROM messages m WHERE m.conversation_id = c.id),
+				(SELECT count(*) FROM message_delivery d JOIN messages m ON m.id = d.message_id WHERE m.conversation_id = c.id),
+				(SELECT count(*) FROM message_push_outbox p WHERE p.conversation_id = c.id),
+				COALESCE((SELECT sum(unread_count) FROM user_read_cursors r WHERE r.conversation_id = c.id), 0),
+				c.next_sequence
+				FROM conversations c WHERE c.id = $1`, request.ConversationID).Scan(&messages, &deliveries, &pushIntents, &unread, &nextSequence); err != nil {
+				t.Fatalf("read send effects: %v", err)
+			}
+			want := test.wantMessages
+			if messages != want || deliveries != want || pushIntents != want || unread != want || nextSequence != want+1 {
+				t.Fatalf("messages = %d, deliveries = %d, push intents = %d, unread = %d, next sequence = %d, want %d each and next sequence %d", messages, deliveries, pushIntents, unread, nextSequence, want, want+1)
+			}
+		})
+	}
+}
+
+func insertGroupForMembershipSend(t *testing.T, ctx context.Context, db *pgxpool.Pool) SendRequest {
+	t.Helper()
+	ownerID, senderID, conversationID := uuid.New(), uuid.New(), uuid.New()
+	userIDs := []uuid.UUID{ownerID, senderID}
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := db.Exec(cleanupCtx, `DELETE FROM conversations WHERE id = $1`, conversationID); err != nil {
+			t.Errorf("delete test conversation: %v", err)
+		}
+		if _, err := db.Exec(cleanupCtx, `DELETE FROM users WHERE id = ANY($1)`, userIDs); err != nil {
+			t.Errorf("delete test users: %v", err)
+		}
+	})
+	if _, err := db.Exec(ctx, `INSERT INTO users (id, email, password_hash, display_name) SELECT id, id::text || '@integration.test', 'integration', 'Membership test' FROM unnest($1::uuid[]) AS u(id)`, userIDs); err != nil {
+		t.Fatalf("insert users: %v", err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO conversations (id, kind, group_name, owner_id) VALUES ($1, 'group', 'Membership test', $2)`, conversationID, ownerID); err != nil {
+		t.Fatalf("insert group: %v", err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO conversation_members (conversation_id, user_id, role) VALUES ($1, $2, 'owner'), ($1, $3, 'member')`, conversationID, ownerID, senderID); err != nil {
+		t.Fatalf("insert members: %v", err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO devices (user_id, client_device_id) VALUES ($1, 'membership-test')`, ownerID); err != nil {
+		t.Fatalf("insert recipient device: %v", err)
+	}
+	return SendRequest{SenderID: senderID, ConversationID: conversationID, ClientMessageID: "membership-send", Body: "hello", ContentType: "text"}
+}
+
 func insertConversation(t *testing.T, ctx context.Context, db *pgxpool.Pool, conversationID, firstUserID, secondUserID uuid.UUID) {
 	t.Helper()
 	lowID, highID := firstUserID, secondUserID
