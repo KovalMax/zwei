@@ -4886,21 +4886,20 @@ describe('HomeComponent', () => {
         home.ngOnDestroy();
     });
 
-    it('switches between active and archived lists with distinct accessible mode controls', () => {
+    it('switches lists with a single archive row that becomes the return action', () => {
         vi.spyOn(TestBed.inject(ConversationService), 'listHomeSnapshot').mockReturnValue(of({direct: [], groups: {items: [], nextCursor: null}}));
         fixture.detectChanges();
         component.conversations.next([conversation('archive-controls')]);
         fixture.detectChanges();
-        const buttons = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll<HTMLButtonElement>('.archive-mode-tabs button'));
-        expect(buttons.map(button => button.textContent?.trim())).toEqual(['All chats', 'Archived']);
-        expect(buttons[0]?.getAttribute('aria-pressed')).toBe('true');
+        const archive = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.archive-navigation')!;
+        expect(archive.textContent?.trim()).toBe('Archived');
         expect((fixture.nativeElement as HTMLElement).querySelector('.rail-label')).toBeNull();
 
-        component.setArchiveMode('archived');
+        archive.click();
         fixture.detectChanges();
 
         expect(component.archiveMode).toBe('archived');
-        expect(buttons[1]?.getAttribute('aria-pressed')).toBe('true');
+        expect(archive.textContent?.trim()).toBe('All chats');
         const emptyState = (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>('.people-list .empty-rail');
         expect(emptyState?.textContent).toContain('No archived chats.');
         expect(emptyState?.textContent).toContain('Archive a conversation from All chats to find it here.');

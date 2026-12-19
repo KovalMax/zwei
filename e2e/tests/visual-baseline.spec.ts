@@ -90,7 +90,7 @@ for (const theme of themes) {
         await page.evaluate(() => document.fonts.ready);
         const loadedFonts = await page.evaluate(() => Array.from(document.fonts)
           .filter(face => face.status === 'loaded').map(face => face.family));
-        expect(loadedFonts).toContain('DM Sans');
+        expect(loadedFonts).toContain('Manrope');
 
         const metrics = await page.evaluate(() => {
           const element = (selector: string): HTMLElement => {
@@ -182,7 +182,7 @@ for (const theme of themes) {
         expect(metrics.cardStyle.borderStyle, label).toBe('solid');
         expect(metrics.cardStyle.borderWidth, label).toBe('1px');
         expect(metrics.cardStyle.borderColor, label).toBe(theme === 'dark' ? 'rgb(48, 70, 94)' : 'rgb(207, 217, 232)');
-        expect(metrics.cardStyle.background, label).toBe(theme === 'dark' ? 'rgb(32, 44, 59)' : 'rgba(255, 255, 255, 0.78)');
+        expect(metrics.cardStyle.background, label).toBe(theme === 'dark' ? 'rgb(32, 44, 42)' : 'rgb(255, 255, 255)');
         expect(metrics.titleColor, label).toBe(theme === 'dark' ? 'rgb(241, 245, 249)' : 'rgb(23, 28, 43)');
         expect(metrics.titleContrast, label).toBeGreaterThanOrEqual(4.5);
         expect(metrics.buttonBackground, label).toBe('rgb(102, 112, 133)');
@@ -207,7 +207,7 @@ for (const theme of themes) {
           expect(field.input.left, label).toBeGreaterThanOrEqual(field.wrapper.left);
           expect(field.input.right, label).toBeLessThanOrEqual(field.wrapper.right + 1);
           expect(field.border, label).toBe(theme === 'dark' ? 'rgb(131, 151, 173)' : 'rgb(111, 107, 102)');
-          expect(field.surface, label).toBe(theme === 'dark' ? 'rgb(32, 44, 59)' : 'rgba(255, 255, 255, 0.72)');
+          expect(field.surface, label).toBe(theme === 'dark' ? 'rgb(23, 31, 30)' : 'rgb(244, 246, 239)');
         }
         expect(metrics.button.left, label).toBeGreaterThanOrEqual(metrics.form.left - 1);
         expect(metrics.button.right, label).toBeLessThanOrEqual(metrics.form.right + 1);
@@ -281,9 +281,11 @@ test('stable authenticated Home, search, and group-create visual baselines', asy
         await selectBaselineTheme(page, theme);
         if (viewport.width <= 760) {
           const rail = page.locator('.conversation-rail');
-          const activeChatsTab = rail.getByRole('button', {name: 'All chats', exact: true});
-          await expect(activeChatsTab).toBeVisible();
-          await expect(activeChatsTab).toHaveAttribute('aria-pressed', 'true');
+          const archive = rail.getByRole('button', {name: 'Archived', exact: true});
+          await expect(archive).toBeVisible();
+          await expect(archive).toBeInViewport({ratio: 1});
+          expect(await archive.evaluate(button => button.getBoundingClientRect().top >=
+            document.querySelector('.people-list')!.getBoundingClientRect().bottom - 1)).toBe(true);
           await expect(rail.locator('.people-list')).toBeVisible();
           await expect(rail.locator('.people-list .person-option')).toHaveCount(0);
         } else {

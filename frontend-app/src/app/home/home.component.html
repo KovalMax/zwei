@@ -1,7 +1,7 @@
 <section class="workspace" [class.conversation-open]="selectedConversation || isCreatingGroup || (groupRefreshStatusVisible() && showDepartedGroupStatus)" aria-label="Chat workspace">
     <aside class="conversation-rail">
         <div class="rail-heading">
-            <h1>Chats</h1>
+            <h1 aria-live="polite">{{ archiveMode === 'active' ? 'Chats' : 'Archived' }}</h1>
             <button type="button" class="new-group-button" (click)="openGroupCreation()" aria-label="Create group">New group</button>
         </div>
         <app-notice *ngIf="departedGroupRefreshFailed && !showDepartedGroupStatus" kind="error" [message]="(groupMembershipRefreshError || 'Could not refresh group membership.') + ' The group is hidden until access is verified.'" actionLabel="Refresh chats" (action)="refreshChats()"></app-notice>
@@ -28,10 +28,6 @@
             </button>
         </div>
 
-        <div class="archive-mode-tabs" role="group" aria-label="Chat list">
-            <button #archiveModeControl type="button" [class.active]="archiveMode === 'active'" [attr.aria-pressed]="archiveMode === 'active'" (click)="setArchiveMode('active')">All chats</button>
-            <button type="button" [class.active]="archiveMode === 'archived'" [attr.aria-pressed]="archiveMode === 'archived'" (click)="setArchiveMode('archived')">Archived</button>
-        </div>
         <app-notice *ngIf="archiveActionError" kind="error" [message]="archiveActionError"></app-notice>
         <div class="people-list" [class.has-conversations]="items.length > 0" *ngIf="!conversationsError && (conversations | async) as items" [zweiPullToRefresh]="!searchQuery.trim()" [pullToRefreshBusy]="pullRefreshing || groupSnapshotLoading || isLoading" (pullToRefresh)="refreshChats()">
             <button *ngIf="!searchQuery.trim()" class="pull-refresh-control" type="button" [disabled]="pullRefreshing || groupSnapshotLoading" (click)="refreshChats()">{{ pullRefreshing ? 'Refreshing chats…' : 'Refresh chats' }}</button>
@@ -43,13 +39,21 @@
             </button>
             <button #archiveActionTooltipRef="matTooltip" class="archive-chat-button" type="button" [attr.aria-disabled]="archiveActionsPending.has(conversation.id) ? 'true' : null" [attr.aria-label]="archiveActionLabel(conversation)" [attr.aria-busy]="archiveActionsPending.has(conversation.id) ? 'true' : null" [matTooltip]="archiveActionTooltip(conversation)" matTooltipClass="archive-chat-action-tooltip" [matTooltipDisabled]="archiveActionsPending.size > 0" matTooltipPosition="above" (click)="toggleArchive(conversation)"><zwei-icon [name]="archiveActionIcon(conversation)"></zwei-icon></button>
             </div>
-            <div class="empty-rail" *ngIf="items.length === 0 && !isLoading" role="status"><zwei-icon name="forum"></zwei-icon><span>{{ archiveMode === 'active' ? 'No conversations yet.' : 'No archived chats.' }}</span><small *ngIf="archiveMode === 'archived'">Archive a conversation from All chats to find it here.</small></div>
+            <div class="empty-rail" *ngIf="items.length === 0 && !isLoading" role="status">
+                <img src="assets/zwei-app-icon.svg" width="48" height="48" alt="">
+                <span>{{ archiveMode === 'active' ? 'No conversations yet.' : 'No archived chats.' }}</span>
+                <small>{{ archiveMode === 'active' ? 'Search for someone or create a group to get started.' : 'Archive a conversation from All chats to find it here.' }}</small>
+            </div>
             <app-notice *ngIf="groupPageError" kind="error" message="Could not load more groups." actionLabel="Retry" [actionDisabled]="groupSnapshotLoading" (action)="loadMoreGroups()"></app-notice>
             <button class="load-more-groups" *ngIf="canLoadMoreGroups() && !groupPageError" type="button" [disabled]="groupPageLoading || groupSnapshotLoading" (click)="loadMoreGroups()" [attr.aria-busy]="groupPageLoading || groupSnapshotLoading">{{ groupSnapshotLoading ? 'Refreshing groups…' : groupPageLoading ? 'Loading groups…' : 'Load more groups' }}</button>
             <span class="visually-hidden" *ngIf="groupsExhausted" role="status">All groups loaded.</span>
         </div>
-        <div class="empty-rail" *ngIf="isLoading" role="status" aria-live="polite"><zwei-icon name="hourglass_top"></zwei-icon><span>Loading {{ archiveMode === 'active' ? 'conversations' : 'archived chats' }}…</span></div>
+        <div class="empty-rail" *ngIf="isLoading" role="status" aria-live="polite"><app-loading-spinner aria-hidden="true"></app-loading-spinner><span>Loading {{ archiveMode === 'active' ? 'conversations' : 'archived chats' }}…</span></div>
         <app-notice *ngIf="conversationsError" class="conversation-list-error" kind="error" [message]="'Could not load ' + (archiveMode === 'active' ? 'chats' : 'archived chats') + '.'" actionLabel="Retry" (action)="retryConversationList()"></app-notice>
+        <button #archiveModeControl class="archive-navigation" type="button" (click)="setArchiveMode(archiveMode === 'active' ? 'archived' : 'active')">
+            <zwei-icon [name]="archiveMode === 'active' ? 'archive' : 'arrow_back'"></zwei-icon>
+            {{ archiveMode === 'active' ? 'Archived' : 'All chats' }}
+        </button>
     </aside>
 
     <main class="chat-panel" [zweiSwipeBack]="!!selectedConversation && !isCreatingGroup && !showGroupManager && !showGroupPresence && !emojiPickerOpen && !giphyPickerOpen && !shouldRenderDirectCallSurface(call.state.phase) && !groupCall?.isOngoing && groupCall?.state.phase !== 'requesting'" (swipeBack)="closeConversation()">
@@ -139,8 +143,9 @@
             </div>
         </section>
         <div class="chat-empty" [class.call-surface-hidden]="isCallSurfaceVisible()" *ngIf="!selectedConversation && !isCreatingGroup">
-            <div class="empty-orbit"><zwei-icon name="forum"></zwei-icon></div>
-            <span class="eyebrow">Private by design</span><h3>Your messages, your space</h3><p>Search for someone to start a secure one-to-one conversation.</p>
+            <img src="assets/zwei-app-icon.svg" width="76" height="76" alt="">
+            <h3>Your messages, your space</h3>
+            <p>Choose a chat or search for someone to start a conversation.</p>
         </div>
         <section #messageHistory class="message-history" *ngIf="selectedConversation && !(selectedConversation.kind === 'group' && selectedConversation.accessNeedsVerification) && !isCreatingGroup" [class.call-surface-hidden]="isCallSurfaceVisible() || (groupCall?.isOngoing && !groupCallMinimized)" aria-label="Message history" [zweiPullToRefresh]="!isCallSurfaceVisible() && !(groupCall?.isOngoing && !groupCallMinimized)" [pullToRefreshBusy]="historyPullRefreshing || isHistoryLoading" (pullToRefresh)="refreshSelectedHistory()">
             <button class="pull-refresh-control" type="button" [disabled]="historyPullRefreshing || isHistoryLoading" (click)="refreshSelectedHistory()">{{ historyPullRefreshing ? 'Refreshing messages…' : 'Refresh messages' }}</button>
