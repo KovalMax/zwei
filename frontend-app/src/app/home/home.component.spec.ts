@@ -8,6 +8,7 @@ import { BehaviorSubject, EMPTY, NEVER, Observable, of, Subject, throwError, map
 import {PushClickIntent, PushClickService} from '../pwa/push-click.service';
 
 import { HomeComponent, COMPOSER_EMOJIS } from './home.component';
+import {unreadBoundary} from './timeline';
 import { AppModule } from '../app.module';
 import { HomeModule } from './home.module';
 import { AuthService } from '../auth/auth.service';
@@ -971,6 +972,25 @@ describe('HomeComponent', () => {
         expect(component.selectedGiphy).toBeUndefined();
         expect(send.mock.calls.some(([event]) => event.type === 'message.send')).toBe(false);
         component.ngOnDestroy();
+    });
+
+    it('places the unread boundary on a visible incoming message and waits for missing history', () => {
+        const incoming = {...ownMessage('a', 3), senderId: 'peer'};
+        const sticker = {...incoming, id: 'hidden', sequence: 1, contentType: 'sticker' as const};
+        const history = [incoming, ownMessage('a', 2), sticker];
+        expect(unreadBoundary(history, 2, 'user-me')).toBe(incoming.id);
+        expect(unreadBoundary(history, 3, 'user-me')).toBeUndefined();
+        expect(unreadBoundary(history, 0, 'user-me')).toBeUndefined();
+    });
+
+    it('leaves shifted and composing Enter to the editor', () => {
+        const send = vi.spyOn(component, 'sendMessage');
+        for (const options of [{shiftKey: true}, {isComposing: true}]) {
+            const event = new KeyboardEvent('keydown', {key: 'Enter', cancelable: true, ...options});
+            component.onComposerEnter(event);
+            expect(event.defaultPrevented).toBe(false);
+        }
+        expect(send).not.toHaveBeenCalled();
     });
 
     it('offers only other members in the selected chat and creates an ID-backed keyboard mention', () => {
@@ -3039,9 +3059,13 @@ describe('HomeComponent', () => {
         expect(historyComponent.conversations.getValue()[0].unreadCount).toBe(1);
         expect(historyComponent.conversations.getValue()[0].lastMessageAt).toBe('2026-01-02T00:00:00Z');
 
+        historyComponent.profile = {id: 'user-me'} as Profile;
         historyComponent.selectConversation(historyComponent.conversations.getValue()[0]);
 
         expect(historyComponent.conversations.getValue()[0].unreadCount).toBe(0);
+        expect(historyComponent.unreadMessageID).toBe('background-message');
+        historyComponent.closeConversation();
+        expect(historyComponent.unreadMessageID).toBeUndefined();
     });
 
     it('restores a saved conversation after the conversation list loads', () => {

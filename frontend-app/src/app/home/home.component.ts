@@ -1,6 +1,7 @@
 import {ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, HostListener, Inject, OnDestroy, OnInit, Optional, QueryList, ViewChild, ViewChildren} from '@angular/core';
 import {MatTooltip} from '@angular/material/tooltip';
 import {WorkspaceSection} from './workspace-navigation.component';
+import {unreadBoundary} from './timeline';
 import {BehaviorSubject, finalize, map, Observable, Subscription, timeout} from 'rxjs';
 import {Conversation, GroupConversation, GroupMember, GroupPeerReadCursor, GroupRole} from './conversation.model';
 import {compareConversationActivityDescending} from './conversation-activity';
@@ -266,6 +267,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     public ngOnInit(): void {
         this.authService.profile().subscribe({next: profile => {
             this.profile = profile;
+            this.resolveUnreadBoundary();
             this.notifications?.setUserID(profile.id);
             this.notifications?.setAlertMode(profile.alert_mode ?? 'off');
             this.changeDetector.markForCheck();
@@ -310,6 +312,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public ngOnDestroy(): void {
+        this.resetTimeline(0);
         this.cancelDraftComposition();
         this.resetReplyLookups();
         this.clearGiphyPicker();
@@ -891,6 +894,8 @@ export class HomeComponent implements OnInit, OnDestroy {
         return output;
     }
     public copyCodeStatus = '';
+    private copyGeneration = 0;
+    private copyNoticeTimer?: number;
     public applyFormat(format: ComposerFormat, textarea = this.messageDraft?.nativeElement): void {
         if (!textarea || !this.selectedConversation || !this.socketReady) return;
         const result = applyComposerFormat(this.draft, this.draftMentions, textarea.selectionStart, textarea.selectionEnd, format, this.draftFormatted);
@@ -910,14 +915,23 @@ export class HomeComponent implements OnInit, OnDestroy {
         textarea.setSelectionRange(result.start, result.end);
         this.updateMentionSuggestions();
     }
-    public async copyCode(text: string): Promise<void> {
+    public async copyCode(text: string, subject: 'Code' | 'Message' = 'Code'): Promise<void> {
+        const generation = ++this.copyGeneration;
+        let status: string;
         try {
             if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
             await navigator.clipboard.writeText(text);
-            this.copyCodeStatus = 'Code copied.';
+            status = `${subject} copied.`;
         } catch {
-            this.copyCodeStatus = 'Could not copy code. Select and copy it manually.';
+            status = `Could not copy ${subject.toLowerCase()}. Select and copy it manually.`;
         }
+        if (generation !== this.copyGeneration) return;
+        window.clearTimeout(this.copyNoticeTimer);
+        this.copyCodeStatus = status;
+        this.copyNoticeTimer = window.setTimeout(() => {
+            this.copyCodeStatus = '';
+            this.changeDetector.markForCheck();
+        }, 4000);
         this.changeDetector.markForCheck();
     }
     public isGiphyMessage(message: Message): boolean { return parseGiphyMedia(message.body) !== null; }
@@ -1208,8 +1222,8 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     public onComposerEnter(event: Event): void {
         if (!(event instanceof KeyboardEvent)) return;
-        if (event.isComposing || this.draftComposing) return;
-        if (this.mentionSuggestions.length && !event.shiftKey) {
+        if (event.shiftKey || event.isComposing || this.draftComposing || event.keyCode === 229) return;
+        if (this.mentionSuggestions.length) {
             event.preventDefault();
             this.selectMention(this.mentionSuggestions[this.activeMentionIndex]);
         }
@@ -1502,6 +1516,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     private selectConversationInternal(conversation: Conversation, preserveCallSurface: boolean): void {
+        this.resetTimeline(conversation.unreadCount);
         if (this.selectedConversation?.id !== conversation.id) this.cancelDraftComposition();
         this.groupCall?.cancelDeferredIntentForConversation(conversation.id);
         this.stopTyping();
@@ -1544,6 +1559,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public closeConversation(trackNavigationIntent = true): void {
+        this.resetTimeline(0);
         this.cancelDraftComposition();
         if (this.groupCall?.isOngoing) this.minimizeGroupCall();
         if (this.isOngoingCall()) this.minimizeCall();
@@ -1617,6 +1633,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.mentionSuggestions = [];
         const timeout = window.setTimeout(() => this.markMessageUncertain(requestID), 10_000);
         this.pendingRequests.set(requestID, {clientMessageID: clientMessageId, timeout});
+        this.scrollToLatest();
         this.changeDetector.markForCheck();
     }
 
@@ -1799,7 +1816,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (event.type === 'message.created' && !this.isOwnMessage(message) && !incomingDuringCall) this.markSelectedConversationRead();
         this.updateConversationActivity(message.createdAt, incomingDuringCall);
         this.changeDetector.markForCheck();
-        this.scrollToLatest();
+        if (!this.awayFromLatest) this.scrollToLatest();
     }
 
     private refreshConversations(): void {
@@ -2150,7 +2167,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         }
         this.clearSelectedConversationUnreadCount();
         this.changeDetector.markForCheck();
-        this.scrollToLatest();
+        if (!this.awayFromLatest) this.scrollToLatest();
         if (event.payload.has_more) {
             this.reconcileSelectedConversation(request.generation, event.payload.next_after_sequence);
         }
@@ -2825,6 +2842,8 @@ export class HomeComponent implements OnInit, OnDestroy {
                 this.historyPullRefreshing = false;
                 this.historyPullError = false;
                 this.messages = this.mergeHistoryMessages([...history.messages].reverse());
+                if (!prepend) this.openingSequence ??= history.messages[0]?.sequence ?? 0;
+                this.resolveUnreadBoundary();
                 this.loadReplyQuotes(!prepend);
                 this.historyCursor = history.nextCursor;
                 const pushIsCurrent = pendingPush && pendingPush.generation === this.pushIntentGeneration && this.pendingPushMessageID === pendingPush.messageID;
@@ -2853,7 +2872,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                         if (element && this.selectedConversation?.id === conversationID) element.scrollTop = preserveScroll.scrollTop + (element.scrollHeight - preserveScroll.scrollHeight);
                         if (this.preserveHistoryScroll === preserveScroll) this.preserveHistoryScroll = undefined;
                     }, 0);
-                } else if (!prepend && !pushIsCurrent) this.scrollToLatest();
+                } else if (!prepend && !pushIsCurrent) this.scrollToLatest(true);
             },
             error: () => {
                 if (!this.isCurrentHistoryLoad(historyLoadID, conversationID)) return;
@@ -2979,10 +2998,47 @@ export class HomeComponent implements OnInit, OnDestroy {
         window.localStorage.removeItem(this.selectedConversationKey);
     }
 
-    private scrollToLatest(): void {
+    public awayFromLatest = false;
+    public unreadMessageID?: string;
+    private openingUnread = 0;
+    private openingSequence?: number;
+
+    private resolveUnreadBoundary(): void {
+        const through = this.openingSequence;
+        if (!through || !this.openingUnread || this.unreadMessageID || !this.profile?.id) return;
+        const history = this.messages.filter(message => message.sequence <= through).reverse();
+        this.unreadMessageID = unreadBoundary(history, this.openingUnread, this.profile.id);
+    }
+
+    private resetTimeline(unread: number): void {
+        this.openingUnread = unread;
+        this.openingSequence = undefined;
+        this.awayFromLatest = false;
+        this.unreadMessageID = undefined;
+        this.copyGeneration++;
+        window.clearTimeout(this.copyNoticeTimer);
+        this.copyCodeStatus = '';
+    }
+
+    public trackHistoryScroll(element: HTMLElement): void {
+        if (!element.clientHeight || this.preserveHistoryScroll) return;
+        this.awayFromLatest = element.scrollHeight - element.clientHeight - element.scrollTop > 80;
+    }
+
+    public jumpToLatest(): void {
+        this.awayFromLatest = false;
+        this.scrollToLatest();
+        this.messageDraft?.nativeElement.focus({preventScroll: true});
+    }
+
+    private scrollToLatest(startAtUnread = false): void {
+        const conversationID = this.selectedConversation?.id;
         window.setTimeout(() => {
             const element = this.messageHistory?.nativeElement;
-            if (element) element.scrollTop = element.scrollHeight;
+            if (!element || conversationID !== this.selectedConversation?.id || this.pendingPushMessageID) return;
+            const divider = startAtUnread && element.querySelector<HTMLElement>('.unread-divider');
+            if (divider) element.scrollTop += divider.getBoundingClientRect().top - element.getBoundingClientRect().top - 12;
+            else element.scrollTop = element.scrollHeight;
         });
     }
 
