@@ -936,6 +936,12 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
     expect(tooltipRect.width, JSON.stringify({theme, viewport, action: action.id, tooltipRect})).toBeGreaterThan(0);
     expect(tooltipRect.height, JSON.stringify({theme, viewport, action: action.id, tooltipRect})).toBeGreaterThan(0);
     expect(`${tooltipClasses} ${panelClasses}`).toContain('group-member-action-tooltip');
+    const interceptsPointer = await tooltip.evaluate(surface => {
+      const rect = surface.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      return !!hit?.closest('.mat-mdc-tooltip-panel');
+    });
+    expect(interceptsPointer, `${theme}/${viewport.width} ${action.label} tooltip must not intercept pointer movement`).toBe(false);
     expect(tooltipStyle?.fontSize, `${theme} ${viewport.width}px member action tooltip font`).toBe('10px');
     expect(tooltipRect.height, `${theme} ${viewport.width}px compact member action tooltip height: ${JSON.stringify({tooltipClasses, panelClasses, tooltipStyle})}`).toBeLessThanOrEqual(18);
     const tip = {left: tooltipRect.left, right: tooltipRect.right, top: tooltipRect.top, bottom: tooltipRect.bottom};
