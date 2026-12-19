@@ -2,7 +2,7 @@ import {ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, HostL
 import {MatTooltip} from '@angular/material/tooltip';
 import {WorkspaceSection} from './workspace-navigation.component';
 import {unreadBoundary} from './timeline';
-import {BehaviorSubject, finalize, map, Observable, Subscription, timeout} from 'rxjs';
+import {BehaviorSubject, finalize, fromEvent, map, merge, Observable, Subscription, timeout} from 'rxjs';
 import {Conversation, GroupConversation, GroupMember, GroupPeerReadCursor, GroupRole} from './conversation.model';
 import {compareConversationActivityDescending} from './conversation-activity';
 import {ConversationService, GroupProjectionNotFoundError} from './conversation.service';
@@ -163,12 +163,39 @@ export class HomeComponent implements OnInit, OnDestroy {
     public narrowStage = window.innerWidth <= 760;
     public inboxCollapsed = false;
     private stageMessages?: boolean;
+    public keyboardHeight?: number;
+    public keyboardTop = 0;
+    private beforeTypingHeight = 0;
+
+    public get compactStage(): boolean {
+        return this.showingStageMessages && this.narrowStage && !!this.keyboardHeight;
+    }
+
+    @HostListener('focusin')
+    public updateTypingViewport(): void {
+        const viewport = window.visualViewport;
+        const typing = document.activeElement?.matches('.call-thread textarea, .call-thread input');
+        if (!this.keyboardHeight && (!this.narrowStage || !this.showingStageMessages || !typing)) {
+            this.beforeTypingHeight = 0;
+            return;
+        }
+        if (!this.beforeTypingHeight) this.beforeTypingHeight = window.innerHeight;
+        // Compare both heights: some browsers shrink the layout viewport too.
+        const height = viewport?.height ?? window.innerHeight;
+        const obscured = Math.max(this.beforeTypingHeight, window.innerHeight) - height;
+        this.keyboardHeight = obscured > 120 && (!viewport || viewport.scale === 1) ? height : undefined;
+        if (!this.keyboardHeight && !typing) this.beforeTypingHeight = 0;
+        this.keyboardTop = viewport?.offsetTop ?? 0;
+        this.changeDetector.markForCheck();
+    }
 
     @HostListener('window:resize')
     public updateStageWidth(): void {
         const narrow = window.innerWidth <= 760;
         if (narrow === this.narrowStage) return;
         this.narrowStage = narrow;
+        this.beforeTypingHeight = 0;
+        this.keyboardHeight = undefined;
         this.stageMessages = undefined;
         this.inboxCollapsed = false;
     }
@@ -311,6 +338,11 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public ngOnInit(): void {
+        const viewport = window.visualViewport;
+        if (viewport) {
+            this.socketSubscriptions.add(merge(fromEvent(viewport, 'resize'), fromEvent(viewport, 'scroll'))
+                .subscribe(() => this.updateTypingViewport()));
+        }
         this.authService.profile().subscribe({next: profile => {
             this.profile = profile;
             this.resolveUnreadBoundary();

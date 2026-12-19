@@ -79,7 +79,9 @@
         }
     </aside>
 
-    <main class="chat-panel" [zweiSwipeBack]="!!selectedConversation && !isCreatingGroup && !showGroupManager && !showGroupPresence && !emojiPickerOpen && !giphyPickerOpen && !shouldRenderDirectCallSurface(call.state.phase) && !groupCall?.isOngoing && groupCall?.state.phase !== 'requesting'" (swipeBack)="closeConversation()">
+    <main class="chat-panel" [class.typing-stage]="compactStage" [style.height.px]="compactStage ? keyboardHeight : null"
+        [style.top.px]="compactStage ? keyboardTop : null"
+        [zweiSwipeBack]="!!selectedConversation && !isCreatingGroup && !showGroupManager && !showGroupPresence && !emojiPickerOpen && !giphyPickerOpen && !shouldRenderDirectCallSurface(call.state.phase) && !groupCall?.isOngoing && groupCall?.state.phase !== 'requesting'" (swipeBack)="closeConversation()">
         <header class="chat-header" *ngIf="!isCreatingGroup && !videoStage">
             <div class="chat-identity">
                 <button class="back-button" mat-icon-button aria-label="Back to chats" (click)="closeConversation()"><zwei-icon name="arrow_back"></zwei-icon></button>
@@ -121,9 +123,18 @@
                 <button type="button" class="inbox-toggle" (click)="inboxCollapsed = !inboxCollapsed"
                     [attr.aria-expanded]="!inboxCollapsed">{{ inboxCollapsed ? 'Show chats' : 'Hide chats' }}</button>
                 <strong>{{ headerDisplayName() }}</strong>
+                @if (compactStage) {
+                    @if (selectedConversation?.kind === 'group') {
+                        <button type="button" (pointerdown)="$event.preventDefault()" (click)="onGroupCallAction('mute')">{{ groupCall?.state?.muted ? 'Unmute' : 'Mute' }}</button>
+                        <button type="button" class="leave-stage" (pointerdown)="$event.preventDefault()" (click)="onGroupCallSurfaceIntent({type: 'leave'})">Leave</button>
+                    } @else {
+                        <button type="button" (pointerdown)="$event.preventDefault()" (click)="onDirectCallAction('mute')">{{ call.state.muted ? 'Unmute' : 'Mute' }}</button>
+                        <button type="button" class="leave-stage" (pointerdown)="$event.preventDefault()" (click)="onDirectCallSurfaceIntent({type: 'end'})">End call</button>
+                    }
+                }
                 <button type="button" (click)="toggleStageMessages()" [attr.aria-expanded]="showingStageMessages">
                     <zwei-icon [name]="showingStageMessages ? 'fullscreen' : 'forum'"></zwei-icon>
-                    {{ showingStageMessages ? 'Focus video' : 'Messages' }}
+                    {{ compactStage ? 'Restore video' : showingStageMessages ? 'Focus video' : 'Messages' }}
                 </button>
             </header>
         }
