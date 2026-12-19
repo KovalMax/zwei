@@ -45,14 +45,30 @@ func (s *Sender) Send(ctx context.Context, request SendRequest) (Message, bool, 
 	if !ValidateMentions(request.Body, request.Mentions) {
 		return Message{}, false, ErrInvalidMention
 	}
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return Message{}, false, ErrUnavailable
 	}
 	defer tx.Rollback(ctx)
 
+	// Membership changes serialize on the conversation row. Take the lock only
+	// for a sender who is active in this statement's snapshot.
+	var lockedID uuid.UUID
+	err = tx.QueryRow(ctx, `SELECT c.id FROM conversations c
+		JOIN conversation_members m ON m.conversation_id = c.id AND m.user_id = $1 AND m.active
+		WHERE c.id = $2 FOR UPDATE OF c`, request.SenderID, request.ConversationID).Scan(&lockedID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Message{}, false, ErrConversationNotFound
+	}
+	if err != nil {
+		return Message{}, false, ErrPersistence
+	}
+	// The fresh snapshot under the lock sees membership changes committed
+	// while the lock statement was waiting.
 	var retention string
-	err = tx.QueryRow(ctx, `SELECT u.retention_period FROM conversations c JOIN conversation_members m ON m.conversation_id = c.id AND m.user_id = $1 AND m.active JOIN users u ON u.id = $1 WHERE c.id = $2 FOR UPDATE OF c`, request.SenderID, request.ConversationID).Scan(&retention)
+	err = tx.QueryRow(ctx, `SELECT u.retention_period FROM conversation_members m
+		JOIN users u ON u.id = m.user_id
+		WHERE m.conversation_id = $1 AND m.user_id = $2 AND m.active`, lockedID, request.SenderID).Scan(&retention)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Message{}, false, ErrConversationNotFound
 	}
