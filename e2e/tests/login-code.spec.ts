@@ -141,6 +141,10 @@ async function capture(page: Page, info: TestInfo, name: string): Promise<void> 
   expect(metrics.card.left).toBeGreaterThanOrEqual(-1);
   expect(metrics.card.right).toBeLessThanOrEqual(metrics.width + 1);
   if (metrics.loading && metrics.width >= 1024) {
+    const spinner = await page.locator('.auth-loading app-loading-spinner').boundingBox();
+    const intro = await page.locator('.auth-intro').boundingBox();
+    expect(spinner!.y).toBeGreaterThanOrEqual(metrics.card.top);
+    expect(spinner!.y + spinner!.height).toBeLessThanOrEqual(intro!.y);
     expect(metrics.card.top).toBeGreaterThanOrEqual(metrics.scrollRegion.top - 1);
     expect(metrics.card.bottom).toBeLessThanOrEqual(metrics.scrollRegion.bottom + 1);
   }

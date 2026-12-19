@@ -852,7 +852,7 @@ test('uses the light auth theme when selected before the application starts', as
 
   await expect(page.locator('html')).toHaveClass(/light-theme/);
   await expect(page.locator('body')).toHaveClass(/light-theme/);
-  await expect(page.locator('.auth-card')).toHaveCSS('background-color', 'rgba(255, 255, 255, 0.78)');
+  await expect(page.locator('.auth-card')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
   await expect(page.getByRole('heading', {name: 'Sign in to zwei'})).toHaveCSS('color', 'rgb(23, 28, 43)');
 });
 
@@ -991,11 +991,11 @@ test('keeps login text and fields readable in both themes across the acceptance 
       if (theme === 'dark') {
         expect(metrics.text.find(item => item.text === 'Sign in to zwei')?.foreground).toBe('rgb(241, 245, 249)');
         expect(metrics.surfaces.page).toContain('0.07');
-        expect(metrics.surfaces.card).toBe('rgb(32, 44, 59)');
+        expect(metrics.surfaces.card).toBe('rgb(32, 44, 42)');
       } else {
         expect(metrics.text.find(item => item.text === 'Sign in to zwei')?.foreground).toBe('rgb(23, 28, 43)');
-        expect(metrics.surfaces.page).toContain('248, 223, 193');
-        expect(metrics.surfaces.card).toBe('rgba(255, 255, 255, 0.78)');
+        expect(metrics.surfaces.page).toContain('22, 58, 44');
+        expect(metrics.surfaces.card).toBe('rgb(255, 255, 255)');
       }
       await page.screenshot({path: testInfo.outputPath(`login-${theme}-${viewport.width}-${viewport.height}.png`), fullPage: false});
       await input(page, 'email').fill('reader@example.test');

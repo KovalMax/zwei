@@ -10,10 +10,8 @@
 @import "@fontsource/manrope/latin-700.css";
 @import "./app/home/home-call-minimized.css";
 @import "./app/home/home-messaging-media.css";
-app-home .archive-mode-tabs { display: flex; gap: 4px; margin: 10px 8px 2px; padding: 3px; border-radius: 11px; background: var(--chat-surface-raised); }
-app-home .archive-mode-tabs button { flex: 1; min-height: 44px; border: 0; border-radius: 8px; background: transparent; color: var(--chat-muted); font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
-app-home .archive-mode-tabs button.active { background: color-mix(in srgb, var(--chat-accent) 18%, var(--chat-surface)); box-shadow: inset 0 0 0 1px var(--chat-accent); color: var(--chat-text-strong); }
-app-home .archive-mode-tabs button:focus-visible, app-home .archive-chat-button:focus-visible { outline: 3px solid var(--zwei-focus); outline-offset: 2px; }
+@import "./app/grove-entry.css";
+app-home .archive-chat-button:focus-visible { outline: 3px solid var(--zwei-focus); outline-offset: 2px; }
 .dark-theme app-home .archive-chat-button { --zwei-focus: var(--chat-info); }
 app-home .conversation-row { display: flex; align-items: center; min-width: 0; }
 app-home .conversation-row .person-option { min-width: 0; flex: 1; }

@@ -1,0 +1,129 @@
+/* Entry and inbox share the same palette without changing active call or message surfaces. */
+:root {
+    --grove-paper: #f4f6ef;
+    --grove-panel: #fff;
+    --grove-dots: rgba(22, 58, 44, .09);
+}
+html.dark-theme {
+    --grove-paper: #171f1e;
+    --grove-panel: #202c2a;
+    --grove-dots: rgba(166, 229, 196, .07);
+}
+
+main.auth-page, app-home .workspace .chat-panel:has(> .chat-empty:not(.call-surface-hidden)) {
+    background: radial-gradient(var(--grove-dots) 1px, transparent 1px) 0 0 / 19px 19px var(--grove-paper);
+}
+body main.auth-page {
+    --login-accent: var(--zwei-brand-edge);
+    --auth-submit: var(--zwei-mint);
+    --auth-submit-text: var(--zwei-mint-ink);
+    --auth-card-surface: var(--grove-panel);
+    --login-card-surface: var(--grove-panel);
+    --login-field-surface: var(--grove-paper);
+    --zwei-card-padding: 32px;
+    font-family: var(--zwei-font);
+}
+body main.auth-page .auth-card {
+    --landscape-height: clamp(72px, 13dvh, 118px);
+    --landscape-logo: url("../assets/zwei-app-icon.svg");
+    position: relative;
+    min-width: 0;
+    padding-top: 0;
+}
+.auth-card::before {
+    content: "";
+    display: block;
+    margin: 0 calc(-1 * var(--zwei-card-padding)) 24px;
+    height: var(--landscape-height);
+    border-radius: 23px 23px 0 0;
+    background:
+        var(--landscape-logo) var(--zwei-card-padding) 50% / 38px 38px no-repeat,
+        radial-gradient(ellipse 52% 60% at 12% 130%, #63b998 99%, transparent 100%),
+        radial-gradient(ellipse 64% 65% at 94% 128%, #83cfaf 99%, transparent 100%),
+        radial-gradient(ellipse 57% 77% at 24% 118%, #a6e5c4 99%, transparent 100%),
+        radial-gradient(circle at 75% 37%, #fff5c8 21px, transparent 22px) #d9f1e4;
+}
+.dark-theme .auth-card::before { background-color: #28443e; }
+body main.auth-page .auth-card:has(> .auth-loading) { --landscape-logo: none; }
+body main.auth-page .auth-card > .auth-loading {
+    position: absolute;
+    inset: 0 auto auto var(--zwei-card-padding);
+    min-height: 0;
+    height: var(--landscape-height);
+    display: grid;
+    place-items: center;
+}
+body main.auth-page .auth-loading app-loading-spinner { width: 38px; height: 38px; box-shadow: none; }
+body .auth-card :is(h1, button, input, .mdc-floating-label) { font-family: var(--zwei-font); }
+body .auth-card .auth-form .mat-mdc-form-field {
+    --mat-form-field-outlined-container-shape: 14px;
+}
+body .auth-card .auth-form .mat-mdc-text-field-wrapper { border-radius: 14px; }
+body .auth-card button:not(.submit-button) { min-height: var(--zwei-target); }
+@media (max-width: 600px) {
+    body main.auth-page { --zwei-card-padding: 22px; }
+    body main.auth-page .auth-card { padding-inline: var(--zwei-card-padding); }
+    .auth-card::before { border-radius: 19px 19px 0 0; }
+}
+@media (max-height: 600px) {
+    body main.auth-page .auth-card { --landscape-height: 54px; }
+    .auth-card::before { margin-bottom: 16px; }
+}
+
+app-home .workspace .conversation-rail {
+    box-sizing: border-box;
+    min-height: 0;
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+    background: var(--grove-panel);
+    font-family: var(--zwei-font);
+    --zwei-focus: var(--zwei-brand-edge);
+}
+app-home .conversation-rail .pull-refresh-control { min-height: var(--zwei-target); }
+app-home .conversation-rail .rail-heading h1,
+app-home .workspace .chat-empty h3 { font: 700 24px/1.2 var(--zwei-font); letter-spacing: -.04em; }
+app-home .conversation-rail .rail-heading .new-group-button {
+    min-height: var(--zwei-target);
+    padding-inline: 14px;
+    border: 0;
+    border-radius: 14px;
+    font: 700 14px var(--zwei-font);
+    color: var(--zwei-mint-ink);
+    background: var(--zwei-mint);
+}
+app-home .conversation-rail .rail-heading .new-group-button:hover { background: #8edab5; }
+app-home .conversation-rail .archive-navigation {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex: none;
+    margin-top: auto;
+    padding: 12px 16px;
+    min-height: 48px;
+    border: 0;
+    border-radius: 14px;
+    color: var(--zwei-brand-text);
+    background: var(--zwei-brand-surface);
+    font: 700 14px var(--zwei-font);
+    cursor: pointer;
+}
+app-home .conversation-rail .archive-navigation:hover { box-shadow: inset 0 0 0 1px var(--zwei-brand-edge); }
+app-home .conversation-rail :is(.archive-navigation, .new-group-button):focus-visible {
+    outline: 3px solid var(--zwei-brand-edge);
+    outline-offset: 2px;
+}
+app-home .conversation-rail .people-list .conversation-row .person-option { border-radius: 16px; font-family: var(--zwei-font); }
+app-home .conversation-rail .people-list .conversation-row .person-option.selected,
+app-home .conversation-rail .people-list .conversation-row .person-option:hover {
+    background: var(--zwei-brand-surface);
+}
+app-home .workspace .conversation-rail .person-avatar,
+app-home .workspace .conversation-rail .unread-count { background: var(--zwei-mint); color: var(--zwei-mint-ink); }
+app-home .conversation-rail .conversation-copy small,
+app-home .conversation-rail .empty-rail small { font-size: 13px; }
+app-home .conversation-rail .empty-rail { gap: 14px; }
+app-home .conversation-rail > .empty-rail { min-height: 0; overflow: auto; padding-block: 12px; }
+app-home .workspace .chat-empty img { margin-bottom: 24px; border-radius: 25%; box-shadow: 0 0 0 10px var(--zwei-brand-surface); }
+@media (prefers-reduced-motion: no-preference) {
+    :is(.chat-empty, .empty-rail) > img { animation: grove-arrive 360ms ease-out; }
+    @keyframes grove-arrive { from { opacity: .5; transform: translateY(5px); } }
+}

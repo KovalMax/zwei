@@ -3968,7 +3968,7 @@ test('register, create conversation, and deliver a message', async ({ browser },
          const field = rail?.querySelector<HTMLElement>('.search-field');
          const input = field?.querySelector<HTMLInputElement>('input');
          const result = results.querySelector<HTMLElement>('.search-result');
-         const modeTabs = rail?.querySelector<HTMLElement>('.archive-mode-tabs');
+         const modeTabs = rail?.querySelector<HTMLElement>('.archive-navigation');
          const outline = field?.querySelector<HTMLElement>('.mdc-notched-outline__trailing');
          if (!rail || !field || !input || !result || !modeTabs || !outline) throw new Error('Open people search is incomplete');
          const rect = (element: Element) => {
@@ -5421,7 +5421,7 @@ test('archived direct-message push click opens Archived without unarchiving', as
     const targetArticle = page.locator(`#message-${target.id}`);
     await expect(targetArticle).toContainText(targetBody, {timeout: 10_000});
     await expect(targetArticle).toHaveClass(/message-highlight/);
-    await expect(page.locator('.archive-mode-tabs button.active')).toHaveText('Archived');
+    await expect(page.locator('.rail-heading h1')).toHaveText('Archived');
     await expect(page.locator('.person-option.selected')).toContainText('Archived Push Sender');
 
     for (const theme of ['light', 'dark'] as const) {
@@ -6262,11 +6262,11 @@ test('measures visible Home rail and composer text contrast in light and dark th
   try {
     await register(page, uniqueEmail('mobile-text-contrast'), 'Contrast');
     await waitForLiveConnection(page);
-    const allChats = page.getByRole('button', {name: 'All chats', exact: true});
+    const archiveLink = page.getByRole('button', {name: 'Archived', exact: true});
     const searchInput = page.locator('.search-field input');
     const searchLabel = page.locator('.search-field .mdc-floating-label');
     const composer = page.locator('.composer textarea');
-    await expect(allChats).toHaveText('All chats');
+    await expect(archiveLink).toHaveText('Archived');
     await expect(composer).toBeDisabled();
     await expect(composer).toHaveAttribute('placeholder', 'Choose a chat to start messaging');
 
@@ -6281,11 +6281,11 @@ test('measures visible Home rail and composer text contrast in light and dark th
       await expect(page.locator('.search-field .mdc-text-field--focused')).toBeVisible();
       await expect.poll(async () => (await measureRenderedTextContrastAtSurface(searchInput, '::placeholder')).opacity).toBeGreaterThanOrEqual(0.99);
       const metrics = {
-        allChats: await measureRenderedTextContrastAtSurface(allChats),
+        archiveLink: await measureRenderedTextContrastAtSurface(archiveLink),
         searchPlaceholder: await measureRenderedTextContrastAtSurface(searchInput, '::placeholder'),
       };
       console.log(`HOME_MOBILE_TEXT_CONTRAST ${JSON.stringify({theme, viewport: {width: 390, height: 844}, metrics})}`);
-      expect(metrics.allChats.ratio, `${theme} All chats contrast: ${JSON.stringify(metrics.allChats)}`).toBeGreaterThanOrEqual(4.5);
+      expect(metrics.archiveLink.ratio, `${theme} archive contrast: ${JSON.stringify(metrics.archiveLink)}`).toBeGreaterThanOrEqual(4.5);
       expect(metrics.searchPlaceholder.opacity, `${theme} focused search placeholder opacity`).toBeGreaterThan(0);
       expect(metrics.searchPlaceholder.ratio, `${theme} focused Name or email contrast: ${JSON.stringify(metrics.searchPlaceholder)}`).toBeGreaterThanOrEqual(4.5);
       await page.screenshot({path: testInfo.outputPath(`home-mobile-empty-text-contrast-${theme}-390.png`), fullPage: false});
@@ -7662,7 +7662,7 @@ test('keeps long People search scrollable and keyboard-accessible across themes 
           const heading = rail?.querySelector<HTMLElement>('.rail-heading');
           const input = rail?.querySelector<HTMLElement>('.search-field');
           const status = rail?.querySelector<HTMLElement>('.group-search-status');
-          const modeTabs = rail?.querySelector<HTMLElement>('.archive-mode-tabs');
+          const modeTabs = rail?.querySelector<HTMLElement>('.archive-navigation');
           const firstConversation = rail?.querySelector<HTMLElement>('.people-list .person-option');
           const rect = (element?: HTMLElement) => {
             const bounds = element?.getBoundingClientRect();
