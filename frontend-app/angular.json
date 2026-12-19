@@ -28,6 +28,7 @@
                         "assets": [
                             {"glob": "ngsw-worker-e2e.js", "input": "public", "output": ""},
                             "src/assets",
+                            "src/favicon.ico",
                             "src/manifest.webmanifest"
                         ],
                         "styles": [

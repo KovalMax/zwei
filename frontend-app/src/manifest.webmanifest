@@ -3,21 +3,27 @@
   "short_name": "Zwei",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#111827",
-  "theme_color": "#111827",
+  "background_color": "#f4f6ef",
+  "theme_color": "#d9f1e4",
   "description": "Private server-mediated messaging by Zwei.",
     "icons": [
         {
             "src": "assets/zwei-app-icon-192.png",
             "sizes": "192x192",
             "type": "image/png",
-            "purpose": "any maskable"
+            "purpose": "any"
         },
         {
             "src": "assets/zwei-app-icon-512.png",
             "sizes": "512x512",
             "type": "image/png",
-            "purpose": "any maskable"
+            "purpose": "any"
+        },
+        {
+            "src": "assets/zwei-maskable-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable"
         }
   ]
 }

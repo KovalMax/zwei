@@ -37,7 +37,7 @@ describe('HeaderComponent', () => {
         const brand = fixture.nativeElement.querySelector('.brand') as HTMLAnchorElement;
         const icon = brand.querySelector('.brand-mark') as HTMLImageElement;
 
-        expect(icon.getAttribute('src')).toBe('assets/zwei-brand-mark.svg');
+        expect(icon.getAttribute('src')).toBe('assets/zwei-app-icon.svg');
         expect(icon.getAttribute('alt')).toBe('');
         expect(brand.textContent?.trim()).toBe('zwei');
     });

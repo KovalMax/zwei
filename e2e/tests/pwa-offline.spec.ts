@@ -230,8 +230,12 @@ for (const outcome of ['success', 'unauthorized'] as const) {
         message: `expected one browser refresh; observed auth requests: ${authRequests.join(', ') || '(none)'}`,
       }).toBe(1);
       expect(await page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
-      const spinner = page.locator('app-root-redirect .lds-ring');
+      const spinner = page.locator('app-root-redirect app-loading-spinner');
       await expect(spinner).toBeVisible();
+      const bubbles = spinner.locator('path');
+      await expect(bubbles).toHaveCount(2);
+      await page.emulateMedia({reducedMotion: 'no-preference'});
+      await expect.poll(() => bubbles.evaluateAll(nodes => nodes.map(n => n.getAnimations().length))).toEqual([1, 1]);
       for (const theme of ['dark-theme', 'light-theme']) {
         await page.evaluate(selected => {
           for (const element of [document.documentElement, document.body]) {
@@ -246,8 +250,8 @@ for (const outcome of ['success', 'unauthorized'] as const) {
             const content = document.querySelector('.app-content')!.getBoundingClientRect();
             const header = document.querySelector('app-header')!.getBoundingClientRect();
             const banner = document.querySelector('.offline-banner')?.getBoundingClientRect();
-            const ringColor = getComputedStyle(node.firstElementChild!).borderTopColor;
-            const canvasColor = getComputedStyle(document.querySelector('.app-shell')!).backgroundColor;
+            const bubbleColor = getComputedStyle(node.querySelector('path')!).fill;
+            const tileColor = getComputedStyle(node.querySelector('rect')!).fill;
             const luminance = (color: string) => {
               const values = color.match(/\d+(?:\.\d+)?/g)!.slice(0, 3).map(Number).map(value => {
                 const c = value / 255;
@@ -255,7 +259,7 @@ for (const outcome of ['success', 'unauthorized'] as const) {
               });
               return values[0] * .2126 + values[1] * .7152 + values[2] * .0722;
             };
-            const a = luminance(ringColor), b = luminance(canvasColor);
+            const a = luminance(bubbleColor), b = luminance(tileColor);
             return {dx: Math.abs((rect.left + rect.right - content.left - content.right) / 2), dy: Math.abs((rect.top + rect.bottom - content.top - content.bottom) / 2), contained: rect.left >= content.left && rect.right <= content.right && rect.top >= content.top && rect.bottom <= content.bottom, belowHeader: rect.top >= header.bottom, belowBanner: !banner || rect.top >= banner.bottom, bannerVisible: !!banner, noOverflow: document.documentElement.scrollWidth <= innerWidth, contrast: (Math.max(a, b) + .05) / (Math.min(a, b) + .05)};
           });
           expect(layout.dx, `${theme} ${viewport.width} horizontal center`).toBeLessThan(2);
@@ -273,7 +277,7 @@ for (const outcome of ['success', 'unauthorized'] as const) {
       await expect(status).toHaveAttribute('aria-atomic', 'true');
       await expect(status.locator('.visually-hidden')).toHaveCSS('position', 'absolute');
       await page.emulateMedia({reducedMotion: 'reduce'});
-      expect(await spinner.locator('div').first().evaluate(node => getComputedStyle(node).animationName)).toBe('none');
+      await expect.poll(() => bubbles.evaluateAll(nodes => nodes.map(n => n.getAnimations().length))).toEqual([0, 0]);
       release();
       await expect(page).toHaveURL(new RegExp(outcome === 'success' ? '/home$' : '/login$'));
       await expect(spinner).toHaveCount(0);

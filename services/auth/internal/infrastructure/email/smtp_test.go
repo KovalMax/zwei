@@ -148,7 +148,7 @@ func TestSMTPDeliversBrandedAccountEmails(t *testing.T) {
 			}
 			// SHA-256 of frontend-app/src/assets/zwei-app-icon-192.png.
 			hash := sha256.Sum256(png)
-			if hex.EncodeToString(hash[:]) != "3fc10f1c10503216cfb632d6d6799fb8b8b7ea3edf8c7f8a18e7919d9e8c6e3f" {
+			if hex.EncodeToString(hash[:]) != "dc29dd8e99a3084c5c3d05787627769a70614f12c4cfab3a86f648968ab0afa3" {
 				t.Fatal("inline image differs from the Zwei app icon")
 			}
 			for _, parts := range []*multipart.Reader{related, alternative} {
