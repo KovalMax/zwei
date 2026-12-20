@@ -630,6 +630,9 @@ func (r *blockedPresenceReplay) Pending(ctx context.Context, device uuid.UUID, _
 func (*blockedPresenceReplay) MarkDelivered(context.Context, uuid.UUID, []uuid.UUID) error {
 	return nil
 }
+func (*blockedPresenceReplay) MessageVisibleTo(context.Context, uuid.UUID, []uuid.UUID) ([]uuid.UUID, error) {
+	return nil, nil
+}
 
 func TestHubPresenceTransitionsStayOrderedDuringReplayAndSiblingRemoval(t *testing.T) {
 	userID, deviceID := uuid.New(), uuid.New()
@@ -1239,13 +1242,25 @@ func (c *replayRecordingClient) SendReplayJSON(_ context.Context, event any) boo
 
 func TestHubRetainsLiveDeliveryWhenSocketQueueRejects(t *testing.T) {
 	recipientID := uuid.New()
-	delivery := &fakeDelivery{}
-	client := &recordingClient{identity: sharedauth.Identity{UserID: recipientID, DeviceID: uuid.NewString()}, sendFailure: true}
+	delivery := &liveVisibilityDelivery{lookup: func(context.Context, uuid.UUID, []uuid.UUID) ([]uuid.UUID, error) {
+		return []uuid.UUID{recipientID}, nil
+	}}
+	var attempts []string
+	client := &orderedRecordingClient{
+		recordingClient: recordingClient{identity: sharedauth.Identity{UserID: recipientID, DeviceID: uuid.NewString()}, sendFailure: true},
+		delivered:       &attempts,
+		name:            "recipient",
+	}
 	hub := NewHub(nil, nil, nil, delivery, nil, nil, nil)
-	hub.Add(context.Background(), client)
+	if hub.Register(t.Context(), client) == nil {
+		t.Fatal("register recipient socket")
+	}
 
 	hub.DeliverMessageCreated(messaging.Message{ID: uuid.New(), RecipientID: recipientID})
 
+	if !equalStrings(attempts, []string{"recipient:message.created"}) {
+		t.Fatalf("socket enqueue attempts = %v, want one message.created attempt", attempts)
+	}
 	if len(delivery.markedMessageIDs) != 0 {
 		t.Fatalf("marked live delivery after queue rejection = %v", delivery.markedMessageIDs)
 	}
@@ -1992,6 +2007,9 @@ type fakeDelivery struct {
 
 func (f *fakeDelivery) Pending(context.Context, uuid.UUID, int) ([]messaging.Message, error) {
 	return f.pending, nil
+}
+func (*fakeDelivery) MessageVisibleTo(context.Context, uuid.UUID, []uuid.UUID) ([]uuid.UUID, error) {
+	return nil, nil
 }
 func (f *fakeDelivery) MarkDelivered(_ context.Context, deviceID uuid.UUID, messageIDs []uuid.UUID) error {
 	f.markedDeviceID = deviceID

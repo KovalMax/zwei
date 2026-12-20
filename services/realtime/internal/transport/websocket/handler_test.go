@@ -874,6 +874,10 @@ func (r *stubDeliveryRepository) Pending(context.Context, uuid.UUID, int) ([]mes
 	return batch, nil
 }
 
+func (*stubDeliveryRepository) MessageVisibleTo(context.Context, uuid.UUID, []uuid.UUID) ([]uuid.UUID, error) {
+	return nil, nil
+}
+
 func (r *stubDeliveryRepository) MarkDelivered(_ context.Context, _ uuid.UUID, ids []uuid.UUID) error {
 	r.delivered.Add(int64(len(ids)))
 	if r.marked != nil {
@@ -2076,6 +2080,10 @@ func (r *blockedReplayRepository) Pending(ctx context.Context, _ uuid.UUID, _ in
 
 func (*blockedReplayRepository) MarkDelivered(context.Context, uuid.UUID, []uuid.UUID) error {
 	return nil
+}
+
+func (*blockedReplayRepository) MessageVisibleTo(context.Context, uuid.UUID, []uuid.UUID) ([]uuid.UUID, error) {
+	return nil, nil
 }
 
 func TestServeHTTPReadsCommandsAndCancelsReplayOnDisconnect(t *testing.T) {

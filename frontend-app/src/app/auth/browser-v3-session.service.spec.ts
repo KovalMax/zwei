@@ -35,6 +35,10 @@ describe('BrowserV3SessionService (staged)', () => {
             queue = queue.then(callback);
             return queue;
         }}});
+        configureAdapter();
+    });
+
+    function configureAdapter() {
         TestBed.configureTestingModule({
             providers: [
                 provideHttpClient(withInterceptors([(request, next) => {
@@ -47,7 +51,13 @@ describe('BrowserV3SessionService (staged)', () => {
         });
         adapter = TestBed.inject(BrowserV3SessionService);
         http = TestBed.inject(HttpTestingController);
-    });
+    }
+
+    function reloadAdapter() {
+        http.verify();
+        TestBed.resetTestingModule();
+        configureAdapter();
+    }
 
     afterEach(() => {
         http.verify();
@@ -72,9 +82,9 @@ describe('BrowserV3SessionService (staged)', () => {
         req.flush({deadline}, {status: 201, statusText: 'Created'});
     };
 
-    const response = (name = cookieName, epoch = 3) => ({
-        browser_id: browserId, generation, cookie_name: name, token_type: 'Bearer', expires_in: 900,
-        access_token: `header.${btoa(JSON.stringify({sub: subject, browser_id: browserId, browser_generation: generation, browser_epoch: epoch}))}.signature`,
+    const response = (name = cookieName, epoch = 3, head = selectors) => ({
+        browser_id: head.browser_id, generation: head.generation, cookie_name: name, token_type: 'Bearer', expires_in: 900,
+        access_token: `header.${btoa(JSON.stringify({sub: subject, browser_id: head.browser_id, browser_generation: head.generation, browser_epoch: epoch}))}.signature`,
     });
 
     const confirmScope = async () => (await post('cookies/confirm', {scope_id: scope})).flush(null, {status: 204, statusText: 'No Content'});
@@ -144,6 +154,85 @@ describe('BrowserV3SessionService (staged)', () => {
         expect((await queued).binding.cookieName).toBe(latestCookie);
         await expect(firstValueFrom(adapter.refresh({...binding, generation: browserId}))).rejects.toMatchObject({kind: 'scope-changed'});
         expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toEqual([nextCookie]);
+    });
+
+    const rotationSelectors = {...selectors, request_id: generation};
+    const rotationFields = {...rotationSelectors, cookie_name: cookieName};
+
+    it('allows a fresh sign-in after a rejected rotation and a reload', async () => {
+        await signIn();
+        const rotation = firstValueFrom(adapter.refresh(binding)).catch(error => error);
+        await reserve('rotation', rotationFields);
+        (await post('refresh', rotationFields)).flush({error: 'invalid credentials'}, {status: 401, statusText: 'Unauthorized'});
+        expect(await rotation).toMatchObject({status: 401});
+
+        reloadAdapter();
+        expect(adapter.pendingPurpose()).toBeNull();
+        expect(adapter.selectedBinding()).toBeNull();
+        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toEqual([cookieName]);
+        const fresh = {scope_id: scope, request_id: subject, browser_id: requestId, generation: browserId};
+        vi.mocked(crypto.randomUUID).mockReturnValueOnce(subject).mockReturnValueOnce(requestId).mockReturnValueOnce(browserId);
+        const loginAfterReload = firstValueFrom(adapter.login(login));
+        await reserve('password', fresh);
+        (await post('login', {...fresh, email: login.email, password: login.password, device_id: login.deviceId})).flush(response(nextCookie, 3, fresh));
+        (await post('cookies/observe', {scope_id: scope, cookie_name: nextCookie})).flush({newly_observed: true});
+        await expect(loginAfterReload).resolves.toMatchObject({binding: {browserId: fresh.browser_id, cookieName: nextCookie}});
+    });
+
+    it.each([
+        {status: 0, message: 'Network error'},
+        {status: 503, message: 'browser cookie ledger unavailable'},
+        {status: 401, message: 'browser cookie scope not confirmed'},
+    ])('keeps an ambiguous rotation ($message) pending until the server confirms it cannot commit', async ({status, message}) => {
+        await signIn();
+        const rotation = firstValueFrom(adapter.refresh(binding)).catch(error => error);
+        await reserve('rotation', rotationFields);
+        const sent = await post('refresh', rotationFields);
+        if (status === 0) sent.error(new ProgressEvent('error'));
+        else sent.flush({error: message}, {status, statusText: message});
+        expect(await rotation).toMatchObject({status});
+
+        reloadAdapter();
+        expect(adapter.pendingPurpose()).toBe('rotation');
+        await expect(firstValueFrom(adapter.login(login))).rejects.toMatchObject({kind: 'operation-pending'});
+        const checkStatus = async (state: string) => {
+            const recovery = firstValueFrom(adapter.recoverSession());
+            (await post('cookies/request/status', {...rotationSelectors, purpose: 'rotation'})).flush({state});
+            return recovery;
+        };
+        await expect(checkStatus('pending')).resolves.toEqual({state: 'pending'});
+        expect(adapter.pendingPurpose()).toBe('rotation');
+        await expect(checkStatus('unavailable')).resolves.toEqual({state: 'unavailable', resume: binding});
+        expect(adapter.pendingPurpose()).toBeNull();
+        expect(adapter.selectedBinding()).toEqual(binding);
+    });
+
+    it('recovers a lost rotation response when a committed proof appears after a status check', async () => {
+        await signIn();
+        const rotation = firstValueFrom(adapter.refresh(binding)).catch(error => error);
+        await reserve('rotation', rotationFields);
+        (await post('refresh', rotationFields)).error(new ProgressEvent('error'));
+        expect(await rotation).toMatchObject({status: 0});
+
+        reloadAdapter();
+        const requestStatus = {...rotationSelectors, purpose: 'rotation'};
+        const unconfirmed = firstValueFrom(adapter.recoverSession());
+        (await post('cookies/request/status', requestStatus)).flush({state: 'committed_unconfirmed'});
+        await expect(unconfirmed).resolves.toEqual({state: 'committed_unconfirmed'});
+        expect(adapter.pendingPurpose()).toBe('rotation');
+
+        const recovery = firstValueFrom(adapter.recoverSession());
+        vi.mocked(crypto.randomUUID).mockReturnValueOnce(subject);
+        (await post('cookies/request/status', requestStatus)).flush({state: 'committed_present', cookie_name: nextCookie});
+        (await post('cookies/observe', {scope_id: scope, cookie_name: nextCookie})).flush({newly_observed: true});
+        const recoveryFields = {...rotationSelectors, request_id: subject, cookie_name: nextCookie};
+        await reserve('rotation', recoveryFields);
+        const recoveredCookie = '__Host-zwei_v3_refresh_11111111111111111111111111111111';
+        (await post('refresh', recoveryFields)).flush(response(recoveredCookie));
+        (await post('cookies/observe', {scope_id: scope, cookie_name: recoveredCookie})).flush({newly_observed: true});
+        await expect(recovery).resolves.toMatchObject({state: 'recovered', session: {binding: {...binding, cookieName: recoveredCookie}}});
+        expect(adapter.pendingPurpose()).toBeNull();
+        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toContain(cookieName);
     });
 
     it('skips an unavailable revoked proof and retires enough other proofs before signing in once', async () => {
@@ -278,6 +367,35 @@ describe('BrowserV3SessionService (staged)', () => {
         expect(await recover).toEqual(expect.objectContaining({kind: 'capacity'}));
         expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').pending).toMatchObject({requestId, purpose: 'setup'});
         http.expectNone(root + 'refresh');
+    });
+
+    it.each(['rejected', 'unavailable'])('clears the older account selection after the recovered sign-in rotation is %s', async outcome => {
+        const pending = {requestId: subject, browserId: generation, generation: requestId, purpose: 'password', phase: 'dispatched'};
+        localStorage.setItem(sessionKey, JSON.stringify({scopeId: scope, binding, pending, retiring: []}));
+        const otherHead = {scope_id: scope, request_id: pending.requestId, browser_id: pending.browserId, generation: pending.generation};
+        vi.mocked(crypto.randomUUID).mockReset().mockReturnValueOnce(browserId);
+        const recovery = firstValueFrom(adapter.recoverSession()).catch(error => error);
+        (await post('cookies/request/status', {...otherHead, purpose: 'password'})).flush({state: 'committed_present', cookie_name: nextCookie});
+        (await post('cookies/observe', {scope_id: scope, cookie_name: nextCookie})).flush({newly_observed: true});
+        const recoveryFields = {...otherHead, request_id: browserId};
+        const refreshFields = {...recoveryFields, cookie_name: nextCookie};
+        await reserve('rotation', refreshFields);
+        const refresh = await post('refresh', refreshFields);
+        if (outcome === 'rejected') {
+            refresh.flush({error: 'invalid credentials'}, {status: 401, statusText: 'Unauthorized'});
+            expect(await recovery).toMatchObject({status: 401});
+        } else {
+            refresh.error(new ProgressEvent('error'));
+            expect(await recovery).toMatchObject({status: 0});
+            const check = firstValueFrom(adapter.recoverSession());
+            (await post('cookies/request/status', {...recoveryFields, purpose: 'rotation'})).flush({state: 'unavailable'});
+            await expect(check).resolves.toEqual({state: 'unavailable'});
+        }
+
+        reloadAdapter();
+        expect(adapter.pendingPurpose()).toBeNull();
+        expect(adapter.selectedBinding()).toBeNull();
+        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toEqual([nextCookie]);
     });
 
     it('sends only stored nonsecret selectors for OTP fence and restart, and retains them on a failed barrier', async () => {

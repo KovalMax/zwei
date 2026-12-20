@@ -133,10 +133,16 @@ export class BrowserV3AuthFacade implements OnDestroy {
     recoverSession(): Observable<Token | null> {
         return defer(() => {
             const revision = this.revision;
-            return this.whenReady(() => this.adapter.recoverSession()).pipe(map(result => {
-                if (result.state !== 'recovered') return null;
-                if (revision !== this.revision) throw new BrowserCookieLedgerError('scope-changed');
-                return this.publish(result.session, true);
+            return this.whenReady(() => this.adapter.recoverSession()).pipe(switchMap(result => {
+                if (result.state === 'recovered') {
+                    if (revision !== this.revision) throw new BrowserCookieLedgerError('scope-changed');
+                    return of(this.publish(result.session, true));
+                }
+                if (result.state !== 'unavailable' || !result.resume || revision !== this.revision) return of(null);
+                return this.adapter.refresh(result.resume).pipe(
+                    map(session => revision === this.revision ? this.publish(session, false) : null),
+                    catchError(() => of(null)),
+                );
             }));
         });
     }

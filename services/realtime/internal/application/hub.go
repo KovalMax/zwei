@@ -64,6 +64,7 @@ const (
 	groupCallStartTimeout      = 3 * time.Second
 	presenceSnapshotTimeout    = 15 * time.Second
 	presenceDeliveryTimeout    = 20 * time.Second
+	messageVisibilityTimeout   = 2 * time.Second
 )
 
 type PresenceRepository interface {
@@ -140,6 +141,7 @@ type ConnectionBudget interface {
 }
 
 type DeliveryRepository interface {
+	MessageVisibleTo(context.Context, uuid.UUID, []uuid.UUID) ([]uuid.UUID, error)
 	Pending(context.Context, uuid.UUID, int) ([]messaging.Message, error)
 	MarkDelivered(context.Context, uuid.UUID, []uuid.UUID) error
 }
@@ -1447,18 +1449,61 @@ func (h *Hub) handleReconcile(ctx context.Context, client Client, requestID stri
 }
 
 func (h *Hub) DeliverMessageCreated(message messaging.Message) {
+	// The message has committed, so local fallback can outlive the sender.
+	h.DeliverMessageFanout(context.Background(), message)
+}
+
+func (h *Hub) DeliverMessageFanout(ctx context.Context, message messaging.Message) {
+	if h.delivery == nil || ctx.Err() != nil {
+		return
+	}
 	userIDs := message.RecipientIDs
 	if len(userIDs) == 0 && message.RecipientID != uuid.Nil {
 		userIDs = []uuid.UUID{message.RecipientID}
 	}
+	candidates := make(map[uuid.UUID][]Client, len(userIDs))
+	var localUserIDs []uuid.UUID
 	for _, userID := range userIDs {
-		for _, recipient := range h.recipients(userID) {
-			if recipient.SendJSON(serverEvent{Version: ProtocolVersion, Type: "message.created", Payload: message}) {
-				markCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				_ = h.markDelivered(markCtx, recipient, []uuid.UUID{message.ID})
-				cancel()
+		if _, seen := candidates[userID]; seen {
+			continue
+		}
+		recipients := h.recipients(userID)
+		candidates[userID] = recipients
+		if len(recipients) > 0 {
+			localUserIDs = append(localUserIDs, userID)
+		}
+	}
+	if len(localUserIDs) == 0 {
+		return
+	}
+
+	// Membership may have changed since the recipient list was constructed.
+	lookupCtx, cancelLookup := context.WithTimeout(ctx, messageVisibilityTimeout)
+	visible, err := h.delivery.MessageVisibleTo(lookupCtx, message.ID, localUserIDs)
+	if err == nil {
+		err = lookupCtx.Err()
+	}
+	cancelLookup()
+	if err != nil {
+		if ctx.Err() == nil {
+			h.logger.WarnContext(ctx, "live message visibility lookup failed")
+		}
+		return
+	}
+
+	event := serverEvent{Version: ProtocolVersion, Type: "message.created", Payload: message}
+	var admitted []Client
+	for _, userID := range visible {
+		for _, recipient := range candidates[userID] {
+			if recipient.SendJSON(event) {
+				admitted = append(admitted, recipient)
 			}
 		}
+	}
+	for _, recipient := range admitted {
+		markCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = h.markDelivered(markCtx, recipient, []uuid.UUID{message.ID})
+		cancel()
 	}
 }
 
