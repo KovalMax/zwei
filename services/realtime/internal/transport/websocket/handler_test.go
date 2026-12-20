@@ -577,7 +577,7 @@ func (c *networkTicketConsumer) ConsumeWebSocketTicket(context.Context, string) 
 	return true, nil
 }
 
-func (c *networkTicketConsumer) AllowConnection(context.Context, uuid.UUID, string) (bool, error) {
+func (c *networkTicketConsumer) AllowConnection(context.Context, application.SocketLease) (bool, error) {
 	return c.allow, nil
 }
 
@@ -756,7 +756,7 @@ func (testGroupAuthorizer) BeginGroupCall(context.Context, uuid.UUID, uuid.UUID)
 	return nil, errors.New("unexpected group call authorization")
 }
 
-func (*countingConnectionBudget) AllowConnection(context.Context, uuid.UUID, string) (bool, error) {
+func (*countingConnectionBudget) AllowConnection(context.Context, application.SocketLease) (bool, error) {
 	return true, nil
 }
 
@@ -1060,7 +1060,47 @@ func (c *blockedPresencePublication) Publish(_ context.Context, _ uuid.UUID, onl
 	return nil
 }
 
-type trackedSocketBudget struct{ released chan string }
+type trackedSocketBudget struct {
+	released chan string
+	admitted chan application.SocketLease
+}
+
+func TestSocketLeaseLossInterruptsLiveConnection(t *testing.T) {
+	secret := []byte("01234567890123456789012345678901")
+	budget := &trackedSocketBudget{released: make(chan string, 2), admitted: make(chan application.SocketLease, 1)}
+	handler := NewHandler(t.Context(), application.NewHub(nil, nil, nil, nil, nil, nil, nil), sharedauth.NewSessionValidator(sessionVersionReader{version: 3}, secret), budget, map[string]struct{}{"https://chat.localhost": {}})
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	conn, _, err := websocket.DefaultDialer.Dial(websocketURL(server.URL, signedTicket(t, secret, "websocket", time.Now().Add(time.Minute))), http.Header{"Origin": []string{"https://chat.localhost"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := conn.ReadMessage(); err != nil {
+		t.Fatal(err)
+	}
+	lease := <-budget.admitted
+	if lease.DeviceID != "browser-device" || lease.ConnectionID == "" {
+		t.Fatal("missing socket identity")
+	}
+	close(lease.Lost)
+	select {
+	case id := <-budget.released:
+		if id != lease.ConnectionID {
+			t.Fatal("released wrong socket")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("socket not released")
+	}
+	if _, _, err := conn.ReadMessage(); err == nil {
+		t.Fatal("socket still open")
+	}
+	handler.Wait()
+	if len(budget.released) != 0 {
+		t.Fatal("duplicate release")
+	}
+}
 
 type observingRegistrationHub struct {
 	*application.Hub
@@ -1075,7 +1115,10 @@ func (h *observingRegistrationHub) Register(ctx context.Context, client applicat
 func (*trackedSocketBudget) ConsumeWebSocketTicket(context.Context, string) (bool, error) {
 	return true, nil
 }
-func (*trackedSocketBudget) AllowConnection(context.Context, uuid.UUID, string) (bool, error) {
+func (b *trackedSocketBudget) AllowConnection(_ context.Context, lease application.SocketLease) (bool, error) {
+	if b.admitted != nil {
+		b.admitted <- lease
+	}
 	return true, nil
 }
 func (b *trackedSocketBudget) ReleaseConnection(_ context.Context, _ uuid.UUID, id string) error {
@@ -1234,7 +1277,8 @@ type boundedTestBudget struct {
 func (*boundedTestBudget) ConsumeWebSocketTicket(context.Context, string) (bool, error) {
 	return true, nil
 }
-func (b *boundedTestBudget) AllowConnection(_ context.Context, _ uuid.UUID, id string) (bool, error) {
+func (b *boundedTestBudget) AllowConnection(_ context.Context, lease application.SocketLease) (bool, error) {
+	id := lease.ConnectionID
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if len(b.active) >= 8 {

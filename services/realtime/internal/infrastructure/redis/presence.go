@@ -7,11 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
-	"strings"
+	"log/slog"
+	"maps"
 	"sync"
 	"time"
 
+	"github.com/KovalMax/zwei/services/realtime/internal/application"
 	"github.com/KovalMax/zwei/services/shared/messaging"
 	"github.com/google/uuid"
 	redis "github.com/redis/go-redis/v9"
@@ -78,12 +79,14 @@ type ReadChange struct {
 	VisibleFromSequence int64       `json:"visible_from_sequence"`
 }
 
+var _ application.ConnectionBudget = (*PresenceCoordinator)(nil)
+
 type PresenceCoordinator struct {
 	client            *redis.Client
 	instanceID        string
 	mu                sync.Mutex
 	connections       map[string]uuid.UUID
-	budgetConnections map[string]uuid.UUID
+	budgetConnections map[string]application.SocketLease
 }
 
 func NewPresenceCoordinator(rawURL string) (*PresenceCoordinator, error) {
@@ -91,6 +94,7 @@ func NewPresenceCoordinator(rawURL string) (*PresenceCoordinator, error) {
 	if err != nil {
 		return nil, err
 	}
+	options.ContextTimeoutEnabled = true
 	return &PresenceCoordinator{client: redis.NewClient(options), instanceID: uuid.NewString(), connections: make(map[string]uuid.UUID)}, nil
 }
 
@@ -130,14 +134,18 @@ func (c *PresenceCoordinator) AllowSignal(ctx context.Context, userID uuid.UUID)
 	return c.allow(ctx, commandRateKey("signal", userID), signalWindow, signalLimit)
 }
 
-func (c *PresenceCoordinator) AllowConnection(ctx context.Context, userID uuid.UUID, connection string) (bool, error) {
-	allowed, err := c.client.Eval(ctx, connectionBudgetScript, []string{connectionBudgetKey(userID)}, time.Now().Unix(), int(connectionBudgetTTL.Seconds()), connectionBudgetLimit, connection).Int()
+func (c *PresenceCoordinator) AllowConnection(ctx context.Context, lease application.SocketLease) (bool, error) {
+	userID, connection := lease.UserID, lease.ConnectionID
+	if lease.Lost == nil {
+		return false, errors.New("missing socket lease signal")
+	}
+	allowed, err := c.client.Eval(ctx, connectionBudgetScript, []string{connectionBudgetKey(userID)}, int(connectionBudgetTTL.Seconds()), connectionBudgetLimit, connection).Int()
 	if err == nil && allowed == 1 {
 		c.mu.Lock()
 		if c.budgetConnections == nil {
-			c.budgetConnections = make(map[string]uuid.UUID)
+			c.budgetConnections = make(map[string]application.SocketLease)
 		}
-		c.budgetConnections[connection] = userID
+		c.budgetConnections[connection] = lease
 		c.mu.Unlock()
 	}
 	return allowed == 1, err
@@ -288,58 +296,54 @@ func (c *PresenceCoordinator) StartHeartbeat(ctx context.Context) {
 
 func (c *PresenceCoordinator) runHeartbeatTick(ctx context.Context, now time.Time) {
 	c.mu.Lock()
-	connections := make(map[string]uuid.UUID, len(c.connections))
-	for member, userID := range c.connections {
-		connections[member] = userID
-	}
-	budgetConnections := make(map[string]uuid.UUID, len(c.budgetConnections))
-	for connection, userID := range c.budgetConnections {
-		budgetConnections[connection] = userID
-	}
+	connections := maps.Clone(c.connections)
+	budgetConnections := maps.Clone(c.budgetConnections)
 	c.mu.Unlock()
 
-	tickCtx, cancel := context.WithTimeout(ctx, presenceTTL/3)
-	defer cancel()
-
-	// Renewals are conditional in Redis (EXISTS / ZADD XX) so a snapshot taken
-	// before a concurrent Disconnect/ReleaseConnection cannot resurrect a closed
-	// socket without holding c.mu across network I/O.
-	if len(connections) > 0 {
-		pipe := c.client.Pipeline()
-		for member, userID := range connections {
-			pipe.Eval(tickCtx, renewPresenceScript, []string{presenceSetKey(userID), presenceConnectionKey(userID, member)}, member, int(presenceTTL.Seconds()))
+	if len(budgetConnections) == 0 {
+		return
+	}
+	// Each socket renews both leases atomically. During upgrade only the
+	// budget exists; after registration missing presence is terminal.
+	tickCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	pipe := c.client.Pipeline()
+	results := make(map[string]*redis.Cmd, len(budgetConnections))
+	for id, lease := range budgetConnections {
+		member := c.member(lease.PresenceID())
+		keys := []string{connectionBudgetKey(lease.UserID)}
+		if connections[member] == lease.UserID {
+			keys = append(keys, presenceSetKey(lease.UserID), presenceConnectionKey(lease.UserID, member))
 		}
-		_, _ = pipe.Exec(tickCtx)
+		results[id] = pipe.Eval(tickCtx, renewSocketScript, keys, id, member, int(connectionBudgetTTL.Seconds()), int(presenceTTL.Seconds()))
 	}
-	c.renewOwnedGroupRooms(tickCtx, connections, now)
-	if len(budgetConnections) > 0 {
-		nowUnix := now.Unix()
-		pipe := c.client.Pipeline()
-		for connection, userID := range budgetConnections {
-			key := connectionBudgetKey(userID)
-			pipe.ZRemRangeByScore(tickCtx, key, "-inf", strconv.FormatInt(nowUnix, 10))
-			pipe.ZAddArgs(tickCtx, key, redis.ZAddArgs{
-				XX:      true,
-				Members: []redis.Z{{Score: float64(nowUnix + int64(connectionBudgetTTL.Seconds())), Member: connection}},
-			})
-			pipe.Expire(tickCtx, key, connectionBudgetTTL*2)
+	_, execErr := pipe.Exec(tickCtx)
+	cancel()
+	// Exec also returns the first Redis command error. Only a transport
+	// failure makes the whole pipeline's renewal outcome uncertain.
+	var commandErr redis.Error
+	batchFailed := execErr != nil && !errors.As(execErr, &commandErr)
+	roomCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
+	rooms := c.client.Pipeline()
+	for id, lease := range budgetConnections {
+		renewed, err := results[id].Int()
+		if batchFailed || err != nil || renewed != 1 {
+			c.mu.Lock()
+			if c.budgetConnections[id] == lease {
+				delete(c.budgetConnections, id)
+				close(lease.Lost)
+			}
+			c.mu.Unlock()
+			continue
 		}
-		_, _ = pipe.Exec(tickCtx)
+		if connections[c.member(lease.PresenceID())] == lease.UserID {
+			c.queueRoomRenewal(roomCtx, rooms, lease, now)
+		}
 	}
-}
-
-// renewOwnedGroupRooms renews active group-room leases for snapshotted sockets.
-// Redis verifies exact socket ownership in the Lua script, so a concurrent
-// disconnect cannot resurrect a room.
-func (c *PresenceCoordinator) renewOwnedGroupRooms(ctx context.Context, connections map[string]uuid.UUID, now time.Time) {
-	for member, userID := range connections {
-		connectionID := strings.TrimPrefix(member, c.instanceID+":")
-		_ = c.renewOwnedGroupRoom(ctx, userID, connectionID, now)
+	// Room failure is retried next tick, never on the socket deadline.
+	if _, err := rooms.Exec(roomCtx); err != nil && ctx.Err() == nil {
+		slog.WarnContext(ctx, "room lease renewal unavailable")
 	}
-}
-
-func (c *PresenceCoordinator) renewOwnedGroupRoomsLocked(ctx context.Context, now time.Time) {
-	c.renewOwnedGroupRooms(ctx, c.connections, now)
 }
 
 func (c *PresenceCoordinator) Consume(ctx context.Context, handler func(Change)) error {
@@ -461,10 +465,25 @@ func presenceConnectionKey(userID uuid.UUID, member string) string {
 }
 
 const connectScript = `redis.call('SET', KEYS[2], '1', 'EX', ARGV[2]); redis.call('SADD', KEYS[1], ARGV[1]); local count = 0; for _, member in ipairs(redis.call('SMEMBERS', KEYS[1])) do if redis.call('EXISTS', string.sub(KEYS[1], 1, -1) .. ':' .. member) == 1 then count = count + 1 else redis.call('SREM', KEYS[1], member) end end; if count == 1 then return 1 end; return 0`
-const renewPresenceScript = `if redis.call('EXISTS', KEYS[2]) == 1 then redis.call('SADD', KEYS[1], ARGV[1]); redis.call('EXPIRE', KEYS[2], ARGV[2]) end; return 1`
+const renewSocketScript = `
+local now = tonumber(redis.call('TIME')[1])
+local expiry = tonumber(redis.call('ZSCORE', KEYS[1], ARGV[1]))
+if not expiry or expiry <= now then return 0 end
+if #KEYS == 3 then
+  if redis.call('SISMEMBER', KEYS[2], ARGV[2]) ~= 1 or redis.call('EXPIRE', KEYS[3], ARGV[4]) ~= 1 then return 0 end
+end
+redis.call('ZADD', KEYS[1], 'XX', now + tonumber(ARGV[3]), ARGV[1])
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3])*2)
+return 1`
 const disconnectScript = `redis.call('DEL', KEYS[2]); redis.call('SREM', KEYS[1], ARGV[1]); local count = 0; for _, member in ipairs(redis.call('SMEMBERS', KEYS[1])) do if redis.call('EXISTS', string.sub(KEYS[1], 1, -1) .. ':' .. member) == 1 then count = count + 1 else redis.call('SREM', KEYS[1], member) end end; if count == 0 then return 1 end; return 0`
 const countScript = `local count = 0; for _, member in ipairs(redis.call('SMEMBERS', KEYS[1])) do if redis.call('EXISTS', KEYS[1] .. ':' .. member) == 1 then count = count + 1 else redis.call('SREM', KEYS[1], member) end end; return count`
 
 const publishPresenceIfCurrentScript = `local count = 0; for _, member in ipairs(redis.call('SMEMBERS', KEYS[1])) do if redis.call('EXISTS', KEYS[1] .. ':' .. member) == 1 then count = count + 1 else redis.call('SREM', KEYS[1], member) end end; local online = 0; if count > 0 then online = 1 end; if online ~= tonumber(ARGV[1]) then return 0 end; redis.call('PUBLISH', ARGV[2], ARGV[3]); return 1`
 const rateLimitScript = `local count = redis.call('INCR', KEYS[1]); if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end; if count <= tonumber(ARGV[2]) then return 1 end; return 0`
-const connectionBudgetScript = `local now = tonumber(ARGV[1]); redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now); if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[3]) then return 0 end; redis.call('ZADD', KEYS[1], now + tonumber(ARGV[2]), ARGV[4]); redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]) * 2); return 1`
+const connectionBudgetScript = `
+local now = tonumber(redis.call('TIME')[1])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[2]) then return 0 end
+redis.call('ZADD', KEYS[1], now + tonumber(ARGV[1]), ARGV[3])
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]) * 2)
+return 1`

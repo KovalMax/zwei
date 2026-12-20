@@ -79,9 +79,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	connectionID := uuid.NewString()
+	lost := make(chan struct{})
 	budget, hasBudget := h.tickets.(application.ConnectionBudget)
 	if hasBudget {
-		allowed, err := budget.AllowConnection(r.Context(), identity.UserID, connectionID)
+		allowed, err := budget.AllowConnection(r.Context(), application.SocketLease{UserID: identity.UserID, DeviceID: identity.DeviceID, ConnectionID: connectionID, Lost: lost})
 		if err != nil {
 			http.Error(w, "connection budget unavailable", http.StatusServiceUnavailable)
 			return
@@ -92,16 +93,39 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	upgrader := websocket.Upgrader{ReadBufferSize: 1024, WriteBufferSize: 1024, CheckOrigin: func(request *http.Request) bool { _, ok := h.origins[request.Header.Get("Origin")]; return ok }}
+	upgrader := websocket.Upgrader{HandshakeTimeout: closeTimeout, ReadBufferSize: 1024, WriteBufferSize: 1024, CheckOrigin: func(request *http.Request) bool { _, ok := h.origins[request.Header.Get("Origin")]; return ok }}
 	socket, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		if hasBudget {
-			_ = budget.ReleaseConnection(context.Background(), identity.UserID, connectionID)
+			releaseCtx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+			defer cancel()
+			_ = budget.ReleaseConnection(releaseCtx, identity.UserID, connectionID)
 		}
 		return
 	}
 	ctx, cancel := context.WithCancel(h.context)
 	client := &client{socket: socket, identity: identity, hub: h.hub, send: make(chan []byte, 16), sendAvailable: make(chan struct{}, 1), commands: make(chan []byte, commandBufferSize), rejections: make(chan []byte, commandBufferSize), ready: make(chan struct{}), closeRequest: make(chan struct{}, 1), done: make(chan struct{}), cancel: cancel, budget: budget, connectionID: connectionID, protocol: application.ProtocolVersion, sessions: h.sessions, sessionCheckInterval: h.sessionCheckInterval}
+	if hasBudget {
+		select {
+		case <-lost:
+			client.Close()
+			return
+		default:
+		}
+		h.active.Add(1)
+		go func() {
+			defer h.active.Done()
+			select {
+			case <-client.done:
+			case <-lost:
+				// Stop admission and interrupt IO before potentially slow
+				// command, presence and call cleanup in Close.
+				client.RequestClose()
+				cancel()
+				_ = socket.Close()
+			}
+		}()
+	}
 	h.active.Add(3)
 	go func() {
 		defer h.active.Done()
