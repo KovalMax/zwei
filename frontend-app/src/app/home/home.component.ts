@@ -1,6 +1,8 @@
 import {ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, HostListener, Inject, OnDestroy, OnInit, Optional, QueryList, ViewChild, ViewChildren} from '@angular/core';
 import {MatTooltip} from '@angular/material/tooltip';
 import {WorkspaceSection} from './workspace-navigation.component';
+import {IdentityService} from '../shared/identity.service';
+import {PictureDirectory} from '../shared/picture-directory.service';
 import {CallHistoryService, CallRecord, mergeTimeline} from './call-history.service';
 import {unreadBoundary} from './timeline';
 import {applyChatAppearance} from '../shared/browser-preferences';
@@ -82,7 +84,7 @@ export const COMPOSER_EMOJIS = [
     selector: 'app-home',
     templateUrl: './home.component.html',
     styleUrls: ['./home.component.css', './call-history.css'],
-    providers: [DataProviderService, CallFacade, GroupCallFacade, HomeNotificationService, HomeGroupAccessFacade, CallHistoryService],
+    providers: [DataProviderService, CallFacade, GroupCallFacade, HomeNotificationService, HomeGroupAccessFacade, CallHistoryService, IdentityService, PictureDirectory],
 })
 export class HomeComponent implements OnInit, OnDestroy {
     public giphyEnabled = false;
@@ -267,6 +269,17 @@ export class HomeComponent implements OnInit, OnDestroy {
     private historyLoadID = 0;
     private preserveHistoryScroll?: {conversationID: string; scrollTop: number; scrollHeight: number};
     public onlineUserIDs = new Set<string>();
+    public peerStates: Record<string, 'away' | 'dnd'> = {};
+    public contactOpen = false;
+    public availabilityLabel(id: string): string {
+        if (id === this.profile?.id) {
+            const manual = this.identity?.value()?.availability;
+            if (manual === 'invisible') return 'Invisible';
+            if (manual === 'away') return 'Away';
+            if (manual === 'dnd') return 'Do not disturb';
+        }
+        return this.peerStates[id] === 'away' ? 'Away' : this.peerStates[id] === 'dnd' ? 'Do not disturb' : 'Online';
+    }
     private typingConversationID?: string;
     private readonly groupTypingTimeouts = new Map<string, number>();
     private pendingIncomingCallConversation?: {conversationID: string; navigationIntentVersion: number};
@@ -331,7 +344,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     @ViewChildren('archiveActionTooltipRef') private archiveActionTooltips?: QueryList<MatTooltip>;
     @ViewChild(GroupMemberListComponent) private groupMemberList?: GroupMemberListComponent;
 
-    constructor(private conversationService: ConversationService, private authService: AuthService, private changeDetector: ChangeDetectorRef, private dataProvider: DataProviderService, public call: CallFacade, groupAccess: HomeGroupAccessFacade, @Optional() @Inject(HomeNotificationService) private readonly notifications?: HomeNotificationService, @Optional() @Inject(GroupCallFacade) public groupCall?: GroupCallFacade, @Optional() @Inject(PwaService) private readonly pwa?: PwaService, @Optional() private readonly giphySearch?: GiphySearchService, @Optional() @Inject(PushClickService) private readonly pushClicks?: PushClickService, @Optional() public readonly callHistory?: CallHistoryService) {
+    constructor(private conversationService: ConversationService, private authService: AuthService, private changeDetector: ChangeDetectorRef, private dataProvider: DataProviderService, public call: CallFacade, groupAccess: HomeGroupAccessFacade, @Optional() @Inject(HomeNotificationService) private readonly notifications?: HomeNotificationService, @Optional() @Inject(GroupCallFacade) public groupCall?: GroupCallFacade, @Optional() @Inject(PwaService) private readonly pwa?: PwaService, @Optional() private readonly giphySearch?: GiphySearchService, @Optional() @Inject(PushClickService) private readonly pushClicks?: PushClickService, @Optional() public readonly callHistory?: CallHistoryService, @Optional() public readonly identity?: IdentityService) {
         this.groupAccess = groupAccess;
         this.groupAccessSubscription.add(this.groupAccess.outcomes$.subscribe(outcome => this.handleGroupAccessOutcome(outcome)));
         this.unreadBadgeSubscription.add(this.conversations.subscribe(conversations => this.pwa?.setUnreadCount(conversations.reduce((total, conversation) => total + conversation.unreadCount, 0))));
@@ -363,6 +376,15 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public ngOnInit(): void {
+        if (this.identity) {
+            let active = false;
+            this.socketSubscriptions.add(merge(fromEvent(document, 'pointerdown'), fromEvent(document, 'keydown'), fromEvent(document, 'wheel'))
+                .subscribe(() => active = true));
+            this.socketSubscriptions.add(timer(10000, 10000).subscribe(() => {
+                if (!this.socketReady || document.hidden) return;
+                if (this.dataProvider.send({type: 'presence.refresh', payload: {activity: active}})) active = false;
+            }));
+        }
         applyChatAppearance();
         this.socketSubscriptions.add(this.authService.sessionChanges?.subscribe(() => {
             this.clearOutgoingMessages();
@@ -622,6 +644,7 @@ export class HomeComponent implements OnInit, OnDestroy {
             name: this.callDisplayName(),
             status,
             initials: this.callInitials(),
+            userID: this.call.state.peerID,
             duration: state.phase === 'active' ? this.callDurationLabel() : undefined,
             error: Boolean(state.errorLabel),
         };
@@ -645,8 +668,8 @@ export class HomeComponent implements OnInit, OnDestroy {
         const state = this.groupCall?.state;
         if (!state?.cameraStream && !state?.peers.some(peer => peer.cameraStream)) return [];
         return [
-            {id: 'local', name: 'You', stream: state.cameraStream},
-            ...state.peers.map(peer => ({id: peer.userID, name: this.groupParticipantName(peer.userID), stream: peer.cameraStream})),
+            {id: 'local', userID: this.profile?.id, name: 'You', stream: state.cameraStream},
+            ...state.peers.map(peer => ({id: peer.userID, userID: peer.userID, name: this.groupParticipantName(peer.userID), stream: peer.cameraStream})),
         ];
     }
 
@@ -1432,7 +1455,7 @@ export class HomeComponent implements OnInit, OnDestroy {
             const count = this.selectedConversation.members.filter(member => this.isGroupMemberOnline(member)).length;
             return `${count} ${count === 1 ? 'member' : 'members'} online`;
         }
-        return this.onlineUserIDs.has(this.selectedConversation.otherUserId) ? 'Online' : 'Offline';
+        return this.onlineUserIDs.has(this.selectedConversation.otherUserId) ? this.availabilityLabel(this.selectedConversation.otherUserId) : 'Offline';
     }
 
     public isSelectedUserOffline(): boolean {
@@ -1679,6 +1702,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.isCreatingGroup = false;
         if (selectedConversation.kind === 'group') this.groupName = selectedConversation.name;
         this.selectedConversation = selectedConversation;
+        this.contactOpen = false;
         if (this.callHistory) this.callHistory.open(this.callHistory.thread, conversation.id);
         this.preserveHistoryScroll = undefined;
         this.historyLoadError = false;
@@ -1890,12 +1914,15 @@ export class HomeComponent implements OnInit, OnDestroy {
             return;
         }
         if (event.type === 'presence.snapshot') {
+            this.peerStates = {...event.payload.states};
             this.onlineUserIDs = new Set(event.payload.user_ids);
             this.presenceReady = true;
             this.changeDetector.markForCheck();
             return;
         }
         if (event.type === 'presence.changed') {
+            if (event.payload.state) this.peerStates[event.payload.user_id] = event.payload.state;
+            else delete this.peerStates[event.payload.user_id];
             const next = new Set(this.onlineUserIDs);
             if (event.payload.online) next.add(event.payload.user_id);
             else next.delete(event.payload.user_id);

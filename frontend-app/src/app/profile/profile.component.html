@@ -50,6 +50,6 @@
             <p *ngIf="mediaSaving" role="status">Saving media preference…</p>
             <app-notice *ngIf="mediaSaveError" kind="error" message="Could not save this preference. Your previous setting was restored."></app-notice>
         </section>
-        <app-browser-settings *ngIf="profile && backRoute === '/home'"></app-browser-settings>
+        <app-browser-settings *ngIf="profile && backRoute === '/home'" [userID]="profile.id" (saved)="identitySaved($event)"></app-browser-settings>
     </section>
 </main>

@@ -109,6 +109,8 @@ func (r *MessagePushOutbox) Resolve(ctx context.Context, event messagepush.Inten
 	err := r.db.QueryRow(ctx, `SELECT sender.display_name,
 		(m.expires_at IS NULL OR m.expires_at > now())
 		AND recipient.alert_mode = 'notifications'
+		AND NOT EXISTS (SELECT 1 FROM quiet_periods q WHERE q.user_id=$2 AND q.started_at<=now()
+			AND (q.ended_at IS NULL OR q.ended_at>m.created_at))
 		AND $5::timestamptz > now()
 		AND EXISTS (SELECT 1 FROM conversation_members member
 			WHERE member.conversation_id = m.conversation_id AND member.user_id = $2

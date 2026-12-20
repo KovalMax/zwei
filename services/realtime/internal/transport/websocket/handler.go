@@ -169,6 +169,7 @@ type client struct {
 }
 
 type presenceSnapshotJob struct {
+	states map[uuid.UUID]string
 	peers  []uuid.UUID
 	online map[uuid.UUID]bool
 	done   chan bool
@@ -250,7 +251,11 @@ func (c *client) SendJSON(value any) bool {
 // writer. The caller retains the authorized lookup state until the write
 // completes; no full-size JSON or additional visible-ID copy is created.
 func (c *client) SendPresenceSnapshot(ctx context.Context, peers []uuid.UUID, online map[uuid.UUID]bool) bool {
-	job := &presenceSnapshotJob{peers: peers, online: online, done: make(chan bool, 1)}
+	return c.SendAvailabilitySnapshot(ctx, peers, online, nil)
+}
+
+func (c *client) SendAvailabilitySnapshot(ctx context.Context, peers []uuid.UUID, online map[uuid.UUID]bool, states map[uuid.UUID]string) bool {
+	job := &presenceSnapshotJob{peers: peers, online: online, states: states, done: make(chan bool, 1)}
 	for {
 		c.sendMu.Lock()
 		if c.closed || ctx.Err() != nil || c.pendingSnapshot != nil {
@@ -283,6 +288,10 @@ func (c *client) SendPresenceSnapshot(ctx context.Context, peers []uuid.UUID, on
 }
 
 func (c *client) writePresenceSnapshot(peers []uuid.UUID, online map[uuid.UUID]bool) error {
+	return c.writeAvailabilitySnapshot(peers, online, nil)
+}
+
+func (c *client) writeAvailabilitySnapshot(peers []uuid.UUID, online map[uuid.UUID]bool, states map[uuid.UUID]string) error {
 	writer, err := c.socket.NextWriter(websocket.TextMessage)
 	if err != nil {
 		return err
@@ -305,7 +314,14 @@ func (c *client) writePresenceSnapshot(peers []uuid.UUID, online map[uuid.UUID]b
 			first = false
 		}
 	}
-	if err == nil {
+	if err == nil && len(states) > 0 {
+		if _, err = io.WriteString(writer, `],"states":`); err == nil {
+			err = json.NewEncoder(writer).Encode(states)
+		}
+		if err == nil {
+			_, err = io.WriteString(writer, `}}`)
+		}
+	} else if err == nil {
 		_, err = io.WriteString(writer, `]}}`)
 	}
 	closeErr := writer.Close()
@@ -611,7 +627,7 @@ func (c *client) writePump(ctx context.Context) {
 				if job == nil {
 					return
 				}
-				err := c.writePresenceSnapshot(job.peers, job.online)
+				err := c.writeAvailabilitySnapshot(job.peers, job.online, job.states)
 				job.done <- err == nil
 				if err != nil {
 					return

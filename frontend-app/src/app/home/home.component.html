@@ -62,7 +62,7 @@
         <app-notice *ngIf="searchState === 'error'" kind="error" message="Could not search for people. Try again." actionLabel="Retry" (action)="searchUsers()"></app-notice>
         <div class="search-results" *ngIf="searchResults.length">
             <button class="search-result" *ngFor="let user of searchResults; trackBy: trackUserResult" type="button" [attr.aria-label]="'Start a conversation with ' + user.display_name" (click)="startConversation(user)">
-                <span class="person-avatar">{{ user.display_name.slice(0, 1).toUpperCase() }}</span><span><strong>{{ user.display_name }}</strong><small>{{ user.email }}</small></span><zwei-icon name="arrow_forward"></zwei-icon>
+                <span class="person-avatar"><app-avatar [id]="user.id" [initials]="user.display_name.slice(0, 1).toUpperCase()"></app-avatar></span><span><strong>{{ user.display_name }}</strong><small>{{ user.email }}</small></span><zwei-icon name="arrow_forward"></zwei-icon>
             </button>
         </div>
 
@@ -73,7 +73,7 @@
                 @for (person of (conversations | async); track person.id) {
                     @if (person.kind === 'direct') {
                         <button type="button" (click)="selectConversation(person)">
-                            <span class="person-avatar" aria-hidden="true">{{ initials(person) }}</span>
+                            <span class="person-avatar" aria-hidden="true"><app-avatar [id]="person.otherUserId" [initials]="initials(person)"></app-avatar></span>
                             <span>{{ conversationName(person) }}</span>
                             <zwei-icon name="forum"></zwei-icon>
                         </button>
@@ -89,7 +89,10 @@
             <app-notice *ngIf="pullRefreshError" kind="error" message="Could not refresh chats. Your current list is unchanged." actionLabel="Retry" (action)="refreshChats()"></app-notice>
             <div class="conversation-row" *ngFor="let conversation of items; trackBy: trackConversation">
             <button class="person-option" type="button" [attr.data-conversation-id]="conversation.id" [class.selected]="selectedConversation?.id === conversation.id" [attr.aria-label]="conversationName(conversation)" (click)="selectConversation(conversation)">
-                <span class="person-avatar" aria-hidden="true">{{ conversation.kind === 'group' && conversation.accessNeedsVerification ? '?' : initials(conversation) }}</span>
+                <span class="person-avatar" aria-hidden="true">
+                    @if (conversation.kind === 'group' && conversation.accessNeedsVerification) { ? }
+                    @else { <app-avatar [id]="conversation.kind === 'group' ? conversation.id : conversation.otherUserId" [group]="conversation.kind === 'group'" [initials]="initials(conversation)"></app-avatar> }
+                </span>
                 <span class="conversation-copy"><strong>{{ conversationName(conversation) }}</strong><small>{{ conversationSubtitle(conversation) }}</small></span><span class="conversation-time" *ngIf="conversation.kind !== 'group' || !conversation.accessNeedsVerification">{{ conversationTime(conversation) }}</span><span class="unread-count" *ngIf="(conversation.kind !== 'group' || !conversation.accessNeedsVerification) && conversation.unreadCount" [attr.aria-label]="conversation.unreadCount + ' unread messages'">{{ conversation.unreadCount }}</span>
             </button>
             <button #archiveActionTooltipRef="matTooltip" class="archive-chat-button" type="button" [attr.aria-disabled]="archiveActionsPending.has(conversation.id) ? 'true' : null" [attr.aria-label]="archiveActionLabel(conversation)" [attr.aria-busy]="archiveActionsPending.has(conversation.id) ? 'true' : null" [matTooltip]="archiveActionTooltip(conversation)" matTooltipClass="archive-chat-action-tooltip" [matTooltipDisabled]="archiveActionsPending.size > 0" matTooltipPosition="above" (click)="toggleArchive(conversation)"><zwei-icon [name]="archiveActionIcon(conversation)"></zwei-icon></button>
@@ -118,7 +121,13 @@
         <header class="chat-header" *ngIf="!isCreatingGroup && !videoStage">
             <div class="chat-identity">
                 <button class="back-button" mat-icon-button aria-label="Back to chats" (click)="closeConversation()"><zwei-icon name="arrow_back"></zwei-icon></button>
-                <div class="hero-avatar">{{ headerInitials() }}</div>
+                @if (selectedConversation?.kind === 'direct') {
+                    <button class="hero-avatar" type="button" aria-label="Contact details" [disabled]="callEntryDisabled" [attr.aria-expanded]="contactOpen" (click)="contactOpen = !contactOpen">
+                        <app-avatar [id]="selectedConversation.otherUserId" [initials]="headerInitials()"></app-avatar>
+                    </button>
+                } @else {
+                    <div class="hero-avatar"><app-avatar [id]="groupSelected?.id" [group]="true" [initials]="headerInitials()"></app-avatar></div>
+                }
                 <div><span class="group-title-row"><h2>{{ headerDisplayName() }}</h2><button #groupManagerTrigger class="group-manage-trigger" *ngIf="selectedConversation?.kind === 'group' && !selectedConversation.accessNeedsVerification && canManageGroup()" type="button" [attr.aria-label]="showGroupManager ? 'Close group settings' : 'Manage group'" [attr.aria-expanded]="showGroupManager" aria-controls="group-settings-panel" (click)="toggleGroupManager()"><zwei-icon name="edit"></zwei-icon></button></span><button #groupPresenceTrigger *ngIf="selectedConversation?.kind === 'group' && !selectedConversation.accessNeedsVerification; else staticPresence" type="button" class="chat-presence group-presence-trigger" [class.connecting]="!socketReady || !presenceReady" [class.offline]="isSelectedPresenceNeutral()" [attr.aria-expanded]="showGroupPresence" aria-controls="group-presence-panel" aria-label="Show group member online status" (click)="toggleGroupPresence()">{{ peerPresenceLabel() }}</button><ng-template #staticPresence><span class="chat-presence" [class.connecting]="!socketReady || !presenceReady" [class.offline]="isSelectedPresenceNeutral()" role="status" aria-live="polite">{{ peerPresenceLabel() }}</span></ng-template><span class="typing-indicator" *ngIf="typingIndicatorText() as typingText">{{ typingText }}</span></div>
             </div>
             <button class="call-button video-entry" *ngIf="selectedConversation as chat" mat-icon-button type="button"
@@ -128,6 +137,12 @@
             <button class="call-button" *ngIf="selectedConversation?.kind === 'direct'" mat-icon-button type="button" aria-label="Start audio call" (click)="startCall()" [disabled]="callEntryDisabled"><zwei-icon name="call"></zwei-icon></button>
             <button class="call-button" *ngIf="selectedConversation?.kind === 'group' && !selectedConversation.accessNeedsVerification" mat-icon-button type="button" aria-label="Join or start group audio call" (click)="startGroupCall()" [disabled]="callEntryDisabled"><zwei-icon name="group"></zwei-icon></button>
         </header>
+        @if (contactOpen && selectedConversation?.kind === 'direct' && !callEntryDisabled) {
+            <section class="group-presence-panel" aria-label="Contact details">
+                <strong>{{ headerDisplayName() }}</strong>
+                <app-avatar class="edit" [id]="selectedConversation.otherUserId" [initials]="headerInitials()" [showBio]="true"></app-avatar>
+            </section>
+        }
         <section #groupPresencePanel class="group-presence-panel" id="group-presence-panel" *ngIf="showGroupPresence && groupSelected as group" aria-label="Group members online status">
             <div class="group-presence-heading">
                 <div><strong>Members</strong><small>{{ peerPresenceLabel() }}</small></div>
@@ -136,8 +151,13 @@
             <ul class="group-presence-list" aria-label="Group members">
                 <li *ngFor="let member of groupPresenceMembers(); trackBy: trackGroupMember">
                     <span class="group-presence-dot" [class.online]="isGroupMemberOnline(member)" aria-hidden="true"></span>
-                    <span class="group-presence-name">{{ member.displayName }}</span>
-                    <small class="group-presence-state" [class.online]="isGroupMemberOnline(member)">{{ !presenceReady ? 'Checking…' : (isGroupMemberOnline(member) ? 'Online' : 'Offline') }}</small>
+                    <details class="group-presence-name" #memberDetails (toggle)="memberDetails.open">
+                        <summary>{{ member.displayName }}</summary>
+                        @if (memberDetails.open) {
+                            <app-avatar class="edit" [id]="member.userId" [initials]="member.displayName.slice(0, 1)" [showBio]="true"></app-avatar>
+                        }
+                    </details>
+                    <small class="group-presence-state" [class.online]="isGroupMemberOnline(member)">{{ !presenceReady ? 'Checking…' : (isGroupMemberOnline(member) ? availabilityLabel(member.userId) : 'Offline') }}</small>
                 </li>
             </ul>
         </section>
@@ -148,6 +168,11 @@
         <section #groupManagerPanel class="group-manager" *ngIf="showGroupManager && groupSelected as group" aria-label="Group settings" (scroll)="dismissGroupMemberTooltips()">
             <div class="group-manager-heading"><div><span class="eyebrow">Group settings</span><strong>{{ group.name }}</strong></div><button type="button" aria-label="Close group settings" (click)="toggleGroupManager()">Close</button></div>
             <div class="group-settings-panel" *ngIf="showGroupManager" id="group-settings-panel" [attr.aria-busy]="groupLoading" (scroll)="dismissGroupMemberTooltips()">
+                @if (currentRole() === 'owner') {
+                    <details class="group-settings-section"><summary>Group picture</summary>
+                        <app-avatar class="edit" [id]="group.id" [group]="true" [editable]="true" [initials]="initials(group)"></app-avatar>
+                    </details>
+                }
                 <section class="group-settings-section" *ngIf="canManageGroup()" aria-labelledby="group-name-settings"><div><h3 id="group-name-settings">Group name</h3><p>Choose a name people will recognize.</p></div><form (ngSubmit)="renameGroup()"><label for="group-name-settings-input">Name</label><div class="group-field-action"><input id="group-name-settings-input" [(ngModel)]="groupName" name="renameGroup" maxlength="80" [disabled]="groupLoading"><button type="submit" [disabled]="groupLoading">Save name</button></div></form></section>
                 <section class="group-settings-section" *ngIf="canManageGroup()" aria-labelledby="group-members-settings"><div><h3 id="group-members-settings">Members</h3><p>Search for a person, then select them before adding.</p></div><label for="group-member-search">Find a person</label><input id="group-member-search" [(ngModel)]="groupMemberQuery" name="groupMember" placeholder="Name or email" autocomplete="off" [disabled]="groupLoading" (input)="searchGroupMembers()"><div class="group-member-results" *ngIf="groupMemberResults.length" role="listbox" aria-label="Matching people"><button type="button" *ngFor="let user of groupMemberResults; trackBy: trackUserResult" role="option" [attr.aria-selected]="selectedGroupMember?.id === user.id" (click)="selectGroupMember(user)"><span><strong>{{ user.display_name }}</strong><small>{{ user.email }}</small></span><span>{{ selectedGroupMember?.id === user.id ? 'Selected' : 'Select' }}</span></button></div><p class="group-search-status" role="status" aria-live="polite" *ngIf="groupMemberSearchState === 'loading'">Searching people…</p><p class="group-search-status" role="status" aria-live="polite" *ngIf="groupMemberSearchState === 'results'">{{ groupMemberResults.length }} {{ groupMemberResults.length === 1 ? 'person' : 'people' }} found.</p><p class="group-search-status" role="status" aria-live="polite" *ngIf="groupMemberSearchState === 'empty'">No people found. Try another name or email.</p><app-notice *ngIf="groupMemberSearchState === 'error'" kind="error" message="Could not search for people. Try again." actionLabel="Retry" (action)="searchGroupMembers()"></app-notice><div class="group-field-action"><span class="group-selected-member" *ngIf="selectedGroupMember">Selected: {{ selectedGroupMember.display_name }}</span><button type="button" (click)="addGroupMember()" [disabled]="groupLoading || !selectedGroupMember">Add member</button></div>
                     <app-group-member-list [members]="group.members" [actionsForMember]="groupMemberActionsFor" [loading]="groupLoading" [onlineUserIDs]="onlineUserIDs" [presenceReady]="presenceReady && socketReady" [currentUserID]="profile?.id" (action)="handleGroupMemberAction($event)"></app-group-member-list></section>
@@ -201,6 +226,7 @@
                 [actions]="directCallActions()"
                 [panelClass]="callSelectPanelClass()"
                 [displayName]="callDisplayName()"
+                [selfID]="profile?.id"
                 [outputSelectionSupported]="call.outputSelectionSupported"
                 [screenShareSupported]="call.screenShareSupported()"
                 aria-live="polite"

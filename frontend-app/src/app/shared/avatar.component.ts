@@ -1,0 +1,102 @@
+import {HttpClient} from '@angular/common/http';
+import {Component, DestroyRef, ElementRef, effect, inject, input, signal} from '@angular/core';
+import {takeUntilDestroyed} from '@angular/core/rxjs-interop';
+import {catchError, filter, fromEvent, merge, of, switchMap, timer} from 'rxjs';
+import {backends} from '../../environments/environment';
+import {PictureDirectory} from './picture-directory.service';
+
+interface Picture {jpeg: string | null; bio: string}
+
+@Component({
+    selector: 'app-avatar',
+    standalone: true,
+    template: `
+        <span class="portrait">
+            @if (picture()?.jpeg; as jpeg) {
+                <img alt="" [src]="'data:image/jpeg;base64,' + jpeg" (error)="picture.set(null)">
+            } @else { {{ initials() }} }
+        </span>
+        @if (showBio() && picture()?.bio) { <span class="bio">{{ picture()?.bio }}</span> }
+        @if (editable()) {
+            <label>Picture <input type="file" accept="image/jpeg,image/png" [disabled]="saving()" (change)="choose(file)" #file></label>
+            <small>JPEG or PNG, up to 5 MB. Cropped to a square.</small>
+            @if (picture()?.jpeg) { <button type="button" [disabled]="saving()" (click)="save(null)">Remove picture</button> }
+            @if (failed()) { <small role="alert">Could not save this picture. Check the image and try again.</small> }
+        }
+    `,
+    styles: `
+        :host { display: grid; width: 100%; height: 100%; justify-items: center; align-items: center; min-width: 0; }
+        .portrait { display: grid; place-items: center; width: 100%; height: 100%; border-radius: 50%; overflow: hidden; }
+        img { width: 100%; height: 100%; object-fit: cover; min-width: 0; min-height: 0; }
+        :host(.edit) { height: auto; gap: 8px; padding-block: 12px; }
+        :host(.edit) .portrait { width: 76px; height: 76px; background: var(--zwei-brand-surface); color: var(--zwei-brand-text); }
+        label, input, small, button { max-width: 100%; min-width: 0; }
+        input, button { display: block; min-height: 44px; color: inherit; background: transparent; border: 0; }
+        input::file-selector-button, button { min-height: 44px; padding-inline: 12px; border: none; border-radius: 14px; background: var(--zwei-mint); color: var(--zwei-mint-ink); cursor: pointer; }
+        .bio { white-space: normal; overflow-wrap: anywhere; }
+    `,
+})
+export class AvatarComponent {
+    readonly id = input<string>();
+    readonly group = input(false);
+    readonly initials = input('');
+    readonly editable = input(false);
+    readonly showBio = input(false);
+    protected readonly picture = signal<Picture | null>(null);
+    protected readonly saving = signal(false);
+    protected readonly failed = signal(false);
+    private readonly host = inject(ElementRef<HTMLElement>);
+    private readonly destroyRef = inject(DestroyRef);
+    private readonly http = inject(HttpClient);
+    private readonly directory = inject(PictureDirectory, {optional: true});
+    private readonly visible = signal(false);
+    private readonly version = signal(0);
+    private url = '';
+
+    constructor() {
+        effect(cleanup => {
+            const observer = new IntersectionObserver(([entry]) => this.visible.set(entry.isIntersecting));
+            observer.observe(this.host.nativeElement);
+            cleanup(() => observer.disconnect());
+        });
+        effect(cleanup => {
+            const id = this.id();
+            this.version();
+            this.picture.set(null);
+            if (!id || !this.visible()) return;
+            const url = `${backends.chat}/api/chat/pictures/${this.group() ? 'groups' : 'users'}/${encodeURIComponent(id)}`;
+            this.url = url;
+            const group = this.group();
+            const lookup = this.directory && !this.showBio() && !this.editable() ? this.directory : null;
+            const updates = this.directory?.changes.pipe(filter(changed => changed === id)) ?? of();
+            const sub = merge(timer(0, 60000), fromEvent(document, 'visibilitychange'), updates).pipe(
+                filter(() => !document.hidden),
+                switchMap(() => lookup ? lookup.lookup(id, group) : of(true)),
+                switchMap(available => available ? this.http.get<Picture>(url).pipe(catchError(() => of(null))) : of(null)),
+            ).subscribe(value => this.picture.set(value));
+            cleanup(() => { sub.unsubscribe(); this.url = ''; });
+        });
+    }
+
+    protected choose(input: HTMLInputElement): void {
+        const file = input.files?.[0];
+        input.value = '';
+        if (!file) return;
+        if (file.size > 5 * 1024 * 1024 || !['image/png', 'image/jpeg'].includes(file.type)) {
+            this.failed.set(true);
+            return;
+        }
+        this.save(file);
+    }
+
+    protected save(file: File | null): void {
+        if (this.saving() || !this.url) return;
+        this.saving.set(true);
+        this.failed.set(false);
+        const id = this.id();
+        (file ? this.http.put(this.url, file) : this.http.delete(this.url)).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+            next: () => { this.saving.set(false); this.directory?.changes.next(id ?? ''); this.version.update(value => value + 1); },
+            error: () => { this.saving.set(false); this.failed.set(true); },
+        });
+    }
+}

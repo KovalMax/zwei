@@ -50,6 +50,7 @@ export interface TypingClientEvent {
 
 export interface PresenceRefreshEvent {
     type: 'presence.refresh';
+    payload?: {activity: boolean};
 }
 
 export interface ConversationReadEvent {
@@ -142,13 +143,13 @@ export interface MessageRejectedEvent {
 export interface PresenceSnapshotEvent {
     version: typeof WEBSOCKET_PROTOCOL_VERSION;
     type: 'presence.snapshot';
-    payload: { user_ids: string[] };
+    payload: { user_ids: string[]; states?: Record<string, 'away' | 'dnd'> };
 }
 
 export interface PresenceChangedEvent {
     version: typeof WEBSOCKET_PROTOCOL_VERSION;
     type: 'presence.changed';
-    payload: { user_id: string; online: boolean };
+    payload: { user_id: string; online: boolean; state?: 'away' | 'dnd' };
 }
 
 export interface TypingSocketEvent {
@@ -455,9 +456,11 @@ function isValidSocketEvent(event: unknown): event is MessageSocketEvent {
         case 'message.rejected':
             return isRecord(event.payload) && typeof event.payload.error === 'string' && (event.request_id === undefined || typeof event.request_id === 'string');
         case 'presence.snapshot':
-            return isRecord(event.payload) && isStringArray(event.payload.user_ids);
+            return isRecord(event.payload) && isStringArray(event.payload.user_ids) && (event.payload.states === undefined ||
+                (isRecord(event.payload.states) && Object.values(event.payload.states).every(state => state === 'away' || state === 'dnd')));
         case 'presence.changed':
-            return isRecord(event.payload) && typeof event.payload.user_id === 'string' && typeof event.payload.online === 'boolean';
+            return isRecord(event.payload) && typeof event.payload.user_id === 'string' && typeof event.payload.online === 'boolean' &&
+                (event.payload.state === undefined || event.payload.state === 'away' || event.payload.state === 'dnd');
         case 'typing.started':
         case 'typing.stopped':
             return isRecord(event.payload) && typeof event.payload.conversation_id === 'string' && typeof event.payload.user_id === 'string';

@@ -4,7 +4,7 @@
     </button>
     <div class="call-presentation-avatar" [class.call-presentation-avatar-group]="profile.isGroup">
         <zwei-icon *ngIf="profile.isGroup" name="group"></zwei-icon>
-        <span *ngIf="!profile.isGroup">{{ profile.initials }}</span>
+        <app-avatar *ngIf="!profile.isGroup" [id]="profile.userID" [initials]="profile.initials ?? ''"></app-avatar>
     </div>
     <div class="call-presentation-copy">
         <strong>{{ profile.name }}</strong>

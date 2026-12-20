@@ -3,6 +3,9 @@
   "status": "current",
   "compatibility": {"route": "/ws/v4"},
   "optionalFields": {
+    "presence.refresh": {"payload.activity": "true records recent interaction for this account"},
+    "presence.snapshot": {"payload.states": "online peer UUID to away or dnd; omitted peers in user_ids are online"},
+    "presence.changed": {"payload.state": "away or dnd for an online peer"},
     "call.start": {"payload.video": "boolean; only true requests video"},
     "call.incoming": {"payload.video": "boolean; absent means audio"},
     "call.recover": {"payload.supports_video": "boolean; opt in to video intent in the recovered projection"},

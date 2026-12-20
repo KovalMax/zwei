@@ -18,7 +18,7 @@ import (
 
 func TestCallPushResolveRechecksLiveStatePolicyAndAllCurrentSubscriptions(t *testing.T) {
 	db, ctx := isolatedPushDB(t)
-	if _, err := db.Exec(ctx, `CREATE TABLE users(id uuid PRIMARY KEY,display_name text NOT NULL,alert_mode text NOT NULL); CREATE TABLE devices(id uuid PRIMARY KEY,user_id uuid NOT NULL,revoked_at timestamptz); CREATE TABLE push_subscriptions(id uuid PRIMARY KEY,user_id uuid NOT NULL,device_id uuid NOT NULL,encryption_version text NOT NULL,encrypted_subscription bytea NOT NULL,endpoint_fingerprint bytea NOT NULL,vapid_key_id text,created_at timestamptz NOT NULL DEFAULT now());`); err != nil {
+	if _, err := db.Exec(ctx, `CREATE TABLE quiet_periods(user_id uuid,started_at timestamptz,ended_at timestamptz); CREATE TABLE users(id uuid PRIMARY KEY,display_name text NOT NULL,alert_mode text NOT NULL); CREATE TABLE devices(id uuid PRIMARY KEY,user_id uuid NOT NULL,revoked_at timestamptz); CREATE TABLE push_subscriptions(id uuid PRIMARY KEY,user_id uuid NOT NULL,device_id uuid NOT NULL,encryption_version text NOT NULL,encrypted_subscription bytea NOT NULL,endpoint_fingerprint bytea NOT NULL,vapid_key_id text,created_at timestamptz NOT NULL DEFAULT now());`); err != nil {
 		t.Fatal(err)
 	}
 	callerID, recipientID, conversationID, callID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
@@ -60,6 +60,15 @@ func TestCallPushResolveRechecksLiveStatePolicyAndAllCurrentSubscriptions(t *tes
 		t.Fatalf("eligible resolution name=%q subscriptions=%d eligible=%t err=%v", name, len(subscriptions), eligible, err)
 	}
 	stale := subscriptions[0]
+	if _, err := db.Exec(ctx, `INSERT INTO quiet_periods VALUES($1,now()-interval '5 seconds',NULL)`, recipientID); err != nil {
+		t.Fatal(err)
+	}
+	if _, subs, eligible, err := repo.Resolve(ctx, job, recipientID); err != nil || eligible || len(subs) > 0 {
+		t.Fatalf("quiet call eligible=%v err=%v", eligible, err)
+	}
+	if _, err := db.Exec(ctx, `DELETE FROM quiet_periods`); err != nil {
+		t.Fatal(err)
+	}
 	replacementEndpoint := "https://fcm.googleapis.com/replacement"
 	replacementVersion, replacementCiphertext, replacementFingerprint, err := codec.Seal(pushcrypto.Subscription{Endpoint: replacementEndpoint, P256DH: "new-p256", Auth: "new-auth"})
 	if err != nil {
@@ -131,7 +140,7 @@ func TestCallPushGroupResolveUsesSingleConnectionAndFencesFetchedData(t *testing
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(ctx, `CREATE TABLE users(id uuid PRIMARY KEY,display_name text NOT NULL,alert_mode text NOT NULL);
+	if _, err := db.Exec(ctx, `CREATE TABLE quiet_periods(user_id uuid,started_at timestamptz,ended_at timestamptz); CREATE TABLE users(id uuid PRIMARY KEY,display_name text NOT NULL,alert_mode text NOT NULL);
 		CREATE TABLE devices(id uuid PRIMARY KEY,user_id uuid NOT NULL,revoked_at timestamptz);
 		CREATE TABLE push_subscriptions(id uuid PRIMARY KEY,user_id uuid NOT NULL,device_id uuid NOT NULL,encryption_version text NOT NULL,encrypted_subscription bytea NOT NULL,endpoint_fingerprint bytea NOT NULL,vapid_key_id text,created_at timestamptz NOT NULL DEFAULT now());
 		CREATE TABLE conversations(id uuid PRIMARY KEY,kind text NOT NULL,membership_revision bigint NOT NULL);

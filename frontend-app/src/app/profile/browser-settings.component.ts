@@ -1,23 +1,53 @@
-import {ChangeDetectionStrategy, Component, OnDestroy, signal} from '@angular/core';
-import {applyChatAppearance, backgrounds, bubbleColors, readPreference, savePreference} from '../shared/browser-preferences';
+import {ChangeDetectionStrategy, Component, OnDestroy, inject, input, output, signal} from '@angular/core';
+import {FormsModule} from '@angular/forms';
+import {backgrounds, bubbleColors, readPreference, savePreference} from '../shared/browser-preferences';
+import {AvatarComponent} from '../shared/avatar.component';
+import {Availability, Identity, IdentityService} from '../shared/identity.service';
 
 @Component({
     selector: 'app-browser-settings',
     standalone: true,
+    imports: [AvatarComponent, FormsModule],
+    providers: [IdentityService],
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
+        @if (identity.value(); as account) {
+            <details #edit>
+                <summary (click)="!edit.open && begin(account)">Edit profile · {{ labels[account.availability] }}</summary>
+                <app-avatar class="edit" [id]="userID()" [editable]="true" [initials]="account.display_name.slice(0, 1)"></app-avatar>
+                <form (ngSubmit)="saveProfile(edit)">
+                    <label>Display name<input name="display" [(ngModel)]="display" required maxlength="100"></label>
+                    <label>Bio<input name="bio" [(ngModel)]="bio" maxlength="160"></label>
+                    <p>Your picture and bio are visible to direct contacts and current group members.</p>
+                    <label>Availability<select name="status" [(ngModel)]="status">
+                        <option value="online">Online</option><option value="away">Away</option>
+                        <option value="dnd">Do not disturb</option><option value="invisible">Invisible</option>
+                    </select></label>
+                    @if (status === 'dnd') {
+                        <label>Silence alerts<select name="duration" [(ngModel)]="minutes">
+                            @if (account.availability === 'dnd') { <option [ngValue]="-1">Keep current duration</option> }
+                            <option [ngValue]="30">30 minutes</option><option [ngValue]="60">1 hour</option>
+                            <option [ngValue]="480">8 hours</option><option [ngValue]="0">Until I turn it off</option>
+                        </select></label>
+                        <p>Messages and calls still arrive, without sounds or push notifications.</p>
+                    }
+                    <button type="submit" [disabled]="!display.trim() || identity.saving()">Save profile</button>
+                </form>
+            </details>
+        }
+        @if (identity.failed()) { <p role="alert">Could not sync your profile. Check your settings and try again.</p> }
         <details>
             <summary>Chat appearance</summary>
-            <p>On this browser</p>
+            <p>Synced across your devices</p>
             <fieldset><legend>Sent message color</legend>
                 @for (color of colors; track color) {
-                    <button type="button" [attr.data-bubble]="color" [attr.aria-pressed]="color === bubble"
+                    <button type="button" [disabled]="identity.saving()" [attr.data-bubble]="color" [attr.aria-pressed]="color === (identity.value()?.bubble ?? 'Mint')"
                         (click)="choose('bubble', color)">{{ color }}</button>
                 }
             </fieldset>
             <fieldset><legend>Chat background</legend>
                 @for (style of styles; track style) {
-                    <button type="button" [attr.aria-pressed]="style === background"
+                    <button type="button" [disabled]="identity.saving()" [attr.aria-pressed]="style === (identity.value()?.background ?? 'Dots')"
                         (click)="choose('background', style)">{{ style }}</button>
                 }
             </fieldset>
@@ -53,9 +83,9 @@ import {applyChatAppearance, backgrounds, bubbleColors, readPreference, savePref
         p { color: var(--chat-muted); font-size: 14px; margin: 0 0 10px; }
         fieldset { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; margin: 0; border: 0; padding: 8px 0; }
         label, legend { display: block; font-size: 14px; font-weight: 700; }
-        button, select { min-height: 44px; padding: 0 10px; border-radius: 12px; border: 1px solid var(--chat-line-strong);
+        input, button, select { min-height: 44px; padding: 0 10px; border-radius: 12px; border: 1px solid var(--chat-line-strong);
             background: var(--grove-panel); color: inherit; font: inherit; cursor: pointer; }
-        select { width: 100%; margin: 4px 0 12px; }
+        input, select { display: block; width: 100%; box-sizing: border-box; margin: 4px 0 12px; }
         button[data-bubble] { background: var(--sent-bubble, var(--zwei-brand-surface)); }
         button[aria-pressed=true] { box-shadow: inset 0 0 0 2px currentColor; font-weight: 800; }
         :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
@@ -64,8 +94,30 @@ import {applyChatAppearance, backgrounds, bubbleColors, readPreference, savePref
 export class BrowserSettingsComponent implements OnDestroy {
     protected readonly colors = bubbleColors;
     protected readonly styles = backgrounds;
-    protected bubble = readPreference('bubble') || 'Mint';
-    protected background = readPreference('background') || 'Dots';
+    readonly userID = input.required<string>();
+    readonly saved = output<string>();
+    protected readonly identity = inject(IdentityService);
+    protected readonly labels = {online: 'Online', away: 'Away', dnd: 'Do not disturb', invisible: 'Invisible'};
+    protected display = '';
+    protected bio = '';
+    protected status: Availability = 'online';
+    protected minutes = 30;
+
+    protected begin(value: Identity): void {
+        this.display = value.display_name;
+        this.bio = value.bio;
+        this.status = value.availability;
+        this.minutes = this.status === 'dnd' ? -1 : 30;
+    }
+
+    protected saveProfile(details: HTMLDetailsElement): void {
+        const availability = this.status === 'dnd' && this.minutes === -1 ? {} :
+            {availability: this.status, minutes: this.status === 'dnd' ? this.minutes : undefined};
+        this.identity.save({...availability, display_name: this.display, bio: this.bio}, value => {
+            this.saved.emit(value.display_name);
+            details.open = false;
+        });
+    }
     protected readonly inputs = [
         {kind: 'audioinput', label: 'Microphone'},
         {kind: 'audiooutput', label: 'Speaker'},
@@ -94,10 +146,7 @@ export class BrowserSettingsComponent implements OnDestroy {
     }
 
     protected choose(key: 'bubble' | 'background', value: string): void {
-        this.saveFailed = !savePreference(key, value);
-        if (this.saveFailed) return;
-        this[key] = value;
-        applyChatAppearance();
+        this.identity.save({[key]: value});
     }
 
     protected watchDevices(open: boolean): void {

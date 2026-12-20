@@ -312,6 +312,9 @@ func (r *Registration) Prepare(ctx, lifetimeCtx context.Context) bool {
 	connected := true
 	if h.coord != nil {
 		becameOnline, err := h.coord.Connect(ctx, userID, presenceConnectionID(client))
+		if tracker, ok := h.coord.(activityTracker); ok && err == nil && becameOnline {
+			_ = tracker.Activity(ctx, userID)
+		}
 		if err == nil {
 			wasOnline = !becameOnline
 		} else {
@@ -440,6 +443,20 @@ func (h *Hub) reconnectPresenceRecipients(peers []uuid.UUID) {
 }
 
 func (h *Hub) sendPresenceSnapshotForPeers(ctx context.Context, client Client, peers []uuid.UUID, online map[uuid.UUID]bool) bool {
+	states, err := h.projectPresence(ctx, online)
+	if err != nil {
+		requestPresenceReconnect(client)
+		return false
+	}
+	if sender, ok := client.(interface {
+		SendAvailabilitySnapshot(context.Context, []uuid.UUID, map[uuid.UUID]bool, map[uuid.UUID]string) bool
+	}); ok {
+		if !sender.SendAvailabilitySnapshot(ctx, peers, online, states) {
+			requestPresenceReconnect(client)
+			return false
+		}
+		return true
+	}
 	if sender, ok := client.(presenceSnapshotSender); ok {
 		if !sender.SendPresenceSnapshot(ctx, peers, online) {
 			requestPresenceReconnect(client)
@@ -454,8 +471,9 @@ func (h *Hub) sendPresenceSnapshotForPeers(ctx context.Context, client Client, p
 		}
 	}
 	return client.SendJSON(serverEvent{Version: ProtocolVersion, Type: "presence.snapshot", Payload: struct {
-		UserIDs []uuid.UUID `json:"user_ids"`
-	}{UserIDs: visible}})
+		UserIDs []uuid.UUID          `json:"user_ids"`
+		States  map[uuid.UUID]string `json:"states,omitempty"`
+	}{UserIDs: visible, States: states}})
 }
 func (h *Hub) Remove(ctx context.Context, client Client) {
 	clientKey := clientConnectionID(client)
@@ -626,11 +644,17 @@ func (h *Hub) publishPresence(ctx context.Context, peers []uuid.UUID, userID uui
 		}
 		return
 	}
+	projection := map[uuid.UUID]bool{userID: online}
+	states, err := h.projectPresence(ctx, projection)
+	if err != nil || (online && !projection[userID]) {
+		return
+	}
 	for _, recipient := range recipients {
 		recipient.SendJSON(serverEvent{Version: ProtocolVersion, Type: "presence.changed", Payload: struct {
 			UserID uuid.UUID `json:"user_id"`
 			Online bool      `json:"online"`
-		}{UserID: userID, Online: online}})
+			State  string    `json:"state,omitempty"`
+		}{UserID: userID, Online: online, State: states[userID]}})
 	}
 }
 
@@ -904,6 +928,7 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 			CallID           uuid.UUID           `json:"call_id"`
 			Video            json.RawMessage     `json:"video"`
 			SupportsVideo    bool                `json:"supports_video"`
+			Activity         bool                `json:"activity"`
 			RoomID           uuid.UUID           `json:"room_id"`
 			AttemptID        uuid.UUID           `json:"attempt_id"`
 			Generation       int64               `json:"generation"`
@@ -1002,6 +1027,9 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 		allowed, err := limiter.AllowPresenceRefresh(ctx, client.Identity().UserID)
 		if err != nil || !allowed {
 			return &RequestError{RequestID: request.RequestID, Err: errors.New("presence refresh rate limit exceeded")}
+		}
+		if tracker, ok := h.coord.(activityTracker); ok && request.Payload.Activity {
+			_ = tracker.Activity(ctx, client.Identity().UserID)
 		}
 		if !h.sendPresenceSnapshot(ctx, client) {
 			return &RequestError{RequestID: request.RequestID, Err: errors.New("presence unavailable")}

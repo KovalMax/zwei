@@ -24,6 +24,11 @@ export class ProfileComponent implements OnInit {
     @Output() public readonly back = new EventEmitter<void>();
     @Output() public readonly profileChanged = new EventEmitter<Profile>();
     public profile?: Profile;
+    public identitySaved(display_name: string): void {
+        if (!this.profile) return;
+        this.profile = {...this.profile, display_name};
+        this.profileChanged.emit(this.profile);
+    }
     public error = false;
     public refreshing = false;
     public refreshError = false;
