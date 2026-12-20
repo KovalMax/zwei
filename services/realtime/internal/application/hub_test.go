@@ -1266,6 +1266,7 @@ func TestHubRetainsLiveDeliveryWhenSocketQueueRejects(t *testing.T) {
 	}
 
 	hub.DeliverMessageCreated(messaging.Message{ID: uuid.New(), RecipientID: recipientID})
+	drainLiveDeliveryMarks(t, hub, delivery)
 
 	if !equalStrings(attempts, []string{"recipient:message.created"}) {
 		t.Fatalf("socket enqueue attempts = %v, want one message.created attempt", attempts)
