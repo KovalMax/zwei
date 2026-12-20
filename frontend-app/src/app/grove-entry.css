@@ -10,7 +10,7 @@ html.dark-theme {
     --grove-dots: rgba(166, 229, 196, .07);
 }
 
-main.auth-page, app-home .workspace .chat-panel:has(> .chat-empty:not(.call-surface-hidden)) {
+main.auth-page, app-home .workspace .chat-panel:has(.chat-empty:not(.call-surface-hidden)) {
     background: radial-gradient(var(--grove-dots) 1px, transparent 1px) 0 0 / 19px 19px var(--grove-paper);
 }
 body main.auth-page {

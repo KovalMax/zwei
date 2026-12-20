@@ -27,7 +27,7 @@
                 <video class="call-screen-preview" *ngIf="callState.screenShareStream && callState.remoteScreenStream" autoplay muted playsinline aria-label="Your shared screen preview" [srcObject]="callState.screenShareStream"></video>
             </section>
             <app-call-camera-tiles *ngIf="full && (callState.cameraStream || callState.remoteCameraStream)" [compact]="!!(callState.screenShareStream || callState.remoteScreenStream)"
-                [tiles]="[{id: 'local', name: 'You', stream: callState.cameraStream}, {id: 'remote', name: displayName, stream: callState.remoteCameraStream}]"></app-call-camera-tiles>
+                [tiles]="[{id: 'remote', name: displayName, stream: callState.remoteCameraStream}, {id: 'local', name: 'You', stream: callState.cameraStream}]"></app-call-camera-tiles>
             <p *ngIf="callState.cameraError" role="status">{{ callState.cameraError }}</p>
             <app-call-device-controls class="call-devices" *ngIf="isOngoing(callState)" [controls]="controls" [panelClass]="panelClass" [qualityPickerEnabled]="true" [showShareAudioOption]="callState.phase === 'active'" [shareAudioChecked]="callState.screenShareAudioEnabled" [shareAudioDisabled]="!screenShareSupported || callState.screenShareTransition || !!callState.screenShareStream" [shareAudioTooltip]="shareAudioTooltip(callState)" (controlChange)="emit({type: 'control-change', change: $event})" (shareAudioChange)="emit({type: 'screen-share-audio-change', enabled: $event})"></app-call-device-controls>
             <p class="call-device-note" *ngIf="isOngoing(callState) && !outputSelectionSupported">Speaker selection is unavailable in this browser; use the system audio output.</p>
