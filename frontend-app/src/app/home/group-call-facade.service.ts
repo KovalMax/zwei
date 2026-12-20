@@ -1,4 +1,5 @@
 import {Injectable, OnDestroy} from '@angular/core';
+import {preferredCapture, readPreference} from '../shared/browser-preferences';
 import {BehaviorSubject, Subscription} from 'rxjs';
 import {DataProviderService, GroupCallDiscoveredSocketEvent, GroupCallParticipant, GroupCallRoomEventPayload, GroupCallRoomPayload, GroupCallRoomSocketEvent, GroupCallSignal, GroupCallSignalSocketEvent, GroupCallSyncedSocketEvent, ICEServer, isGroupRoomEventPayload, MessageSocketEvent} from './data-provider.service';
 import {createRandomID} from '../login/login';
@@ -1596,8 +1597,10 @@ export class GroupCallFacade implements OnDestroy {
     private async microphone(generation: number): Promise<MediaStream | undefined> {
         if (!window.isSecureContext || typeof navigator.mediaDevices?.getUserMedia !== 'function') { this.fail('Microphone access is unavailable.'); return undefined; }
         try {
-            const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+            const stream = await navigator.mediaDevices.getUserMedia({audio: preferredCapture('audioinput') ?? true});
             if (!this.current(generation)) { this.stop(stream); return undefined; }
+            this.setState({...this.state, selectedInputID: stream.getAudioTracks()[0]?.getSettings?.().deviceId,
+                selectedOutputID: readPreference('audiooutput') || undefined});
             return stream;
         } catch { if (this.current(generation)) this.fail('Microphone permission was denied. Allow microphone access for this site and try again.'); return undefined; }
     }

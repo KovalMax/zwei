@@ -48,6 +48,17 @@ describe('CallFacade', () => {
         }).RTCPeerConnection = originalPeerConnection;
     });
 
+    it('prefers the browser microphone without requiring a previously connected device', async () => {
+        localStorage.setItem('zwei.preferences.audioinput', 'unplugged');
+        try {
+            await facade.start('conversation-1', 'peer-1');
+            expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledWith({audio: {deviceId: {ideal: 'unplugged'}}});
+            expect(facade.state.phase).toBe('outgoing');
+        } finally {
+            localStorage.removeItem('zwei.preferences.audioinput');
+        }
+    });
+
     it('does not send call.start when microphone permission is denied', async () => {
         Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: () => Promise.reject(new DOMException('denied', 'NotAllowedError')) } });
 
