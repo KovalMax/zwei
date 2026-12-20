@@ -48,6 +48,9 @@ func TestBrowserV3SessionsFullSchema(t *testing.T) {
 	}
 	defer db.Close()
 	repo := NewRepository(db, nil)
+	if err := repo.ConfigureBrowserCookieAdmission(ctx, 10_000, 10_000, 10_000_000); err != nil {
+		t.Fatal(err)
+	}
 	exec := func(sql string, args ...any) {
 		t.Helper()
 		if _, err := db.Exec(ctx, sql, args...); err != nil {
@@ -487,6 +490,33 @@ func TestBrowserV3SessionsFullSchema(t *testing.T) {
 	flows.otp(true, true)
 	flows.logoutAndConflict()
 	flows.expiresNaturally()
+
+	// An account revocation can race with a reserved refresh. Its definitive
+	// response must fence that exact writer and preserve neighboring requests.
+	rotatedHash := sha256.Sum256([]byte(rotated.Tokens.RefreshToken))
+	rejected := rotate(typedRotation, application.BrowserV3Issue{Proof: application.BrowserV3RefreshProof(rotatedHash)})
+	unrelated := password()
+	reserve(typedScope, rejected)
+	reserve(typedScope, unrelated)
+	expect(repo.RevokeAllSessions(ctx, typedTarget.UserID), nil)
+	_, err = sessions.Rotate(ctx, typedScope, rejected)
+	expect(err, application.ErrRefreshToken)
+	for write, state := range map[application.BrowserCookieRequest]string{
+		rejected: application.BrowserV3WriteUnavailable, unrelated: application.BrowserV3WritePending,
+		typedRotation: application.BrowserV3WriteCommitted,
+	} {
+		status, err := repo.BrowserV3RequestStatus(ctx, typedScope, write)
+		expect(err, nil)
+		if status.State != state {
+			t.Fatalf("%s write %s has state %q, want %q", write.Purpose, write.ID, status.State, state)
+		}
+	}
+	_, err = sessions.Rotate(ctx, typedScope, rejected)
+	expect(err, application.ErrBrowserCookieReservation)
+	reserve(typedScope, password())
+	verifyCount(1, `SELECT count(*) FROM browser_cookie_expired_requests WHERE scope_id=$1 AND request_id=$2`, typedScope.ID, rejected.ID)
+	_, err = repo.ReserveBrowserCookie(ctx, typedScope, rejected)
+	expect(err, application.ErrBrowserCookieRequestUsed)
 }
 
 type browserCutoverSnapshot struct {

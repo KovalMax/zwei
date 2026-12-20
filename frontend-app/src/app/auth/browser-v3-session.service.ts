@@ -8,7 +8,7 @@ import {BrowserV3IntentTransaction, PendingIssuance} from './browser-v3-session-
 import {
     BrowserV3Binding, BrowserV3Invitation, BrowserV3Login, BrowserV3OtpChallenge, BrowserV3OtpRequest, BrowserV3OtpVerification, BrowserV3PendingRegistration,
     BrowserV3RequestSelectors, BrowserV3Session, BrowserV3Setup, invitationFields, loginFields, mapBrowserV3OtpChallenge,
-    mapBrowserV3Session, otpFields, otpRecoveryFields, otpRequestFields, pendingRegistrationFields, sameV3Session, selectorsFields, setupFields,
+    mapBrowserV3Session, otpFields, otpRecoveryFields, otpRequestFields, pendingRegistrationFields, sameV3Binding, sameV3Session, selectorsFields, setupFields,
 } from './browser-v3-session.mapper';
 import {HostService} from './host.service';
 
@@ -17,7 +17,8 @@ type Issuance = {purpose: 'password' | 'invitation' | 'setup'} | {purpose: 'otp'
 const sessionRoute = {password: 'login', invitation: 'register/invitation', setup: 'activate/setup', rotation: 'refresh', otp: 'login/code/verify'} as const;
 
 export type BrowserV3Recovery =
-    {readonly state: 'pending' | 'unavailable' | 'committed_unconfirmed'} |
+    {readonly state: 'pending' | 'committed_unconfirmed'} |
+    {readonly state: 'unavailable'; readonly resume?: BrowserV3Binding} |
     {readonly state: 'recovered'; readonly session: BrowserV3Session};
 
 /** Cookie-bound v3 operations. The selected-client facade owns readiness and memory tokens. */
@@ -132,7 +133,14 @@ export class BrowserV3SessionService {
                 return scope.requestStatus(pending).pipe(switchMap(status => {
                     this.assertInterested(interested);
                     tx.assertCurrent();
-                    if (status.state !== 'committed_present') return of({state: status.state} as const);
+                    if (status.state !== 'committed_present') {
+                        if (pending.purpose === 'rotation' && status.state === 'unavailable') {
+                            scope.assertCurrent();
+                            const resume = this.settleRotation(tx, scope.id, pending, 'unavailable');
+                            if (resume) return of({state: 'unavailable', resume} as const);
+                        }
+                        return of({state: status.state} as const);
+                    }
                     this.assertNewProof(tx, status.cookieName, pending.source?.cookieName);
                     const source = {cookieName: status.cookieName, subject: pending.source?.subject ?? null};
                     const request: PendingIssuance = {
@@ -145,7 +153,7 @@ export class BrowserV3SessionService {
                         tx.write({
                             ...tx.current,
                             binding: tx.current.binding?.cookieName === pending.source.cookieName ? null : tx.current.binding,
-                            retiring: this.rememberRevoked(tx, pending.source.cookieName),
+                            retiring: this.rememberRetirement(tx, pending.source.cookieName),
                         });
                     }
                     return scope.observe(source.cookieName).pipe(
@@ -314,7 +322,10 @@ export class BrowserV3SessionService {
         const body = {...selectorsFields(pending), ...fields, ...(source ? {cookie_name: source.cookieName} : {})};
         return scope.postSession(sessionRoute[purpose], body, 200).pipe(
             catchError(error => {
-                if (purpose !== 'rotation' && knownWriterRejection(error, purpose)) {
+                if (purpose === 'rotation' && rejectedRotation(error)) {
+                    scope.assertCurrent();
+                    this.settleRotation(tx, scope.id, pending, 'rejected');
+                } else if (purpose !== 'rotation' && knownWriterRejection(error, purpose)) {
                     scope.assertCurrent();
                     tx.write({...tx.current, pending: null});
                 }
@@ -331,7 +342,7 @@ export class BrowserV3SessionService {
                     scope.assertCurrent();
                     tx.write({
                         ...tx.current, binding: issued.binding, pending: null,
-                        retiring: source ? this.rememberRevoked(tx, source.cookieName) : tx.current.retiring,
+                        retiring: source ? this.rememberRetirement(tx, source.cookieName) : tx.current.retiring,
                     });
                     return issued;
                 }));
@@ -345,9 +356,29 @@ export class BrowserV3SessionService {
         }
     }
 
-    private rememberRevoked(tx: BrowserV3IntentTransaction, cookieName: string): readonly string[] {
+    private rememberRetirement(tx: BrowserV3IntentTransaction, cookieName: string): readonly string[] {
         const names = tx.current.retiring;
         return names.includes(cookieName) ? names : [...names, cookieName];
+    }
+
+    private settleRotation(
+        tx: BrowserV3IntentTransaction, scopeId: string, request: Extract<PendingIssuance, {purpose: 'rotation'}>,
+        outcome: 'unavailable' | 'rejected',
+    ): BrowserV3Binding | null {
+        const {binding} = tx.current;
+        const {subject, cookieName} = request.source;
+        const selectedSource = subject !== null && sameV3Binding(binding, {
+            scopeId, browserId: request.browserId, generation: request.generation, subject, cookieName,
+        });
+        // A recovery of a different sign-in may still have the older binding
+        // in storage. Only the exact source can stay selected after recovery.
+        const resume = outcome === 'unavailable' && selectedSource ? binding : null;
+        const retireSource = !resume && (selectedSource || binding?.cookieName !== cookieName);
+        tx.write({
+            ...tx.current, pending: null, binding: resume,
+            retiring: retireSource ? this.rememberRetirement(tx, cookieName) : tx.current.retiring,
+        });
+        return resume;
     }
 
     private sendLogout(
@@ -394,6 +425,11 @@ export class BrowserV3SessionService {
             return () => { interested = false; subscription.unsubscribe(); };
         });
     }
+}
+
+function rejectedRotation(error: unknown): boolean {
+    // The refresh route returns this response after voiding the reservation.
+    return error instanceof HttpErrorResponse && error.status === 401 && field(error.error, 'error') === 'invalid credentials';
 }
 
 function knownWriterRejection(error: unknown, purpose: Writer): boolean {

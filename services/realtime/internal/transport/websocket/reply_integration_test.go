@@ -58,13 +58,14 @@ func TestReplyWebSocketIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sender := messaging.NewSender(db, "reply-ws-key")
+	const encryptionSecret = "reply-ws-key"
+	sender := messaging.NewSender(db, encryptionSecret)
 	target, _, err := sender.Send(ctx, messaging.SendRequest{SenderID: a, ConversationID: conv, ClientMessageID: "target", Body: "target", ContentType: "text"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	secret := []byte("01234567890123456789012345678901")
-	hub := application.NewHub(sender, nil, replyCoordinator{}, nil, nil, nil, nil)
+	hub := application.NewHub(sender, nil, replyCoordinator{}, messaging.NewDeliveryRepository(db, encryptionSecret), nil, nil, nil)
 	h := NewHandler(ctx, hub, sharedauth.NewSessionValidator(sessionVersionReader{version: 3}, secret), replyTickets{}, map[string]struct{}{"https://chat.localhost": {}})
 	server := httptest.NewServer(h)
 	defer server.Close()

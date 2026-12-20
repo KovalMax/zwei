@@ -61,6 +61,7 @@ type BrowserV3SessionRepository interface {
 	BrowserCookieScopeStatus(context.Context, BrowserCookieScope) (BrowserCookieStatus, error)
 	CreateBrowserV3Session(context.Context, BrowserCookieScope, BrowserCookieRequest, BrowserV3PasswordTarget, BrowserV3Issue, func(user.Session) error) error
 	RotateBrowserV3Session(context.Context, BrowserCookieScope, BrowserCookieRequest, BrowserV3Issue, func(user.Session) error) error
+	VoidBrowserCookieReservation(context.Context, BrowserCookieScope, BrowserCookieRequest) error
 }
 
 type BrowserV3SessionResult struct {
@@ -127,9 +128,16 @@ func (s *BrowserV3Sessions) Rotate(ctx context.Context, scope BrowserCookieScope
 	if request.Validate() != nil || request.Purpose != BrowserCookieRotation {
 		return BrowserV3SessionResult{}, ErrInvalidInput
 	}
-	return s.issue(ctx, request, func(ctx context.Context, result BrowserV3Issue, issue func(user.Session) error) error {
+	result, err := s.issue(ctx, request, func(ctx context.Context, result BrowserV3Issue, issue func(user.Session) error) error {
 		return s.repository.RotateBrowserV3Session(ctx, scope, request, result, issue)
 	})
+	if errors.Is(err, ErrRefreshToken) {
+		// Report a definitive rejection only after fencing delayed copies.
+		if voidErr := s.repository.VoidBrowserCookieReservation(ctx, scope, request); voidErr != nil {
+			return BrowserV3SessionResult{}, voidErr
+		}
+	}
+	return result, err
 }
 
 func (s *BrowserV3Sessions) issue(ctx context.Context, request BrowserCookieRequest, commit func(context.Context, BrowserV3Issue, func(user.Session) error) error) (BrowserV3SessionResult, error) {
