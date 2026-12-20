@@ -761,13 +761,13 @@ test('pending registration, admin approval, activation email, and blocked login'
   await admin.getByRole('button', {name: 'Account menu'}).click();
   await admin.getByRole('menuitem', {name: 'Switch to light theme'}).click();
   await expect(admin.locator('html')).toHaveClass(/light-theme/);
-  await expect.poll(() => admin.locator('.admin-page').evaluate(element => getComputedStyle(element).backgroundColor)).toBe('rgb(246, 248, 252)');
+  await expect.poll(() => admin.locator('.admin-page').evaluate(element => getComputedStyle(element).backgroundColor)).toBe('rgb(244, 246, 239)');
   await admin.keyboard.press('Escape');
   await admin.screenshot({path: testInfo.outputPath('kyc-admin-light.png'), fullPage: false});
   await admin.getByRole('button', {name: 'Account menu'}).click();
   await admin.getByRole('menuitem', {name: 'Switch to dark theme'}).click();
   await expect(admin.locator('html')).toHaveClass(/dark-theme/);
-  await expect.poll(() => admin.locator('.admin-page').evaluate(element => ({background: getComputedStyle(element).backgroundColor, classes: document.documentElement.className}))).toEqual({background: 'rgb(24, 35, 48)', classes: 'dark-theme'});
+  await expect.poll(() => admin.locator('.admin-page').evaluate(element => ({background: getComputedStyle(element).backgroundColor, classes: document.documentElement.className}))).toEqual({background: 'rgb(23, 31, 30)', classes: 'dark-theme'});
   await admin.getByRole('button', {name: 'Account menu'}).click();
   await admin.getByRole('menuitem', {name: 'Sign out'}).click();
   await expect(admin).toHaveURL(/\/login$/);
@@ -790,10 +790,35 @@ test('approval before password setup rotates the emailed setup token', async ({b
   const adminContext = await browser.newContext({httpCredentials: {username: basicAuthUser, password: basicAuthPassword}});
   const admin = await adminContext.newPage();
   await adminLogin(admin);
+  const queue = admin.getByRole('button', {name: /^Approvals/});
+  await queue.click();
+  await expect(queue).toHaveAttribute('aria-current', 'page');
+  await expect(admin.getByRole('heading', {name: 'Pending approvals'})).toBeVisible();
   const row = admin.locator('tbody tr').filter({hasText: email});
+  await expect(row).toContainText('Pending');
+  await expect(admin.locator('tbody .status:not(.status-2)')).toHaveCount(0);
+  for (const width of [2560, 1440, 1024, 390]) {
+    await admin.setViewportSize({width, height: width === 390 ? 844 : 900});
+    const layout = await admin.locator('.admin-nav').evaluate(nav => {
+      const {right, bottom} = nav.getBoundingClientRect();
+      const content = document.querySelector('.admin-content')!.getBoundingClientRect();
+      const buttons = Array.from(nav.querySelectorAll('button'), button => button.getBoundingClientRect());
+      return {
+        separated: innerWidth > 900 ? right <= content.left : bottom <= content.top,
+        contained: document.documentElement.scrollWidth <= innerWidth && nav.scrollWidth <= nav.clientWidth,
+        usable: buttons.every(button => button.height >= 44 && button.width >= 44),
+      };
+    });
+    expect(layout).toEqual({separated: true, contained: true, usable: true});
+    await admin.screenshot({path: testInfo.outputPath(`approvals-${width}.png`)});
+  }
   const approval = admin.waitForResponse(response => response.url().includes('/api/admin/users/') && response.url().endsWith('/activate') && response.request().method() === 'POST');
   await row.getByRole('button', {name: 'Activate'}).click();
   expect((await approval).status()).toBe(204);
+  await expect(admin.getByRole('heading', {name: 'Pending approvals'})).toBeVisible();
+  await expect(row).toHaveCount(0);
+  await admin.getByRole('button', {name: 'Accounts'}).click();
+  await expect(row).toContainText('Active');
   const links = await activationLinks(request, email, 2);
   const replacementLink = links.find(link => link !== originalLink);
   if (!replacementLink) throw new Error('approval did not rotate the pending password setup token');

@@ -2,7 +2,7 @@
     <section class="admin-card">
         <div class="admin-heading">
             <div>
-                <span class="eyebrow">Zwei administration</span>
+                <span class="admin-brand"><img src="assets/zwei-app-icon.svg" alt="">Zwei administration</span>
                 <h1 id="admin-title">KYC review</h1>
                 <p>Approve new accounts, block access, and issue invitations.</p>
             </div>
@@ -10,33 +10,44 @@
         </div>
 
         <nav class="admin-nav" aria-label="Administration views">
+            <button type="button" [class.active]="activeView === 'approvals'" [attr.aria-current]="activeView === 'approvals' ? 'page' : null" (click)="selectView('approvals')">Approvals
+                <span class="pending-count" *ngIf="!isLoading && !accountsFailed">{{ pendingUsers.length }}</span>
+            </button>
             <button type="button" [class.active]="activeView === 'accounts'" [attr.aria-current]="activeView === 'accounts' ? 'page' : null" (click)="selectView('accounts')">Accounts</button>
             <button type="button" [class.active]="activeView === 'invitations'" [attr.aria-current]="activeView === 'invitations' ? 'page' : null" (click)="selectView('invitations')">Invitations</button>
             <button type="button" [class.active]="activeView === 'media'" [attr.aria-current]="activeView === 'media' ? 'page' : null" (click)="selectView('media'); selectMediaView()">Media sources</button>
         </nav>
 
-        <div *ngIf="isLoading" class="admin-loading"><app-loading-spinner></app-loading-spinner></div>
+        <div class="admin-content">
+        <div *ngIf="isLoading" class="admin-loading" role="status" aria-label="Loading administration"><app-loading-spinner></app-loading-spinner></div>
         <app-notice *ngIf="activationFeedback" class="activation-feedback" [kind]="activationFeedback.kind" [message]="activationFeedback.message" actionLabel="Close" (action)="activationFeedback = null"></app-notice>
 
-        <section *ngIf="!isLoading && activeView === 'accounts'" aria-labelledby="accounts-title">
-            <h2 id="accounts-title">Accounts</h2>
+        @if (!isLoading && (activeView === 'accounts' || activeView === 'approvals')) {
+        @if (accountsFailed) {
+            <app-notice kind="error" message="Could not load accounts." actionLabel="Retry" (action)="reload()"></app-notice>
+        } @else {
+        @let rows = activeView === 'approvals' ? pendingUsers : users;
+        <section aria-labelledby="accounts-title">
+            <h2 id="accounts-title">{{ activeView === 'approvals' ? 'Pending approvals' : 'Accounts' }}</h2>
             <p class="table-scroll-hint" id="accounts-scroll-hint">Scroll horizontally to review account details. Email and row actions stay visible.</p>
             <div class="table-wrap" role="region" aria-label="Account list; scroll horizontally for details" tabindex="0">
                 <table aria-describedby="accounts-scroll-hint">
                     <thead><tr><th>Email</th><th>Name</th><th>Status</th><th>Email verification</th><th>Actions</th></tr></thead>
                     <tbody>
-                        <tr *ngFor="let user of users">
+                        <tr *ngFor="let user of rows">
                             <td>{{ user.email }}</td><td>{{ user.display_name }}</td>
                             <td><span class="status" [class]="'status-' + user.kyc_status">{{ statusLabel(user.kyc_status) }}</span></td>
                             <td>{{ user.email_verified ? 'Verified' : 'Waiting' }}</td>
                             <td class="actions"><button *ngIf="canResendActivation(user)" class="action-button action-resend" type="button" [disabled]="isResendingActivation(user)" [attr.aria-busy]="isResendingActivation(user)" aria-label="Resend activation link" title="Resend activation link" (click)="resendActivation(user)"><zwei-icon name="mail"></zwei-icon></button><button *ngIf="!canResendActivation(user)" class="action-button action-activate" type="button" [disabled]="!canActivate(user)" aria-label="Activate account" (click)="activate(user)"><zwei-icon name="check"></zwei-icon></button><button class="action-button action-block" type="button" [disabled]="user.kyc_status === 3" aria-label="Block account" (click)="block(user)"><zwei-icon name="block"></zwei-icon></button></td>
                         </tr>
-                        <tr *ngIf="users.length === 0"><td colspan="5">No accounts yet.</td></tr>
+                        <tr *ngIf="rows.length === 0"><td colspan="5">{{ activeView === 'approvals' ? 'No accounts awaiting approval.' : 'No accounts yet.' }}</td></tr>
                     </tbody>
                 </table>
             </div>
         </section>
 
+        }
+        }
         <section *ngIf="!isLoading && activeView === 'invitations'" class="invitation-section" aria-labelledby="invitations-title">
             <h2 id="invitations-title">Invitation codes</h2>
             <form class="invitation-form" (ngSubmit)="createInvitation()">
@@ -62,5 +73,6 @@
             <label *ngIf="giphyMediaSource" class="media-source-toggle"><input type="checkbox" [checked]="giphyMediaSource.enabled" [disabled]="mediaSaving" (change)="setGiphyEnabled(readChecked($event))"> Enable reviewed GIPHY source</label>
             <p *ngIf="mediaSaving" role="status">Saving media source setting…</p>
         </section>
+        </div>
     </section>
 </main>
