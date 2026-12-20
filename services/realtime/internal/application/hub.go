@@ -1640,7 +1640,13 @@ func (h *Hub) handleGroupRoom(ctx context.Context, client Client, requestID, eve
 			}
 		}
 		if err = ctx.Err(); err == nil {
-			room, err = attempts.StartPreparedGroupRoom(ctx, attemptedRoom, token, attemptID)
+			if source, ok := lease.(invitationSource); ok {
+				audience, loadErr := source.InvitationAudience(ctx, conversationID, identity.UserID)
+				attemptedRoom.Audience, err = &audience, loadErr
+			}
+			if err == nil {
+				room, err = attempts.StartPreparedGroupRoom(ctx, attemptedRoom, token, attemptID)
+			}
 		}
 		if err != nil {
 			cleanupAttempt("start failure")
@@ -2300,7 +2306,14 @@ func (h *Hub) handleCall(ctx context.Context, client Client, requestID, eventTyp
 			}()
 		}
 		if err == nil {
-			call, err = h.calls.Start(ctx, Call{ID: uuid.New(), Video: video, SupportRef: supportRef, ConversationID: conversationID, CallerID: identity.UserID, RecipientID: recipientID, CallerDeviceID: identity.DeviceID, CallerConnectionID: clientConnectionID(client)}, token)
+			start := Call{ID: uuid.New(), Video: video, SupportRef: supportRef, ConversationID: conversationID, CallerID: identity.UserID, RecipientID: recipientID, CallerDeviceID: identity.DeviceID, CallerConnectionID: clientConnectionID(client)}
+			if source, ok := h.presence.(invitationSource); ok {
+				audience, loadErr := source.InvitationAudience(ctx, conversationID, identity.UserID)
+				start.Audience, err = &audience, loadErr
+			}
+			if err == nil {
+				call, err = h.calls.Start(ctx, start, token)
+			}
 		}
 		if err == nil {
 			h.publishCall(ctx, CallChange{Type: "started", Call: call})

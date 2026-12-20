@@ -33,6 +33,15 @@ export class InvalidUserSearchResponseError extends Error {
 export class ConversationService {
     constructor(private http: HttpClient) {}
 
+    public callTarget(id: string, group: boolean): Observable<Conversation> {
+        if (group) return this.getGroup(id);
+        return this.http.get<ConversationWire>(`${backends.chat}/api/chat/conversations/${encodeURIComponent(id)}`).pipe(map(item => {
+            const conversation = toConversation(item);
+            if (!conversation || conversation.id !== id) throw new InvalidConversationProjectionError();
+            return conversation;
+        }));
+    }
+
     public listHomeSnapshot(archived = false): Observable<{direct: Conversation[]; groups: GroupPage}> {
         return forkJoin({direct: this.listDirect(archived), groups: this.listGroupPage(null, archived)});
     }

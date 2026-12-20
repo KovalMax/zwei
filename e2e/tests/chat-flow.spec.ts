@@ -995,19 +995,27 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
     requestAnimationFrame(sample);
   }), before);
   const cycleKeyboardFocus = async (button: typeof actionButtons[number]['button']): Promise<void> => {
-    await page.keyboard.press('Shift+Tab');
+    // The control before the first action is outside the nested member list.
+    // Cycling through it scrolls the settings panel on narrow screens, which
+    // correctly dismisses the tooltip even on the return Tab. Keep the
+    // keyboard transition within the fully visible action row instead.
+    const first = button === actionButtons[0].button;
+    const away = first ? 'Tab' : 'Shift+Tab';
+    const back = first ? 'Shift+Tab' : 'Tab';
+    await page.keyboard.press(away);
+    if (first) await expect(actionButtons[1].button).toBeFocused();
     await waitForFocusScroll();
     // Chromium can finish scrolling synchronously inside the Tab press.
     const before = await panel.evaluate(settings => [settings.scrollTop, settings.querySelector('.group-members')!.scrollTop]);
-    await page.keyboard.press('Tab');
+    await page.keyboard.press(back);
     const targetScrolled = await waitForFocusScroll(before);
     await expect(button).toBeFocused();
     // Scrolling dismisses the tooltip even though focus remains. Once the
     // target is settled, a fresh keyboard focus transition reopens it.
     if (targetScrolled) {
-      await page.keyboard.press('Shift+Tab');
+      await page.keyboard.press(away);
       await waitForFocusScroll();
-      await page.keyboard.press('Tab');
+      await page.keyboard.press(back);
       await waitForFocusScroll();
       await expect(button).toBeFocused();
     }
@@ -2482,6 +2490,10 @@ test('four group call participants can turn their cameras on independently', asy
       return Math.abs(banner.left - input.left) <= 1 && Math.abs(banner.right - input.right) <= 1;
     });
     expect(aligned, 'The ended banner should align with the message composer').toBe(true);
+    for (const page of pages) {
+      await expect(page.locator('.past-event')).toContainText(/Group call · \d+:\d\d/, {timeout: 12_000});
+      await expect(page.locator('.missed-count')).toHaveCount(0);
+    }
   } finally {
     await Promise.allSettled(contexts.map(context => context.close()));
   }
@@ -3080,6 +3092,60 @@ test('direct call offers and answers connect in the browser UI', async ({browser
     await expect(alice.getByRole('button', {name: 'Start audio call'})).toBeVisible();
   } finally {
     await Promise.allSettled([aliceContext.close(), bobContext.close()]);
+  }
+});
+
+test('call history persists missed calls and clears the badge on sibling devices', async ({browser}, testInfo) => {
+  test.setTimeout(120_000);
+  const caller = await browser.newPage();
+  const recipient = await browser.newPage();
+  const sibling = await browser.newPage();
+  const email = uniqueEmail('history-recipient');
+  try {
+    await register(caller, uniqueEmail('history-caller'), 'History Caller');
+    await register(recipient, email, 'History Recipient');
+    await sibling.goto('/login');
+    await login(sibling, email);
+    await Promise.all([caller, recipient, sibling].map(page => waitForLiveConnection(page)));
+    await caller.getByPlaceholder('Name or email').fill(email);
+    await caller.locator('.search-result').filter({hasText: email}).click();
+    await caller.getByRole('button', {name: 'Start audio call'}).click();
+    await expect(recipient.getByText('Incoming audio call.')).toBeVisible();
+    await expect(recipient.locator('.past-event.missed')).toContainText('Missed call', {timeout: 48_000});
+    await expect(sibling.locator('.missed-count')).toHaveText('1', {timeout: 12_000});
+    await recipient.getByRole('navigation', {name: 'Workspace'}).getByRole('button', {name: /^Calls/}).click();
+    await expect(recipient.locator('.past-call.missed')).toContainText('History Caller');
+    await expect(sibling.locator('.missed-count')).toHaveCount(0, {timeout: 12_000});
+    await reloadSession(recipient);
+    await recipient.getByRole('navigation', {name: 'Workspace'}).getByRole('button', {name: 'Calls'}).click();
+    const row = recipient.locator('.past-call.missed');
+    await expect(row).toHaveCount(1);
+    for (const width of [390, 1024, 1440, 2560]) {
+      await recipient.setViewportSize({width, height: width === 390 ? 844 : 960});
+      const back = recipient.getByRole('button', {name: 'Back to chats'});
+      if (width === 390 && await back.isVisible()) {
+        await back.click();
+        await recipient.getByRole('navigation', {name: 'Workspace'}).getByRole('button', {name: 'Calls'}).click();
+      }
+      for (const theme of ['light', 'dark'] as const) {
+        await setTheme(recipient, theme);
+        await expect(row).toBeInViewport({ratio: 1});
+        expect(await row.evaluate(element => {
+          const buttons = [...element.querySelectorAll('button')].map(button => button.getBoundingClientRect());
+          return element.scrollWidth <= element.clientWidth + 1 && buttons.every((box, i) =>
+            box.width >= 44 && box.height >= 44 && (!i || box.left >= buttons[i-1].right));
+        })).toBe(true);
+        expect((await measureRenderedTextContrastAtSurface(row.locator('strong'))).ratio).toBeGreaterThanOrEqual(4.5);
+        await recipient.screenshot({path: testInfo.outputPath(`history-${theme}-${width}.png`)});
+      }
+    }
+    await row.getByRole('button', {name: 'Audio call History Caller'}).click();
+    await expect(caller.getByText('Incoming audio call.')).toBeVisible();
+    await caller.getByRole('button', {name: 'Decline'}).click();
+    await expect(recipient.locator('.past-event').filter({hasText: 'Declined'})).toHaveCount(1, {timeout: 12_000});
+    await expect(caller.locator('.missed-count')).toHaveCount(0);
+  } finally {
+    await Promise.allSettled([caller.close(), recipient.close(), sibling.close()]);
   }
 });
 
