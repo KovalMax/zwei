@@ -4,6 +4,9 @@ export type ZweiIconName =
     | 'arrow_back'
     | 'arrow_forward'
     | 'archive'
+    | 'pin'
+    | 'star'
+    | 'star_outline'
     | 'badge'
     | 'audio_track'
     | 'block'
@@ -42,6 +45,9 @@ export type ZweiIconName =
 const ICON_PATHS: Record<ZweiIconName, string> = {
     arrow_back: 'M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z',
     arrow_forward: 'm12 4-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8-8-8z',
+    pin: 'M6 3h12v2h-2v7l3 3v2h-6v4l-1 2-1-2v-4H5v-2l3-3V5H6z',
+    star: 'M12 2l3 6.5 7 .9-5.2 5 1.4 7-6.2-3.5-6.2 3.5 1.4-7-5.2-5 7-.9z',
+    star_outline: 'M12 2l3 6.5 7 .9-5.2 5 1.4 7-6.2-3.5-6.2 3.5 1.4-7-5.2-5 7-.9zM12 7l-1.6 3.4-3.9.5 2.9 2.8-.8 4 3.4-2 3.4 2-.8-4 2.9-2.8-3.9-.5z',
     archive: 'M20.54 5.23 19.5 4H4.5L3.46 5.23 2 7v2h20V7l-1.46-1.77zM4 11v9h16v-9H4zm6 2h4v2h-4v-2z',
     badge: 'M20 5h-3.17L15 3H9L7.17 5H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm-8 2c1.1 0 2 .9 2 2s-.9 2-2 2-2-.9-2-2 .9-2 2-2zm4 10H8v-1c0-1.33 2.67-2 4-2s4 .67 4 2v1z',
     audio_track: 'M3 10v4h3l4 4V6l-4 4H3zm13.5 2a4.5 4.5 0 0 0-2.5-4.03v8.05a4.5 4.5 0 0 0 2.5-4.02zM14 3.23v2.06a7 7 0 0 1 0 13.42v2.06a9 9 0 0 0 0-17.54z',

@@ -3,6 +3,7 @@ import {MatTooltip} from '@angular/material/tooltip';
 import {WorkspaceSection} from './workspace-navigation.component';
 import {IdentityService} from '../shared/identity.service';
 import {PictureDirectory} from '../shared/picture-directory.service';
+import {ChatFilter, OrganizationService, chatSections} from './organization.service';
 import {CallHistoryService, CallRecord, mergeTimeline} from './call-history.service';
 import {unreadBoundary} from './timeline';
 import {applyChatAppearance} from '../shared/browser-preferences';
@@ -83,8 +84,8 @@ export const COMPOSER_EMOJIS = [
     changeDetection: ChangeDetectionStrategy.OnPush,
     selector: 'app-home',
     templateUrl: './home.component.html',
-    styleUrls: ['./home.component.css', './call-history.css'],
-    providers: [DataProviderService, CallFacade, GroupCallFacade, HomeNotificationService, HomeGroupAccessFacade, CallHistoryService, IdentityService, PictureDirectory],
+    styleUrls: ['./home.component.css', './call-history.css', './organization.css'],
+    providers: [DataProviderService, CallFacade, GroupCallFacade, HomeNotificationService, HomeGroupAccessFacade, CallHistoryService, IdentityService, PictureDirectory, OrganizationService],
 })
 export class HomeComponent implements OnInit, OnDestroy {
     public giphyEnabled = false;
@@ -93,6 +94,25 @@ export class HomeComponent implements OnInit, OnDestroy {
     public isLoading = true;
     public conversationsError = false;
     public archiveMode: 'active' | 'archived' = 'active';
+    public chatFilter: ChatFilter = 'All';
+    public readonly filters: ChatFilter[] = ['All', 'Unread', 'Groups'];
+    public contactPending = false;
+    public contactError = false;
+
+    public railItems(items: Conversation[]) {
+        if (this.archiveMode === 'archived' || !this.organization) return {rows: items, count: 0};
+        const ids = new Set(items.map(item => item.id));
+        const pins = this.organization.pins();
+        const extra = this.organization.missingGroups().filter(group => pins.has(group.id) && !ids.has(group.id) &&
+            !this.clearedGroupProjections.has(group.id) && !this.groupAccess.isQuarantined(group.id) && !this.staleGroupIDs.has(group.id));
+        return chatSections([...items, ...extra], pins, this.chatFilter);
+    }
+
+    public recentContacts(items: Conversation[]): UserSearchResult[] {
+        if (this.archiveMode === 'archived') return [];
+        return items.filter(item => item.kind !== 'group').slice(0, 5).map(item =>
+            ({id: item.otherUserId, display_name: item.otherDisplayName, email: item.otherEmail}));
+    }
     public archiveActionError = '';
     public readonly archiveActionsPending = new Map<string, 'archive' | 'restore'>();
     public groupPageLoading = false;
@@ -151,7 +171,9 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     public changeSection(section: WorkspaceSection): void {
         if (section === this.section) return;
-        if (this.section === 'calls') this.navigationIntentVersion++;
+        if (this.contactPending || this.section === 'calls' || this.section === 'people') this.navigationIntentVersion++;
+        this.contactError = false;
+        if (section === 'people') this.organization?.reload();
         this.section = section;
         if (this.callHistory) this.callHistory.open(this.callHistory.recent, section === 'calls' ? 'all' : undefined);
         if (section === 'me') this.profileOpened = true;
@@ -344,7 +366,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     @ViewChildren('archiveActionTooltipRef') private archiveActionTooltips?: QueryList<MatTooltip>;
     @ViewChild(GroupMemberListComponent) private groupMemberList?: GroupMemberListComponent;
 
-    constructor(private conversationService: ConversationService, private authService: AuthService, private changeDetector: ChangeDetectorRef, private dataProvider: DataProviderService, public call: CallFacade, groupAccess: HomeGroupAccessFacade, @Optional() @Inject(HomeNotificationService) private readonly notifications?: HomeNotificationService, @Optional() @Inject(GroupCallFacade) public groupCall?: GroupCallFacade, @Optional() @Inject(PwaService) private readonly pwa?: PwaService, @Optional() private readonly giphySearch?: GiphySearchService, @Optional() @Inject(PushClickService) private readonly pushClicks?: PushClickService, @Optional() public readonly callHistory?: CallHistoryService, @Optional() public readonly identity?: IdentityService) {
+    constructor(private conversationService: ConversationService, private authService: AuthService, private changeDetector: ChangeDetectorRef, private dataProvider: DataProviderService, public call: CallFacade, groupAccess: HomeGroupAccessFacade, @Optional() @Inject(HomeNotificationService) private readonly notifications?: HomeNotificationService, @Optional() @Inject(GroupCallFacade) public groupCall?: GroupCallFacade, @Optional() @Inject(PwaService) private readonly pwa?: PwaService, @Optional() private readonly giphySearch?: GiphySearchService, @Optional() @Inject(PushClickService) private readonly pushClicks?: PushClickService, @Optional() public readonly callHistory?: CallHistoryService, @Optional() public readonly identity?: IdentityService, @Optional() public readonly organization?: OrganizationService) {
         this.groupAccess = groupAccess;
         this.groupAccessSubscription.add(this.groupAccess.outcomes$.subscribe(outcome => this.handleGroupAccessOutcome(outcome)));
         this.unreadBadgeSubscription.add(this.conversations.subscribe(conversations => this.pwa?.setUnreadCount(conversations.reduce((total, conversation) => total + conversation.unreadCount, 0))));
@@ -376,6 +398,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public ngOnInit(): void {
+        this.organization?.connect(() => this.conversations.value);
         if (this.identity) {
             let active = false;
             this.socketSubscriptions.add(merge(fromEvent(document, 'pointerdown'), fromEvent(document, 'keydown'), fromEvent(document, 'wheel'))
@@ -1492,6 +1515,8 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public searchUsers(): void {
+        if (this.contactPending) this.navigationIntentVersion++;
+        this.contactError = false;
         const query = this.searchQuery.trim();
         const generation = ++this.userSearchGeneration;
         this.userSearchRequest?.unsubscribe();
@@ -1516,18 +1541,44 @@ export class HomeComponent implements OnInit, OnDestroy {
         });
     }
 
-    public startConversation(user: UserSearchResult): void {
-        this.conversationService.create(user.id).subscribe(conversation => {
+    public startConversation(user: Pick<UserSearchResult, 'id'>, video?: boolean): void {
+        if (this.contactPending || (video !== undefined && this.callEntryDisabled)) return;
+        const intent = ++this.navigationIntentVersion;
+        this.contactPending = true;
+        this.contactError = false;
+        this.socketSubscriptions.add(this.conversationService.create(user.id).pipe(finalize(() => {
+            this.contactPending = false;
+            this.changeDetector.markForCheck();
+        })).subscribe({next: conversation => {
+            if (intent !== this.navigationIntentVersion || conversation.kind === 'group' || conversation.otherUserId !== user.id) return;
             const items = this.conversations.getValue();
-            this.conversations.next([conversation, ...items.filter(item => item.id !== conversation.id)]);
+            // Opening an existing direct conversation must not implicitly restore it.
+            if (this.archiveMode === 'active' && !items.some(item => item.id === conversation.id)) this.loadActiveContact(conversation.id);
+            this.organization?.reload();
             this.searchResults = [];
             this.searchQuery = '';
             this.searchState = 'idle';
             this.userSearchGeneration++;
             this.userSearchRequest?.unsubscribe();
             this.selectConversation(conversation);
+            if (video !== undefined && !this.callEntryDisabled) this.startCall(video);
             this.dataProvider.send({type: 'presence.refresh'});
-        });
+        }, error: () => { if (intent === this.navigationIntentVersion) this.contactError = true; }}));
+    }
+
+    private loadActiveContact(id: string): void {
+        const generation = this.conversationRefreshGeneration;
+        this.socketSubscriptions.add(this.conversationService.listDirect().subscribe({
+            next: rows => {
+                if (this.archiveMode !== 'active' || generation !== this.conversationRefreshGeneration) return;
+                const match = rows.find(row => row.id === id);
+                const current = this.conversations.value;
+                if (match && !current.some(row => row.id === id)) {
+                    this.conversations.next([...current, match].sort(compareConversationActivityDescending));
+                }
+            },
+            error: () => { /* The next chat refresh reconciles the list. */ },
+        }));
     }
 
     public createGroup(): void {
@@ -2090,7 +2141,8 @@ export class HomeComponent implements OnInit, OnDestroy {
     private currentGroupProjection(groupID: string): GroupConversation | undefined {
         const listed = this.conversations.getValue().find(item => item.id === groupID);
         if (listed?.kind === 'group') return listed;
-        return this.selectedConversation?.id === groupID && this.selectedConversation.kind === 'group' ? this.selectedConversation : undefined;
+        if (this.selectedConversation?.id === groupID && this.selectedConversation.kind === 'group') return this.selectedConversation;
+        return this.organization?.missingGroups().find(group => group.id === groupID);
     }
 
     private completeRecoveryAfterConversationLoad(): void {
@@ -2543,6 +2595,8 @@ export class HomeComponent implements OnInit, OnDestroy {
     private changeArchiveMode(mode: 'active' | 'archived', clearActionError: boolean): void {
         if (this.archiveMode === mode) return;
         this.archiveMode = mode;
+        this.chatFilter = 'All';
+        this.organization?.reload();
         if (clearActionError) this.archiveActionError = '';
         this.closeConversation();
         this.showGroupManager = false;
@@ -2573,6 +2627,8 @@ export class HomeComponent implements OnInit, OnDestroy {
         })).subscribe({
             next: () => {
                 if (this.selectedConversation?.id === conversation.id) this.closeConversation();
+                if (archiving) this.organization?.archived(conversation.id);
+                else this.organization?.reload();
                 this.archiveModeControl?.nativeElement.focus();
                 if (this.archiveMode === destinationMode) {
                     // A destination-mode snapshot may have completed before the mutation did.
@@ -2772,6 +2828,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     private clearGroupProjectionLocally(groupID: string): void {
+        this.organization?.invalidate();
         if (this.clearedGroupProjections.has(groupID)) {
             this.conversations.next(this.conversations.getValue().filter(item => item.id !== groupID));
             this.changeDetector.markForCheck();
@@ -2818,6 +2875,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         switch (outcome.type) {
             case 'quarantined':
                 if (!this.staleGroupIDs.has(outcome.groupID) && this.currentGroupProjection(outcome.groupID)) this.clearGroupProjectionLocally(outcome.groupID);
+                else this.organization?.invalidate();
                 if (outcome.selected) this.showDepartedGroupStatus = true;
                 break;
             case 'authorized': {
@@ -2865,6 +2923,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                 this.staleGroupIDs.delete(outcome.groupID);
                 const removedCallMatches = this.groupCall?.state.room?.conversation_id === outcome.groupID || this.groupCall?.canRejoin?.(outcome.groupID) === true;
                 if (this.currentGroupProjection(outcome.groupID) || removedCallMatches) this.clearGroupProjectionLocally(outcome.groupID);
+                else this.organization?.invalidate();
                 if (removedCallMatches && !this.abortedGroupCallConversations.has(outcome.groupID) && this.groupCall?.abort(outcome.groupID)) {
                     this.abortedGroupCallConversations.add(outcome.groupID);
                     this.groupCallMinimized = false;

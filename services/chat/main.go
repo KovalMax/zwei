@@ -58,7 +58,7 @@ func main() {
 	}()
 	defer func() { cancel(); <-done }()
 	archive := application.NewArchive(conversations)
-	handler := httptransport.NewHandler(messaging.NewSender(db, encryptionSecret), sharedauth.NewSessionValidator(db, []byte(secret)), conversations, postgres.NewHistoryRepository(db, encryptionSecret), application.NewGroups(conversations), archive, limiter)
+	handler := httptransport.NewHandler(messaging.NewSender(db, encryptionSecret), sharedauth.NewSessionValidator(db, []byte(secret)), conversations, postgres.NewHistoryRepository(db, encryptionSecret), application.NewGroups(conversations), archive, application.NewOrganizer(conversations), limiter)
 	mux := runtime.NewHealthHandler("chat")
 	handler.Register(mux)
 	origins, err := runtime.ParseOrigins(getenv("ALLOWED_ORIGINS", "https://chat.localhost"))

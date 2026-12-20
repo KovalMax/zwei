@@ -22,6 +22,8 @@ var policies = map[string]policy{
 	application.RateBucketConversationCreate: {window: time.Minute, limit: 20},
 	application.RateBucketConversationGet:    {window: time.Minute, limit: 120},
 	application.RateBucketGroupList:          {window: time.Minute, limit: 120},
+	application.RateBucketOrganization:       {window: time.Minute, limit: 120},
+	application.RateBucketOrganizationChange: {window: time.Minute, limit: 30},
 	application.RateBucketGroupGet:           {window: time.Minute, limit: 120},
 	application.RateBucketGroupMutation:      {window: time.Minute, limit: 30},
 	application.RateBucketHistory:            {window: time.Minute, limit: 120},
