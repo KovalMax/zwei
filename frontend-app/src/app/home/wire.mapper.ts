@@ -83,6 +83,10 @@ function hasOwn(value: object, key: PropertyKey): boolean {
 }
 
 export interface MessageWire {
+    revision?: number;
+    edited_at?: string | null;
+    deleted_at?: string | null;
+    expires_at?: string | null;
     id: string;
     conversation_id: string;
     sender_id: string;
@@ -196,6 +200,10 @@ export function toGroup(value: unknown): GroupConversation | null {
 }
 
 export function toMessage(item: MessageWire): Message | null {
+    if (item?.revision !== undefined && (!Number.isSafeInteger(item.revision) || item.revision < 1)) return null;
+    for (const date of [item?.edited_at, item?.deleted_at, item?.expires_at]) {
+        if (date != null && (typeof date !== 'string' || !Number.isFinite(Date.parse(date)))) return null;
+    }
     if (item?.reply_to_message_id != null && (typeof item.reply_to_message_id !== 'string' || !CANONICAL_UUID.test(item.reply_to_message_id))) return null;
     if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !item.id.trim() || typeof item.conversation_id !== 'string' || !item.conversation_id.trim() || typeof item.sender_id !== 'string' || !item.sender_id.trim() || typeof item.client_message_id !== 'string' || !item.client_message_id.trim() || !Number.isSafeInteger(item.sequence) || item.sequence < 1 || typeof item.body !== 'string' || typeof item.created_at !== 'string' || !item.created_at.trim() || (item.kind !== undefined && item.kind !== 'user' && item.kind !== 'system') || (item.content_type !== undefined && item.content_type !== 'text' && item.content_type !== 'sticker') || (item.mentions !== undefined && !isValidMessageMentionWire(item.mentions, item.body))) return null;
     return {
@@ -203,8 +211,12 @@ export function toMessage(item: MessageWire): Message | null {
         conversationId: item.conversation_id,
         senderId: item.sender_id,
         clientMessageId: item.client_message_id,
+        ...(item.revision ? {revision: item.revision} : {}),
+        ...(item.edited_at ? {editedAt: item.edited_at} : {}),
+        ...(item.deleted_at ? {deletedAt: item.deleted_at} : {}),
+        ...(item.expires_at ? {expiresAt: item.expires_at} : {}),
         sequence: item.sequence,
-        body: item.body,
+        body: item.deleted_at ? 'Message deleted' : item.body,
         contentType: item.content_type ?? 'text',
         ...(item.body_format === 'basic_v1' ? {bodyFormat: 'basic_v1' as const} : {}),
         createdAt: item.created_at,

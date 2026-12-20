@@ -4,6 +4,8 @@ import {WorkspaceSection} from './workspace-navigation.component';
 import {IdentityService} from '../shared/identity.service';
 import {PictureDirectory} from '../shared/picture-directory.service';
 import {ChatFilter, OrganizationService, chatSections} from './organization.service';
+import {MessageReceipts} from './message-receipts.service';
+import {MessageChanges} from './message-changes.service';
 import {CallHistoryService, CallRecord, mergeTimeline} from './call-history.service';
 import {unreadBoundary} from './timeline';
 import {applyChatAppearance} from '../shared/browser-preferences';
@@ -84,8 +86,8 @@ export const COMPOSER_EMOJIS = [
     changeDetection: ChangeDetectionStrategy.OnPush,
     selector: 'app-home',
     templateUrl: './home.component.html',
-    styleUrls: ['./home.component.css', './call-history.css', './organization.css'],
-    providers: [DataProviderService, CallFacade, GroupCallFacade, HomeNotificationService, HomeGroupAccessFacade, CallHistoryService, IdentityService, PictureDirectory, OrganizationService],
+    styleUrls: ['./home.component.css', './call-history.css', './organization.css', './message-receipts.css'],
+    providers: [DataProviderService, CallFacade, GroupCallFacade, HomeNotificationService, HomeGroupAccessFacade, CallHistoryService, IdentityService, PictureDirectory, OrganizationService, MessageReceipts, MessageChanges],
 })
 export class HomeComponent implements OnInit, OnDestroy {
     public giphyEnabled = false;
@@ -366,7 +368,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     @ViewChildren('archiveActionTooltipRef') private archiveActionTooltips?: QueryList<MatTooltip>;
     @ViewChild(GroupMemberListComponent) private groupMemberList?: GroupMemberListComponent;
 
-    constructor(private conversationService: ConversationService, private authService: AuthService, private changeDetector: ChangeDetectorRef, private dataProvider: DataProviderService, public call: CallFacade, groupAccess: HomeGroupAccessFacade, @Optional() @Inject(HomeNotificationService) private readonly notifications?: HomeNotificationService, @Optional() @Inject(GroupCallFacade) public groupCall?: GroupCallFacade, @Optional() @Inject(PwaService) private readonly pwa?: PwaService, @Optional() private readonly giphySearch?: GiphySearchService, @Optional() @Inject(PushClickService) private readonly pushClicks?: PushClickService, @Optional() public readonly callHistory?: CallHistoryService, @Optional() public readonly identity?: IdentityService, @Optional() public readonly organization?: OrganizationService) {
+    constructor(private conversationService: ConversationService, private authService: AuthService, private changeDetector: ChangeDetectorRef, private dataProvider: DataProviderService, public call: CallFacade, groupAccess: HomeGroupAccessFacade, @Optional() @Inject(HomeNotificationService) private readonly notifications?: HomeNotificationService, @Optional() @Inject(GroupCallFacade) public groupCall?: GroupCallFacade, @Optional() @Inject(PwaService) private readonly pwa?: PwaService, @Optional() private readonly giphySearch?: GiphySearchService, @Optional() @Inject(PushClickService) private readonly pushClicks?: PushClickService, @Optional() public readonly callHistory?: CallHistoryService, @Optional() public readonly identity?: IdentityService, @Optional() public readonly organization?: OrganizationService, @Optional() public readonly receipts?: MessageReceipts, @Optional() public readonly changes?: MessageChanges) {
         this.groupAccess = groupAccess;
         this.groupAccessSubscription.add(this.groupAccess.outcomes$.subscribe(outcome => this.handleGroupAccessOutcome(outcome)));
         this.unreadBadgeSubscription.add(this.conversations.subscribe(conversations => this.pwa?.setUnreadCount(conversations.reduce((total, conversation) => total + conversation.unreadCount, 0))));
@@ -398,6 +400,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public ngOnInit(): void {
+        if (this.changes) this.socketSubscriptions.add(this.changes.updates.subscribe(row => this.applyChange(row)));
         this.organization?.connect(() => this.conversations.value);
         if (this.identity) {
             let active = false;
@@ -420,6 +423,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         }
         this.authService.profile().subscribe({next: profile => {
             this.profile = profile;
+            this.receipts?.applied(this.messages, profile.id);
             this.resolveUnreadBoundary();
             this.notifications?.setUserID(profile.id);
             this.notifications?.setAlertMode(profile.alert_mode ?? 'off');
@@ -948,6 +952,12 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public isLatestReadMessage(message: Message): boolean {
+        return this.hasBeenRead(message) && !this.messages.some(item => item.conversationId === message.conversationId &&
+            item.sequence > message.sequence && this.hasBeenRead(item));
+    }
+
+    public hasBeenRead(message: Message): boolean {
+        if (message.pending || message.uncertain || !this.isOwnMessage(message)) return false;
         if (message.kind === 'system' || message.contentType === 'sticker') return false;
         const conversation = this.conversations.getValue().find(item => item.id === message.conversationId) || (this.selectedConversation?.id === message.conversationId ? this.selectedConversation : undefined);
         if (conversation?.kind === 'group') {
@@ -958,11 +968,10 @@ export class HomeComponent implements OnInit, OnDestroy {
                 const cursor = cursors?.get(member.userId);
                 return cursor !== undefined && cursor.sequence >= candidate.sequence && cursor.visibleFromSequence <= candidate.sequence && member.visibleFromSequence <= candidate.sequence;
             });
-            return qualifies(message) && !this.messages.some(item => item.conversationId === message.conversationId && this.isOwnMessage(item) && !item.pending && item.sequence > message.sequence && qualifies(item));
+            return qualifies(message);
         }
         const readSequence = this.peerReadSequences.get(message.conversationId) || 0;
-        if (message.pending || !this.isOwnMessage(message) || message.sequence > readSequence) return false;
-        return !this.messages.some(item => item.contentType !== 'sticker' && this.isOwnMessage(item) && item.conversationId === message.conversationId && item.sequence > message.sequence && item.sequence <= readSequence);
+        return message.sequence > 0 && message.sequence <= readSequence;
     }
 
     public readReceiptLabel(message: Message): string {
@@ -1739,6 +1748,9 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     private selectConversationInternal(conversation: Conversation, preserveCallSurface: boolean): void {
+        const authorized = conversation.kind !== 'group' || !conversation.accessNeedsVerification;
+        this.receipts?.select(authorized ? conversation.id : undefined);
+        this.changes?.select(authorized ? conversation.id : undefined);
         this.resetTimeline(conversation.unreadCount);
         if (this.selectedConversation?.id !== conversation.id) this.cancelDraftComposition();
         this.groupCall?.cancelDeferredIntentForConversation(conversation.id);
@@ -1786,6 +1798,8 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public closeConversation(trackNavigationIntent = true): void {
+        this.receipts?.select();
+        this.changes?.select();
         this.resetTimeline(0);
         this.cancelDraftComposition();
         if (this.groupCall?.isOngoing) this.minimizeGroupCall();
@@ -1927,6 +1941,8 @@ export class HomeComponent implements OnInit, OnDestroy {
             return;
         }
         if (event.type === 'call.incoming') {
+            this.receipts?.close();
+            this.changes?.close();
             this.selectIncomingCallConversation(event.payload.conversation_id);
             this.changeDetector.markForCheck();
             return;
@@ -1939,6 +1955,8 @@ export class HomeComponent implements OnInit, OnDestroy {
         }
         if (event.type === 'group.membership.changed') {
             const groupID = event.payload.conversation_id;
+            // Only accepted revisions produce quarantine/removal outcomes.
+            // A replayed event must not reset the current receipt projection.
             this.groupAccess.membershipChanged(groupID, event.payload.membership_revision, event.payload.deleted, this.groupAccessContext(groupID));
             return;
         }
@@ -2039,14 +2057,16 @@ export class HomeComponent implements OnInit, OnDestroy {
             return;
         }
         if (event.type !== 'message.accepted' && event.type !== 'message.created') return;
-        const message = toMessage(event.payload);
-        if (!message) return;
+        const received = toMessage(event.payload);
+        if (!received) return;
+        const message = this.changes?.current(received) ?? received;
         // An acknowledgement may arrive after its attempt timed out. The original client message ID
         // and conversation still identify the stored command, even when a newer attempt is in flight.
         const settledRow = event.type === 'message.accepted' || this.isOwnMessage(message) ? this.settleOutgoingMessage(message) : undefined;
         if (settledRow) this.pumpOutgoingMessages();
         if (!this.selectedConversation || message.conversationId !== this.selectedConversation.id) {
             this.updateBackgroundConversationActivity(message.conversationId, message.createdAt, message.sequence, event.type === 'message.created');
+            this.receipts?.applied([message], this.profile?.id);
             this.changeDetector.markForCheck();
             return;
         }
@@ -2062,6 +2082,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         }
         this.loadReplyQuotes();
         const incomingDuringCall = event.type === 'message.created' && !this.isOwnMessage(message) && this.threadHidden;
+        this.receipts?.applied([message], this.profile?.id);
         if (event.type === 'message.created' && !this.isOwnMessage(message) && !incomingDuringCall) this.markSelectedConversationRead();
         this.updateConversationActivity(message.createdAt, incomingDuringCall);
         this.changeDetector.markForCheck();
@@ -2431,6 +2452,8 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.reconciliationRequest = undefined;
         const messages = event.payload.messages.map(toMessage).filter((message): message is Message => message !== null);
         this.messages = this.mergeHistoryMessages(messages);
+        this.changes?.refresh();
+        this.receipts?.applied(this.messages, this.profile?.id);
         this.loadReplyQuotes(true);
         this.historyCursor = event.payload.has_more ? String(event.payload.next_after_sequence) : undefined;
         this.ownReadSequences.set(request.conversationID, event.payload.own_read_sequence);
@@ -2507,6 +2530,8 @@ export class HomeComponent implements OnInit, OnDestroy {
                     ? projectedConversations.find(conversation => conversation.id === selected.id && conversation.kind === selected.kind)
                     : undefined;
                 if (refreshedSelected) {
+                    if (refreshedSelected.kind === 'group' && selected?.kind === 'group' &&
+                        refreshedSelected.membershipRevision !== selected.membershipRevision) this.recheckReceipts(refreshedSelected);
                     this.selectedConversation = refreshedSelected;
                     if (refreshedSelected.kind === 'group' && refreshedSelected.accessNeedsVerification) {
                         this.clearReplies();
@@ -2783,6 +2808,11 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.groupMutationSubscriptions.add(subscription);
         return subscription;
     }
+    private recheckReceipts(group: GroupConversation): void {
+        this.receipts?.select(group.accessNeedsVerification ? undefined : group.id);
+        if (!group.accessNeedsVerification) this.receipts?.applied(this.messages, this.profile?.id);
+    }
+
     private upsertGroup(group: GroupConversation): boolean {
         if (this.groupAccess.isQuarantined(group.id)) return false;
         if (!this.groupAccess.acceptProjection(group.id, group.membershipRevision)) {
@@ -2794,6 +2824,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         const membershipChanged = previous?.kind === 'group' && previous.membershipRevision !== group.membershipRevision;
         const selected = this.selectedConversation?.id === group.id;
         if (selected) {
+            if (membershipChanged) this.recheckReceipts(group);
             this.selectedConversation = group;
             this.pruneGroupTypingUsers(group);
         }
@@ -2828,6 +2859,10 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     private clearGroupProjectionLocally(groupID: string): void {
+        if (this.selectedConversation?.id === groupID) {
+            this.receipts?.select();
+            this.changes?.select();
+        }
         this.organization?.invalidate();
         if (this.clearedGroupProjections.has(groupID)) {
             this.conversations.next(this.conversations.getValue().filter(item => item.id !== groupID));
@@ -2890,6 +2925,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                         this.selectConversationInternal(outcome.group, true);
                         break;
                     }
+                    this.recheckReceipts(outcome.group);
                     this.selectedConversation = outcome.group;
                     this.conversations.next(this.conversations.getValue().map(item => item.id === outcome.group.id ? outcome.group : item));
                     this.groupMembershipRefreshError = '';
@@ -2996,7 +3032,21 @@ export class HomeComponent implements OnInit, OnDestroy {
         }
     }
 
+    private applyChange(row: Message): void {
+        if (row.conversationId !== this.selectedConversation?.id) return;
+        if (row.deletedAt) this.receipts?.deleted(row.id);
+        if (this.messages.some(message => message.id === row.id)) {
+            this.messages = this.messages.map(message => message.id === row.id ? row : message);
+        }
+        if (this.replyTarget?.id === row.id) this.replyTarget = row.deletedAt ? undefined : row;
+        if (this.replyQuotes.has(row.id)) {
+            this.replyQuotes.set(row.id, row.deletedAt ? {state:'unavailable'} : {state:'available',message:row});
+        }
+        this.changeDetector.markForCheck();
+    }
+
     public startReply(message: Message): void {
+        if (message.deletedAt) return;
         if (message.kind === 'system' || message.pending || message.uncertain || message.sequence < 1 || message.conversationId !== this.selectedConversation?.id) return;
         this.replyTarget = message;
     }
@@ -3091,7 +3141,14 @@ export class HomeComponent implements OnInit, OnDestroy {
         })).subscribe({
             next: target => {
                 if (generation !== this.replyGeneration || this.selectedConversation?.id !== conversationID) return;
-                this.replyQuotes.set(targetID, {state: 'available', message: target});
+                const current = this.changes?.current(target) ?? target;
+                if (current.deletedAt) {
+                    this.replyQuotes.set(targetID, {state:'unavailable'});
+                    if (this.replyJumpID === targetID) this.replyJumpID = undefined;
+                    this.changeDetector.markForCheck();
+                    return;
+                }
+                this.replyQuotes.set(targetID, {state: 'available', message: current});
                 if (this.replyJumpID === targetID) this.beginReplyJump(targetID);
                 this.changeDetector.markForCheck();
             },
@@ -3139,6 +3196,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                 this.historyPullRefreshing = false;
                 this.historyPullError = false;
                 this.messages = this.mergeHistoryMessages([...history.messages].reverse());
+                this.receipts?.applied(history.messages, this.profile?.id);
                 if (!prepend) this.openingSequence ??= history.messages[0]?.sequence ?? 0;
                 this.resolveUnreadBoundary();
                 this.loadReplyQuotes(!prepend);
@@ -3209,6 +3267,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     private mergeHistoryMessages(historyMessages: Message[]): Message[] {
+        historyMessages = historyMessages.map(message => this.changes?.current(message) ?? message);
         const historyMessageIDs = new Set(historyMessages.map(message => message.id));
         const settledRows = this.settleOutgoingFromHistory(historyMessages);
         // Resolve the entire page before sending again. Multiple waiting commands may be in this page.

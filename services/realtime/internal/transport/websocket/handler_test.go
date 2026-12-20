@@ -868,10 +868,24 @@ type stubDeliveryRepository struct {
 	marked    chan struct{}
 }
 
-func (r *stubDeliveryRepository) Pending(context.Context, uuid.UUID, int) ([]messaging.Message, error) {
-	batch := r.pending
-	r.pending = nil
-	return batch, nil
+func (r *stubDeliveryRepository) PendingIDs(context.Context, uuid.UUID, int) ([]uuid.UUID, error) {
+	ids := make([]uuid.UUID, len(r.pending))
+	for i, m := range r.pending {
+		ids[i] = m.ID
+	}
+	return ids, nil
+}
+
+func (r *stubDeliveryRepository) AdmitPending(ctx context.Context, device, id uuid.UUID, try func(messaging.Message) bool) (bool, error) {
+	for _, m := range r.pending {
+		if m.ID == id {
+			if !try(m) {
+				return false, nil
+			}
+			return true, r.MarkDelivered(ctx, device, []uuid.UUID{id})
+		}
+	}
+	return true, nil
 }
 
 func (*stubDeliveryRepository) MessageVisibleTo(context.Context, uuid.UUID, []uuid.UUID) ([]uuid.UUID, error) {
@@ -879,8 +893,7 @@ func (*stubDeliveryRepository) MessageVisibleTo(context.Context, uuid.UUID, []uu
 }
 
 func (r *stubDeliveryRepository) MarkDelivered(_ context.Context, _ uuid.UUID, ids []uuid.UUID) error {
-	r.delivered.Add(int64(len(ids)))
-	if r.marked != nil {
+	if r.delivered.Add(int64(len(ids))) == int64(len(r.pending)) && r.marked != nil {
 		close(r.marked)
 	}
 	return nil
@@ -2071,7 +2084,11 @@ func TestSocketCleanupWaitsForInFlightCallReservation(t *testing.T) {
 	}
 }
 
-func (r *blockedReplayRepository) Pending(ctx context.Context, _ uuid.UUID, _ int) ([]messaging.Message, error) {
+func (*blockedReplayRepository) AdmitPending(context.Context, uuid.UUID, uuid.UUID, func(messaging.Message) bool) (bool, error) {
+	panic("no pending rows")
+}
+
+func (r *blockedReplayRepository) PendingIDs(ctx context.Context, _ uuid.UUID, _ int) ([]uuid.UUID, error) {
 	close(r.entered)
 	<-ctx.Done()
 	close(r.exited)
@@ -2160,6 +2177,10 @@ func TestServeHTTPReadsCommandsAndCancelsReplayOnDisconnect(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("connection goroutines did not exit after disconnect")
 	}
+}
+
+func (c *client) SendReplayJSON(ctx context.Context, value any) bool {
+	return c.SendReplay(ctx, func(try func(any, *time.Time) bool) (bool, error) { return try(value, nil), nil })
 }
 
 func TestReplayQueueDrainsBacklogLargerThanCapacity(t *testing.T) {

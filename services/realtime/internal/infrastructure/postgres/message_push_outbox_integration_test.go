@@ -325,7 +325,8 @@ func TestPushTargetsAndAttemptsResolveOnlyEligibleOwnedEndpoints(t *testing.T) {
 	}{
 		{`INSERT INTO users VALUES($1,'Sender','off')`, []any{senderID}},
 		{`INSERT INTO users VALUES($1,'Recipient','notifications')`, []any{recipientID}},
-		{`INSERT INTO messages VALUES($1,$2,$3,5,now()+interval '1 hour')`, []any{messageID, conversationID, senderID}},
+		{`ALTER TABLE messages ADD COLUMN deleted_at timestamptz`, nil},
+		{`INSERT INTO messages VALUES($1,$2,$3,5,now()+interval '1 hour',NULL)`, []any{messageID, conversationID, senderID}},
 		{`INSERT INTO conversation_members VALUES($1,$2,true,5)`, []any{conversationID, recipientID}},
 		{`INSERT INTO devices VALUES($1,$2,NULL)`, []any{deviceID, recipientID}},
 		{`INSERT INTO devices VALUES($1,$2,NULL)`, []any{secondDeviceID, recipientID}},
@@ -465,6 +466,13 @@ func TestPushTargetsAndAttemptsResolveOnlyEligibleOwnedEndpoints(t *testing.T) {
 	}
 	assertIneligible("sounds mode", intent)
 	if _, err := db.Exec(ctx, `UPDATE users SET alert_mode='notifications' WHERE id=$1`, recipientID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE messages SET deleted_at=now() WHERE id=$1`, messageID); err != nil {
+		t.Fatal(err)
+	}
+	assertIneligible("deleted message", intent)
+	if _, err := db.Exec(ctx, `UPDATE messages SET deleted_at=NULL WHERE id=$1`, messageID); err != nil {
 		t.Fatal(err)
 	}
 	intent.ExpiresAt = time.Now().Add(-time.Second)

@@ -66,9 +66,10 @@ func (s *Sender) Send(ctx context.Context, request SendRequest) (Message, bool, 
 	// The fresh snapshot under the lock sees membership changes committed
 	// while the lock statement was waiting.
 	var retention string
-	err = tx.QueryRow(ctx, `SELECT u.retention_period FROM conversation_members m
+	var visibleFrom int64
+	err = tx.QueryRow(ctx, `SELECT u.retention_period, m.visible_from_sequence FROM conversation_members m
 		JOIN users u ON u.id = m.user_id
-		WHERE m.conversation_id = $1 AND m.user_id = $2 AND m.active`, lockedID, request.SenderID).Scan(&retention)
+		WHERE m.conversation_id = $1 AND m.user_id = $2 AND m.active`, lockedID, request.SenderID).Scan(&retention, &visibleFrom)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Message{}, false, ErrConversationNotFound
 	}
@@ -78,8 +79,12 @@ func (s *Sender) Send(ctx context.Context, request SendRequest) (Message, bool, 
 
 	var result Message
 	var ciphertext, nonce, mentionsCiphertext, mentionsNonce []byte
-	var expiresAt *time.Time
-	err = tx.QueryRow(ctx, `SELECT id, conversation_id, sender_id, client_message_id, sequence, ciphertext, nonce, mentions_ciphertext, mentions_nonce, created_at, kind, content_type, expires_at, reply_to_message_id, body_format FROM messages WHERE sender_id = $1 AND client_message_id = $2`, request.SenderID, request.ClientMessageID).Scan(&result.ID, &result.ConversationID, &result.SenderID, &result.ClientMessageID, &result.Sequence, &ciphertext, &nonce, &mentionsCiphertext, &mentionsNonce, &result.CreatedAt, &result.Kind, &result.ContentType, &expiresAt, &result.ReplyToMessageID, &result.BodyFormat)
+	err = tx.QueryRow(ctx, `SELECT id, conversation_id, sender_id, client_message_id, sequence, ciphertext, nonce,
+		mentions_ciphertext, mentions_nonce, created_at, kind, content_type, expires_at, reply_to_message_id, body_format,
+		revision, edited_at, deleted_at FROM messages WHERE sender_id = $1 AND client_message_id = $2`,
+		request.SenderID, request.ClientMessageID).Scan(&result.ID, &result.ConversationID, &result.SenderID, &result.ClientMessageID,
+		&result.Sequence, &ciphertext, &nonce, &mentionsCiphertext, &mentionsNonce, &result.CreatedAt, &result.Kind,
+		&result.ContentType, &result.ExpiresAt, &result.ReplyToMessageID, &result.BodyFormat, &result.Revision, &result.EditedAt, &result.DeletedAt)
 	if err == nil {
 		if result.ConversationID != request.ConversationID {
 			return Message{}, false, ErrClientMessageIDConflict
@@ -88,7 +93,7 @@ func (s *Sender) Send(ctx context.Context, request SendRequest) (Message, bool, 
 			(result.ReplyToMessageID != nil && request.ReplyToMessageID != nil && *result.ReplyToMessageID != *request.ReplyToMessageID) {
 			return Message{}, false, ErrClientMessageIDConflict
 		}
-		if expiresAt != nil && !expiresAt.After(s.now()) {
+		if result.Sequence < visibleFrom || (result.ExpiresAt != nil && !result.ExpiresAt.After(s.now())) {
 			return Message{}, false, ErrMessageExpired
 		}
 		result.Body, err = sharedmessage.Decrypt(s.key, ciphertext, nonce)
@@ -122,7 +127,7 @@ func (s *Sender) Send(ctx context.Context, request SendRequest) (Message, bool, 
 	}
 	if request.ReplyToMessageID != nil {
 		var valid bool
-		err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM messages target JOIN conversation_members member ON member.conversation_id = target.conversation_id AND member.user_id = $2 AND member.active AND target.sequence >= member.visible_from_sequence WHERE target.id = $1 AND target.conversation_id = $3 AND target.kind = 'user' AND (target.expires_at IS NULL OR target.expires_at > $4))`, *request.ReplyToMessageID, request.SenderID, request.ConversationID, s.now()).Scan(&valid)
+		err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM messages target JOIN conversation_members member ON member.conversation_id = target.conversation_id AND member.user_id = $2 AND member.active AND target.sequence >= member.visible_from_sequence WHERE target.id = $1 AND target.conversation_id = $3 AND target.kind = 'user' AND target.deleted_at IS NULL AND (target.expires_at IS NULL OR target.expires_at > $4))`, *request.ReplyToMessageID, request.SenderID, request.ConversationID, s.now()).Scan(&valid)
 		if err != nil {
 			return Message{}, false, ErrPersistence
 		}
@@ -150,9 +155,9 @@ func (s *Sender) Send(ctx context.Context, request SendRequest) (Message, bool, 
 	}
 	if err = tx.QueryRow(ctx, `INSERT INTO messages
 		(conversation_id, sender_id, client_message_id, sequence, ciphertext, nonce, encryption_key_version, expires_at, content_type, reply_to_message_id, body_format, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id, created_at, reply_to_message_id`,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id, created_at, reply_to_message_id, revision, expires_at`,
 		request.ConversationID, request.SenderID, request.ClientMessageID, result.Sequence, ciphertext, nonce, "v1", expires, request.ContentType, request.ReplyToMessageID, request.BodyFormat, createdAt,
-	).Scan(&result.ID, &result.CreatedAt, &result.ReplyToMessageID); err != nil {
+	).Scan(&result.ID, &result.CreatedAt, &result.ReplyToMessageID, &result.Revision, &result.ExpiresAt); err != nil {
 		return Message{}, false, ErrPersistence
 	}
 	if len(request.Mentions) > 0 {

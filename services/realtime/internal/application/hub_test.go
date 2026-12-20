@@ -621,7 +621,10 @@ type blockedPresenceReplay struct {
 	release chan struct{}
 }
 
-func (r *blockedPresenceReplay) Pending(ctx context.Context, device uuid.UUID, _ int) ([]messaging.Message, error) {
+func (*blockedPresenceReplay) AdmitPending(context.Context, uuid.UUID, uuid.UUID, func(messaging.Message) bool) (bool, error) {
+	panic("no pending rows")
+}
+func (r *blockedPresenceReplay) PendingIDs(ctx context.Context, device uuid.UUID, _ int) ([]uuid.UUID, error) {
 	if device == r.device {
 		close(r.entered)
 		select {
@@ -1240,9 +1243,10 @@ type replayRecordingClient struct {
 	replayCalls int
 }
 
-func (c *replayRecordingClient) SendReplayJSON(_ context.Context, event any) bool {
+func (c *replayRecordingClient) SendReplay(_ context.Context, attempt ReplayAttempt) bool {
 	c.replayCalls++
-	return c.recordingClient.SendJSON(event)
+	done, err := attempt(func(event any, _ *time.Time) bool { return c.recordingClient.SendJSON(event) })
+	return err == nil && done
 }
 
 func TestHubRetainsLiveDeliveryWhenSocketQueueRejects(t *testing.T) {
@@ -2013,8 +2017,25 @@ type fakeDelivery struct {
 	markedMessageIDs []uuid.UUID
 }
 
-func (f *fakeDelivery) Pending(context.Context, uuid.UUID, int) ([]messaging.Message, error) {
-	return f.pending, nil
+func (f *fakeDelivery) PendingIDs(context.Context, uuid.UUID, int) ([]uuid.UUID, error) {
+	ids := make([]uuid.UUID, len(f.pending))
+	for i, m := range f.pending {
+		ids[i] = m.ID
+	}
+	return ids, nil
+}
+func (f *fakeDelivery) AdmitPending(_ context.Context, device, id uuid.UUID, try func(messaging.Message) bool) (bool, error) {
+	for _, m := range f.pending {
+		if m.ID == id {
+			if !try(m) {
+				return false, nil
+			}
+			f.markedDeviceID = device
+			f.markedMessageIDs = append(f.markedMessageIDs, id)
+			break
+		}
+	}
+	return true, nil
 }
 func (*fakeDelivery) MessageVisibleTo(context.Context, uuid.UUID, []uuid.UUID) ([]uuid.UUID, error) {
 	return nil, nil

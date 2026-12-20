@@ -106,6 +106,10 @@ export type GroupCallSignal = Exclude<CallSignal, {type: 'offer' | 'answer' | 'c
 export type ClientSocketEvent = MessageSendEvent | MessageReplySendEvent | FormattedMessageSendEvent | FormattedMessageReplySendEvent | TypingClientEvent | PresenceRefreshEvent | ConversationReadEvent | ConversationReconcileEvent | CallStartEvent | CallControlEvent | CallSignalEvent | CallRecoverEvent | GroupCallDiscoverEvent | GroupCallPrepareStartEvent | GroupCallCancelStartEvent | GroupCallStartEvent | GroupCallJoinEvent | GroupCallSyncEvent | GroupCallCredentialsEvent | GroupCallControlEvent | GroupCallSignalEvent;
 
 export interface MessagePayload {
+    revision?: number;
+    edited_at?: string | null;
+    deleted_at?: string | null;
+    expires_at?: string | null;
     id: string;
     conversation_id: string;
     sender_id: string;

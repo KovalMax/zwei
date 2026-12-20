@@ -331,43 +331,24 @@ func (c *client) writeAvailabilitySnapshot(peers []uuid.UUID, online map[uuid.UU
 	return closeErr
 }
 
-// SendReplayJSON waits only for bounded queue capacity. A slow or disconnected
-// peer is closed so unaccepted durable rows can be replayed on reconnect.
-func (c *client) SendReplayJSON(ctx context.Context, value any) bool {
-	payload, ok := c.marshalEvent(value)
-	if !ok {
-		return false
-	}
-	if cap(payload) > maxQueuedSendBytes/2 {
-		c.sendMu.Lock()
-		c.requestCloseWithStatusLocked(websocket.CloseMessageTooBig, "replay event too large")
-		c.sendMu.Unlock()
-		return false
-	}
+// SendReplay never holds a database lock while waiting for queue capacity.
+// Every wakeup repeats authorization and reads the latest revision.
+func (c *client) SendReplay(ctx context.Context, attempt application.ReplayAttempt) bool {
 	timer := time.NewTimer(writeTimeout)
 	defer timer.Stop()
 	for {
-		c.sendMu.Lock()
-		if c.closed || ctx.Err() != nil {
-			c.sendMu.Unlock()
+		blocked := false
+		done, err := attempt(func(value any, expires *time.Time) bool {
+			var accepted bool
+			accepted, blocked = c.tryReplay(ctx, value, expires)
+			return accepted
+		})
+		if err != nil {
 			return false
 		}
-		// Reserve half the shared bounded queue for live traffic. Only replay
-		// waits; live fan-out retains its existing fail-fast overflow policy.
-		limit := cap(c.send) / 2
-		if limit == 0 {
-			limit = 1
+		if done || !blocked {
+			return done
 		}
-		if len(c.send) < limit && cap(payload) <= maxQueuedSendBytes/2-c.queuedSendBytes {
-			select {
-			case c.send <- payload:
-				c.queuedSendBytes += cap(payload)
-				c.sendMu.Unlock()
-				return true
-			default:
-			}
-		}
-		c.sendMu.Unlock()
 		select {
 		case <-c.sendAvailable:
 		case <-c.done:
@@ -381,6 +362,37 @@ func (c *client) SendReplayJSON(ctx context.Context, value any) bool {
 			return false
 		}
 	}
+}
+
+func (c *client) tryReplay(ctx context.Context, value any, expires *time.Time) (accepted, blocked bool) {
+	payload, ok := c.marshalEvent(value)
+	if !ok {
+		return false, false
+	}
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	if c.closed || ctx.Err() != nil || (expires != nil && !time.Now().Before(*expires)) {
+		return false, false
+	}
+	if cap(payload) > maxQueuedSendBytes/2 {
+		c.requestCloseWithStatusLocked(websocket.CloseMessageTooBig, "replay event too large")
+		return false, false
+	}
+	// Reserve half the shared bounded queue for live traffic. Only replay
+	// waits; live fan-out retains its existing fail-fast overflow policy.
+	limit := cap(c.send) / 2
+	if limit == 0 {
+		limit = 1
+	}
+	if len(c.send) < limit && cap(payload) <= maxQueuedSendBytes/2-c.queuedSendBytes {
+		select {
+		case c.send <- payload:
+			c.queuedSendBytes += cap(payload)
+			return true, false
+		default:
+		}
+	}
+	return false, true
 }
 
 func (c *client) requestCloseLocked() {

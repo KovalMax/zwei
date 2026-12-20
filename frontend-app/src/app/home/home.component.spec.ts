@@ -32,6 +32,18 @@ function giphyPage(results: GiphySearchResult[], offset = 0, count = results.len
 }
 
 describe('HomeComponent', () => {
+    it('keeps device confirmation when a duplicate group membership event is replayed', () => {
+        const fixture = TestBed.createComponent(HomeComponent);
+        const home = fixture.componentInstance;
+        const group = groupConversation('duplicate-receipts');
+        home.selectedConversation = group;
+        home.conversations.next([group]);
+        home.receipts!.select(group.id);
+        home.receipts!.delivered.set(new Set(['confirmed']));
+        home.handleSocketEvent({version: WEBSOCKET_PROTOCOL_VERSION, type:'group.membership.changed',
+            payload:{conversation_id:group.id, membership_revision:group.membershipRevision, deleted:false}});
+        expect(home.receipts!.delivered().has('confirmed')).toBe(true);
+    });
     it('does not open a stale contact or launch video after the user changes search or section', () => {
         const late = new Subject<Conversation>();
         const start = vi.fn();

@@ -23,7 +23,10 @@ func (d *liveVisibilityDelivery) MessageVisibleTo(ctx context.Context, messageID
 	return d.lookup(ctx, messageID, userIDs)
 }
 
-func (*liveVisibilityDelivery) Pending(context.Context, uuid.UUID, int) ([]messaging.Message, error) {
+func (*liveVisibilityDelivery) AdmitPending(context.Context, uuid.UUID, uuid.UUID, func(messaging.Message) bool) (bool, error) {
+	panic("no pending rows")
+}
+func (*liveVisibilityDelivery) PendingIDs(context.Context, uuid.UUID, int) ([]uuid.UUID, error) {
 	return nil, nil
 }
 
@@ -64,6 +67,9 @@ func TestHubChecksCurrentVisibilityBeforeLiveDelivery(t *testing.T) {
 	}
 	if len(eligible.events) != 1 || eligible.events[0].(serverEvent).Type != "message.created" {
 		t.Fatalf("eligible socket events = %#v, want one message.created", eligible.events)
+	}
+	if eligible.events[0].(serverEvent).Payload.(messaging.Message).Revision != 1 {
+		t.Fatal("creation from an older publisher must default to revision 1")
 	}
 	if lookups != 1 {
 		t.Fatalf("visibility lookups = %d, want one", lookups)

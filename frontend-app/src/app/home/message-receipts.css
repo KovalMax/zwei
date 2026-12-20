@@ -1,0 +1,27 @@
+.receipt-dialog {
+    width: min(390px, calc(100vw - 32px)); max-height: 75dvh; box-sizing: border-box;
+    background: var(--chat-surface-raised); color: var(--chat-text); border: 1px solid var(--chat-line-strong);
+    border-radius: 22px; padding: 16px; font: 500 14px/1.5 var(--zwei-font);
+}
+.receipt-dialog::backdrop { background: rgb(7 22 28 / 50%); }
+.receipt-dialog textarea {
+    width: 100%; margin-top: 12px; box-sizing: border-box; resize: vertical; padding: 12px; border-radius: 12px;
+    background: var(--chat-surface-control); color: inherit; border: 1px solid var(--chat-line-strong); font: inherit; font-size: 16px;
+}
+.receipt-dialog footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.receipt-dialog button.delete-link, .receipt-dialog footer button[type=button] { background: transparent; color: inherit; text-decoration: underline; }
+.receipt-dialog button:disabled { opacity: .6; cursor: default; }
+.message-meta { flex-wrap: wrap; }
+.message-heading { flex-wrap: wrap; }
+.receipt-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.receipt-dialog h2 { font-size: 18px; margin: 0; }
+.receipt-dialog ul { list-style: none; padding: 0; margin: 8px 0 0; max-height: 52dvh; overflow-y: auto; }
+.receipt-dialog li { display: grid; padding: 10px 0; border-top: 1px solid var(--chat-line-strong); overflow-wrap: anywhere; }
+.receipt-dialog small { color: var(--chat-muted); font-size: 13px; }
+.receipt-dialog button, .message-meta .receipt-action { border: 0; border-radius: 12px; min-width: 44px; min-height: 44px; cursor: pointer; }
+.receipt-dialog button { background: var(--zwei-mint); color: var(--zwei-mint-ink); padding: 0 12px; }
+.message-meta .receipt-action { display: grid; place-items: center; background: transparent; padding: 0; }
+.message-meta :is(.receipt-mark,.receipt-action):not(.message-read) { color: inherit; }
+.message-meta .receipt-mark { display: inline-flex; }
+.message-meta zwei-icon { width: 16px; height: 16px; flex-basis: 16px; }
+.message-meta .receipt-action:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
