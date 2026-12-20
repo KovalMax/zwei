@@ -508,6 +508,16 @@ function isValidSocketEvent(event: unknown): event is MessageSocketEvent {
 
 interface WebSocketTicketResponse { ticket: string; }
 
+export function isValidMessageSendEvent(event: MessageSendEvent | MessageReplySendEvent | FormattedMessageSendEvent | FormattedMessageReplySendEvent): boolean {
+    const {type, payload} = event;
+    if (!isRecord(payload) || typeof payload.body !== 'string' || payload.content_type !== 'text' ||
+        (payload.mentions !== undefined && !isValidMessageMentionWire(payload.mentions, payload.body))) return false;
+    const reply = type === 'message.reply.send' || type === 'message.formatted.reply.send';
+    const formatted = type === 'message.formatted.send' || type === 'message.formatted.reply.send';
+    return (reply ? isUUID(payload.reply_to_message_id) : !('reply_to_message_id' in payload)) &&
+        (formatted ? payload.body_format === 'basic_v1' : !('body_format' in payload));
+}
+
 @Injectable()
 export class DataProviderService {
     private socket?: WebSocketSubject<MessageSocketEvent | (ClientSocketEvent & {version: typeof WEBSOCKET_PROTOCOL_VERSION})>;
@@ -538,12 +548,8 @@ export class DataProviderService {
     }
 
     public send(event: ClientSocketEvent): boolean {
-        if ((event.type === 'message.send' || event.type === 'message.reply.send' || event.type === 'message.formatted.send' || event.type === 'message.formatted.reply.send') && (!isRecord(event.payload) || typeof event.payload.body !== 'string' || event.payload.content_type !== 'text' ||
-            (event.payload.mentions !== undefined && !isValidMessageMentionWire(event.payload.mentions, event.payload.body)))) return false;
-        if ((event.type === 'message.send' || event.type === 'message.formatted.send') && 'reply_to_message_id' in event.payload) return false;
-        if ((event.type === 'message.reply.send' || event.type === 'message.formatted.reply.send') && !isUUID(event.payload.reply_to_message_id)) return false;
-        if ((event.type === 'message.formatted.send' || event.type === 'message.formatted.reply.send') && event.payload.body_format !== 'basic_v1') return false;
-        if ((event.type === 'message.send' || event.type === 'message.reply.send') && 'body_format' in event.payload) return false;
+        if ((event.type === 'message.send' || event.type === 'message.reply.send' || event.type === 'message.formatted.send' || event.type === 'message.formatted.reply.send') &&
+            !isValidMessageSendEvent(event)) return false;
         if (event.type === 'call.signal' && (!isRecord(event.payload) || !isIdentifier(event.payload.call_id) || !isValidCallSignal(event.payload.signal))) return false;
         if (event.type === 'call.recover' && (!exactKeys(event, ['type', 'request_id', 'payload']) || !isUUID(event.request_id) || !isRecord(event.payload) || !exactKeys(event.payload, event.payload.supports_video === true ? ['call_id', 'supports_video'] : ['call_id']) || !isUUID(event.payload.call_id))) return false;
         if (isGroupCallClientType(event.type) && !isValidGroupCallClientEvent(event)) return false;
@@ -644,7 +650,6 @@ export class DataProviderService {
                     url,
                     openObserver: {next: () => {
                         if (this.closed || generation !== this.connectionGeneration || this.socket !== socket) return;
-                        this.reconnectAttempt = 0;
                         this.socketOpen = true;
                         this.presenceSnapshotReceived = false;
                         this.recoveryPending = false;
@@ -733,6 +738,7 @@ export class DataProviderService {
 
     private completeRecoveryIfReady(): void {
         if (this.closed || !this.socketOpen || this.recoveryPending || this.recoveryRequestID || !this.presenceSnapshotReceived) return;
+        this.reconnectAttempt = 0;
         this.socketReady = true;
         this.readySubject.next(true);
         this.connectionStateSubject.next('ready');

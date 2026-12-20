@@ -3,7 +3,7 @@ import {MatTooltip} from '@angular/material/tooltip';
 import {WorkspaceSection} from './workspace-navigation.component';
 import {unreadBoundary} from './timeline';
 import {applyChatAppearance} from '../shared/browser-preferences';
-import {BehaviorSubject, finalize, fromEvent, map, merge, Observable, Subscription, timeout} from 'rxjs';
+import {BehaviorSubject, finalize, fromEvent, map, merge, Observable, Subscription, timeout, timer} from 'rxjs';
 import {Conversation, GroupConversation, GroupMember, GroupPeerReadCursor, GroupRole} from './conversation.model';
 import {compareConversationActivityDescending} from './conversation-activity';
 import {ConversationService, GroupProjectionNotFoundError} from './conversation.service';
@@ -14,7 +14,7 @@ import {FormattedSegment, FormattedSegmentKind, parseMessageFormat} from './mess
 import {applyComposerFormat, ComposerFormat, escapeInsertedMarkup, hasUnsafeInlineLineBreak, isUnsafeFormatEdit} from './format-composer';
 import {DraftEditRange} from './draft-edit';
 import {UserSearchResult} from './user.model';
-import {ConnectionState, DataProviderService, MessageSocketEvent} from './data-provider.service';
+import {ConnectionState, DataProviderService, isValidMessageSendEvent, MessageSocketEvent} from './data-provider.service';
 import {createRandomID} from '../login/login';
 import {AuthService} from '../auth/auth.service';
 import {Profile} from '../auth/profile.model';
@@ -36,6 +36,23 @@ import {HttpErrorResponse} from '@angular/common/http';
 
 const GIPHY_SEARCH_COOLDOWN_MS = 750;
 const REPLY_JUMP_PAGE_LIMIT = 10;
+const MAX_OUTGOING_MESSAGES = 50;
+const MAX_OUTGOING_IN_FLIGHT = 4;
+const OUTGOING_ACK_TIMEOUT_MS = 10_000;
+const OUTGOING_FALLBACK_HISTORY_WAIT_MS = 10_000;
+const MAX_UNANSWERED_ATTEMPTS = 4;
+const TRANSIENT_SEND_REJECTIONS = new Set(['server busy; retry', 'message rate limit exceeded', 'message store unavailable', 'could not persist message']);
+
+interface OutgoingMessage {
+    readonly message: Readonly<Message>;
+    readonly command: ReturnType<typeof toMessageSendEvent>;
+    readonly group: boolean;
+    attempt?: {requestID: string; timeout: number};
+    historyWait?: {loadID: number; until: number};
+    uncertain: boolean;
+    retryAt: number;
+    unansweredAttempts: number;
+}
 
 interface MessageDisplaySegment {
     text: string;
@@ -240,7 +257,10 @@ export class HomeComponent implements OnInit, OnDestroy {
     private typingTargetConversationID?: string;
     private remoteTypingTimeout?: number;
     private lastTypingStartAt = 0;
-    private readonly pendingRequests = new Map<string, {clientMessageID: string; timeout: number}>();
+    private readonly outgoingMessages = new Map<string, OutgoingMessage>();
+    private outgoingWakeTimer?: number;
+    private outgoingResumeAt = 0;
+    private outgoingRejectionBackoff = 0;
     private historyLoadID = 0;
     private preserveHistoryScroll?: {conversationID: string; scrollTop: number; scrollHeight: number};
     public onlineUserIDs = new Set<string>();
@@ -251,11 +271,12 @@ export class HomeComponent implements OnInit, OnDestroy {
     private callStartedAt?: number;
     private callTimer?: number;
     private conversationRefreshGeneration = 0;
-    private conversationRefreshTimer?: number;
+    private conversationSnapshot = new Subscription();
     private groupPresenceRefreshTimer?: number;
     private lastGroupPresenceRefreshAt?: number;
     private initialConversationLoadState: 'pending' | 'ready' | 'failed' = 'pending';
     private hasEstablishedConnection = false;
+    private recoveryWaitingForConversationSnapshot = false;
     public readonly groupMemberActionsFor = (member: GroupMember): readonly GroupMemberAction[] => this.groupMemberActions(member);
     private callStateSubscription?: Subscription;
     private groupCallStateSubscription?: Subscription;
@@ -340,6 +361,10 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     public ngOnInit(): void {
         applyChatAppearance();
+        this.socketSubscriptions.add(this.authService.sessionChanges?.subscribe(() => {
+            this.clearOutgoingMessages();
+            this.changeDetector.markForCheck();
+        }));
         const viewport = window.visualViewport;
         if (viewport) {
             this.socketSubscriptions.add(merge(fromEvent(viewport, 'resize'), fromEvent(viewport, 'scroll'))
@@ -357,7 +382,7 @@ export class HomeComponent implements OnInit, OnDestroy {
             if (!this.giphyEnabled) { this.giphyPickerOpen = false; this.clearGiphyPicker(); }
             this.changeDetector.markForCheck();
         }, error: () => { this.giphyEnabled = false; this.giphyPickerOpen = false; this.clearGiphyPicker(); this.changeDetector.markForCheck(); }});
-        this.loadInitialConversations(++this.conversationRefreshGeneration, 2);
+        this.startInitialConversationLoad(2);
         this.socketSubscriptions.add(this.dataProvider.getObservable().subscribe({
             next: event => this.handleSocketEvent(event),
             error: () => { this.socketError = true; this.changeDetector.markForCheck(); },
@@ -365,15 +390,18 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.socketSubscriptions.add(this.dataProvider.connectionStateChanges.subscribe(state => {
             this.connectionState = state;
             this.socketReady = state === 'ready';
+            this.recoveryWaitingForConversationSnapshot = state === 'recovering';
+            if (!this.socketReady) this.pauseOutgoingMessages();
             if (state === 'recovering') {
                 this.dataProvider.beginRecovery?.();
                 this.clearEphemeralRecoveryState();
                 if (this.hasEstablishedConnection) this.refreshConversationsForRecovery();
-                else this.completeInitialRecovery();
+                else if (this.initialConversationLoadState === 'failed') this.startInitialConversationLoad(2);
+                else this.completeRecoveryAfterConversationLoad();
             }
             if (state === 'ready') {
                 this.hasEstablishedConnection = true;
-                this.replayUncertainMessages();
+                this.pumpOutgoingMessages();
                 if (this.selectedConversation?.kind === 'group') this.requestGroupPresenceRefresh();
                 if (this.markSelectedConversationRead()) this.clearSelectedConversationUnreadCount();
                 this.applyPushIntentIfReady();
@@ -402,6 +430,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         window.clearTimeout(this.giphySearchCooldownTimer);
         this.conversationRefreshGeneration++;
         this.recoveryGeneration++;
+        this.conversationSnapshot.unsubscribe();
         this.listRequests.unsubscribe();
         if (this.pushMessageScrollTimer !== undefined) window.clearTimeout(this.pushMessageScrollTimer);
         if (this.pushMessageClearTimer !== undefined) window.clearTimeout(this.pushMessageClearTimer);
@@ -415,11 +444,10 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.groupAccessSubscription.unsubscribe();
         this.unreadBadgeSubscription.unsubscribe();
         this.groupAccess.ngOnDestroy();
-        for (const pending of this.pendingRequests.values()) window.clearTimeout(pending.timeout);
+        this.clearOutgoingMessages();
         this.stopTyping();
         this.clearRemoteTypingState();
         window.clearTimeout(this.groupPresenceRefreshTimer);
-        window.clearTimeout(this.conversationRefreshTimer);
         this.callStateSubscription?.unsubscribe();
         this.groupCallStateSubscription?.unsubscribe();
         this.stopCallTimer();
@@ -1647,10 +1675,12 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.notifications?.setSelectedConversationID?.(conversation.id);
         window.localStorage.setItem(this.selectedConversationKey, conversation.id);
         this.conversations.next(this.conversations.getValue().map(item => item.id === conversation.id ? selectedConversation : item));
-        this.messages = [];
+        this.messages = [...this.outgoingMessages.values()]
+            .filter(outgoing => outgoing.message.conversationId === conversation.id)
+            .map(outgoing => this.outgoingRow(outgoing));
         this.historyCursor = undefined;
         this.loadHistory();
-        if (this.connectionState === 'recovering') this.reconcileSelectedConversation();
+        if (this.connectionState === 'recovering' && !this.recoveryWaitingForConversationSnapshot) this.reconcileSelectedConversation();
     }
 
     public closeConversation(trackNavigationIntent = true): void {
@@ -1678,15 +1708,16 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.isHistoryLoading = false;
         this.recoveryGeneration += 1;
         window.localStorage.removeItem(this.selectedConversationKey);
-        if (this.connectionState === 'recovering') this.dataProvider.finishRecovery();
+        if (this.connectionState === 'recovering' && !this.recoveryWaitingForConversationSnapshot) this.dataProvider.finishRecovery();
     }
 
     public sendMessage(event?: Event): void {
         event?.preventDefault();
         if (this.draftComposing) { this.sendStatus = 'Finish composing text before sending.'; return; }
+        const conversation = this.selectedConversation;
         const originalDraft = this.draft;
         const body = originalDraft.trim();
-        if (!this.selectedConversation) {
+        if (!conversation) {
             this.sendStatus = 'Select a conversation before sending.';
             return;
         }
@@ -1702,32 +1733,46 @@ export class HomeComponent implements OnInit, OnDestroy {
             this.sendStatus = 'Secure connection is not ready. Wait a moment and try again.';
             return;
         }
+        if (conversation.kind === 'group' && (conversation.accessNeedsVerification || this.outgoingGroupNeedsVerification(conversation.id))) {
+            this.sendStatus = 'Verify your group membership before sending.';
+            return;
+        }
+        if (this.outgoingMessages.size >= MAX_OUTGOING_MESSAGES) {
+            this.sendStatus = 'Earlier messages are still waiting for delivery. Try again after they are confirmed.';
+            return;
+        }
         const clientMessageId = createRandomID();
-        const requestID = createRandomID();
-        this.stopTyping();
         const trimOffset = /^\s*/u.exec(originalDraft)?.[0].length || 0;
         const mentions = this.draftMentions.filter(mention => mention.start >= trimOffset && mention.end <= trimOffset + body.length).map(mention => ({...mention, start: mention.start - trimOffset, end: mention.end - trimOffset}));
         const targetID = this.replyTarget?.id;
         const bodyFormat = this.draftFormatted ? 'basic_v1' as const : undefined;
-        const sent = this.dataProvider.send(toMessageSendEvent(requestID, this.selectedConversation.id, clientMessageId, body, mentions, targetID, bodyFormat));
-        if (!sent) {
+        const command = toMessageSendEvent(createRandomID(), conversation.id, clientMessageId, body, mentions, targetID, bodyFormat);
+        if (!isValidMessageSendEvent(command)) {
+            this.sendStatus = 'Check the reply target and mentions before sending.';
+            return;
+        }
+        this.stopTyping();
+        const message: Message = {id: `pending:${clientMessageId}`, conversationId: conversation.id, senderId: this.profile?.id || '', clientMessageId,
+            sequence: 0, body, contentType: 'text', ...(bodyFormat ? {bodyFormat} : {}), ...(targetID ? {replyToMessageId: targetID} : {}),
+            ...(mentions.length ? {mentions} : {}), createdAt: new Date().toISOString()};
+        const outgoing: OutgoingMessage = {message, command, group: conversation.kind === 'group', uncertain: false, retryAt: 0, unansweredAttempts: 0};
+        this.outgoingMessages.set(clientMessageId, outgoing);
+        if (!this.pumpOutgoingMessages()) {
+            this.outgoingMessages.delete(clientMessageId);
             this.socketReady = false;
             this.sendStatus = 'Secure connection was lost. Refresh to reconnect.';
             this.changeDetector.markForCheck();
             return;
         }
-        const optimisticMentions = mentions;
-        this.messages = [...this.messages, {id: `pending:${clientMessageId}`, conversationId: this.selectedConversation.id, senderId: this.profile?.id || '', clientMessageId, sequence: 0, body, contentType: 'text', ...(bodyFormat ? {bodyFormat} : {}), ...(targetID ? {replyToMessageId: targetID} : {}), ...(optimisticMentions.length ? {mentions: optimisticMentions} : {}), createdAt: new Date().toISOString(), pending: true}];
+        this.messages = [...this.messages, this.outgoingRow(outgoing)];
         this.replyTarget = undefined;
         this.loadReplyQuotes();
-        this.sendStatus = '';
+        this.sendStatus = this.outgoingResumeAt > Date.now() ? 'Message delivery delayed. It will retry automatically.' : '';
         this.draft = '';
         this.draftFormatted = false;
         this.draftSnapshot = '';
         this.draftMentions.splice(0);
         this.mentionSuggestions = [];
-        const timeout = window.setTimeout(() => this.markMessageUncertain(requestID), 10_000);
-        this.pendingRequests.set(requestID, {clientMessageID: clientMessageId, timeout});
         this.scrollToLatest();
         this.changeDetector.markForCheck();
     }
@@ -1876,34 +1921,37 @@ export class HomeComponent implements OnInit, OnDestroy {
             return;
         }
         if (event.type === 'message.rejected') {
-            if (event.request_id && event.request_id === this.reconciliationRequest?.requestID) {
+            const reconciliation = this.reconciliationRequest;
+            if (reconciliation && event.request_id === reconciliation.requestID) {
                 this.reconciliationRequest = undefined;
-                this.loadHistory();
+                const recoveryConversationID = reconciliation.generation === this.recoveryGeneration ? reconciliation.conversationID : undefined;
+                this.loadHistory(undefined, false, undefined, recoveryConversationID);
                 this.changeDetector.markForCheck();
                 return;
             }
-            if (event.request_id) this.rejectPendingMessage(event.request_id, `Message rejected: ${String((event.payload as {error?: string}).error || 'unknown error')}`);
+            if (event.request_id) this.rejectOutgoingMessage(event.request_id, event.payload.error);
             return;
         }
         if (event.type !== 'message.accepted' && event.type !== 'message.created') return;
         const message = toMessage(event.payload);
         if (!message) return;
-        if (event.type === 'message.accepted' && event.request_id && this.pendingRequests.get(event.request_id)?.clientMessageID === message.clientMessageId) this.resolvePendingMessage(event.request_id);
-        if (this.isOwnMessage(message)) {
-            for (const [requestID, pending] of this.pendingRequests) {
-                if (pending.clientMessageID === message.clientMessageId) this.resolvePendingMessage(requestID);
-            }
-        }
+        // An acknowledgement may arrive after its attempt timed out. The original client message ID
+        // and conversation still identify the stored command, even when a newer attempt is in flight.
+        const settledRow = event.type === 'message.accepted' || this.isOwnMessage(message) ? this.settleOutgoingMessage(message) : undefined;
+        if (settledRow) this.pumpOutgoingMessages();
         if (!this.selectedConversation || message.conversationId !== this.selectedConversation.id) {
             this.updateBackgroundConversationActivity(message.conversationId, message.createdAt, message.sequence, event.type === 'message.created');
             this.changeDetector.markForCheck();
             return;
         }
         if (this.selectedConversation.kind === 'group' && this.selectedConversation.accessNeedsVerification) return;
-        const pendingIndex = this.isOwnMessage(message) ? this.messages.findIndex(item => item.clientMessageId === message.clientMessageId) : -1;
+        const pendingIndex = settledRow === undefined ? -1 : this.messages.findIndex(item => item.id === settledRow);
+        const alreadyDisplayed = this.messages.some(item => item.id === message.id);
         if (pendingIndex >= 0) {
-            this.messages = this.messages.map((item, index) => index === pendingIndex ? message : item);
-        } else if (!this.messages.some(item => item.id === message.id)) {
+            this.messages = alreadyDisplayed
+                ? this.messages.filter((_, index) => index !== pendingIndex)
+                : this.messages.map((item, index) => index === pendingIndex ? message : item);
+        } else if (!alreadyDisplayed) {
             this.messages = [...this.messages, message];
         }
         this.loadReplyQuotes();
@@ -1914,8 +1962,20 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (!this.awayFromLatest) this.scrollToLatest();
     }
 
-    private refreshConversations(): void {
+    private beginConversationSnapshot(): number {
         const generation = ++this.conversationRefreshGeneration;
+        this.conversationSnapshot.unsubscribe();
+        this.conversationSnapshot = new Subscription();
+        return generation;
+    }
+
+    private retryConversationSnapshot(retry: () => void): void {
+        this.conversationSnapshot.add(timer(250).subscribe(retry));
+    }
+
+    private refreshConversations(): void {
+        const generation = this.beginConversationSnapshot();
+        if (this.initialConversationLoadState !== 'ready') this.initialConversationLoadState = 'pending';
         this.cancelGroupPageRequest();
         this.groupPageLoading = false;
         this.groupSnapshotLoading = true;
@@ -1952,7 +2012,8 @@ export class HomeComponent implements OnInit, OnDestroy {
     public retryConversationList(): void {
         this.isLoading = true;
         this.conversationsError = false;
-        this.refreshConversations();
+        if (this.initialConversationLoadState === 'ready') this.refreshConversations();
+        else this.startInitialConversationLoad(2);
     }
 
     public canLoadMoreGroups(): boolean { return this.groupNextCursor !== null; }
@@ -1977,18 +2038,38 @@ export class HomeComponent implements OnInit, OnDestroy {
         return this.selectedConversation?.id === groupID && this.selectedConversation.kind === 'group' ? this.selectedConversation : undefined;
     }
 
-    private completeInitialRecovery(): void {
-        if (this.connectionState !== 'recovering' || this.hasEstablishedConnection || this.initialConversationLoadState === 'pending') return;
-        if (this.initialConversationLoadState === 'failed') {
-            this.dataProvider.failRecovery();
-            return;
-        }
+    private completeRecoveryAfterConversationLoad(): void {
+        if (!this.recoveryWaitingForConversationSnapshot || this.initialConversationLoadState !== 'ready') return;
+        this.recoveryWaitingForConversationSnapshot = false;
         if (this.selectedConversation) this.reconcileSelectedConversation();
         else this.dataProvider.finishRecovery();
     }
 
+    private completeInitialConversationLoad(conversations: Conversation[]): void {
+        if (!this.selectedConversation && this.navigationIntentVersion === 0) this.restoreSelectedConversation(conversations);
+        this.selectPendingIncomingCallConversation(true);
+        this.initialConversationLoadState = 'ready';
+        this.applyPushIntentIfReady();
+    }
+
+    private failConversationLoadRecovery(): void {
+        if (this.initialConversationLoadState !== 'ready') {
+            this.initialConversationLoadState = 'failed';
+            this.conversationsError = true;
+        }
+        if (this.recoveryWaitingForConversationSnapshot) this.dataProvider.failRecovery();
+    }
+
+    private startInitialConversationLoad(retriesRemaining: number): void {
+        if (this.initialConversationLoadState !== 'ready') this.initialConversationLoadState = 'pending';
+        this.cancelGroupPageRequest();
+        this.groupSnapshotLoading = false;
+        this.pullRefreshing = false;
+        this.loadInitialConversations(this.beginConversationSnapshot(), retriesRemaining);
+    }
+
     private loadInitialConversations(generation: number, retriesRemaining: number, projectionGeneration = this.groupAccess.projectionGeneration): void {
-        const request = this.homeSnapshot().subscribe({
+        this.conversationSnapshot.add(this.homeSnapshot().subscribe({
             next: snapshot => {
                 const conversations = [...snapshot.direct, ...snapshot.groups.items];
                 if (generation !== this.conversationRefreshGeneration) return;
@@ -1997,43 +2078,32 @@ export class HomeComponent implements OnInit, OnDestroy {
                     return;
                 }
                 if (conversations.length === 0 && retriesRemaining > 0) {
-                    this.conversationRefreshTimer = window.setTimeout(() => {
-                        this.conversationRefreshTimer = undefined;
-                        this.loadInitialConversations(generation, retriesRemaining - 1);
-                    }, 250);
+                    this.retryConversationSnapshot(() => this.loadInitialConversations(generation, retriesRemaining - 1));
                     return;
                 }
                 this.groupNextCursor = snapshot.groups.nextCursor;
                 this.groupPageError = false;
                 this.groupPageLoaded = true;
                 const projectedConversations = this.mergeConversationSnapshot(conversations, false);
-                this.conversations.next(projectedConversations);
-                this.restoreSelectedConversation(projectedConversations);
-                this.selectPendingIncomingCallConversation(true);
-                this.initialConversationLoadState = 'ready';
-                this.applyPushIntentIfReady();
-                this.completeInitialRecovery();
                 this.isLoading = false;
                 this.conversationsError = false;
+                this.conversations.next(projectedConversations);
+                this.completeInitialConversationLoad(projectedConversations);
+                if (generation === this.conversationRefreshGeneration) this.completeRecoveryAfterConversationLoad();
                 this.changeDetector.markForCheck();
             },
             error: () => {
                 if (generation !== this.conversationRefreshGeneration) return;
                 if (retriesRemaining > 0) {
-                    this.conversationRefreshTimer = window.setTimeout(() => {
-                        this.conversationRefreshTimer = undefined;
-                        this.loadInitialConversations(generation, retriesRemaining - 1);
-                    }, 250);
+                    this.retryConversationSnapshot(() => this.loadInitialConversations(generation, retriesRemaining - 1));
                     return;
                 }
-                this.initialConversationLoadState = 'failed';
-                this.completeInitialRecovery();
                 this.isLoading = false;
                 this.conversationsError = true;
+                this.failConversationLoadRecovery();
                 this.changeDetector.markForCheck();
             },
-        });
-        this.listRequests.add(request);
+        }));
     }
 
     private applyPushIntentIfReady(): void {
@@ -2146,7 +2216,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                 }
                 this.pendingPushConversationLoadID = undefined;
                 if (this.archiveMode !== 'archived') this.changeArchiveMode('archived', false);
-                else this.loadInitialConversations(++this.conversationRefreshGeneration, 0);
+                else this.startInitialConversationLoad(0);
             },
             error: () => {
                 if (loadGeneration !== this.pushConversationLoadGeneration || this.pendingPushIntent !== intent) return;
@@ -2168,25 +2238,25 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.pendingPushRequestGeneration = undefined;
     }
 
-    private refreshConversationsForRecovery(generation = ++this.recoveryGeneration, retriesRemaining = 2, projectionGeneration = this.groupAccess.projectionGeneration): void {
-        if (retriesRemaining === 2) {
-            ++this.conversationRefreshGeneration;
-            this.cancelGroupPageRequest();
-            this.groupSnapshotLoading = true;
-        }
-        const request = this.homeSnapshot().subscribe({
+    private refreshConversationsForRecovery(): void {
+        this.recoveryGeneration++;
+        this.cancelGroupPageRequest();
+        this.groupSnapshotLoading = true;
+        this.refreshConversationsForRecoveryAttempt(this.beginConversationSnapshot(), 2);
+    }
+
+    private refreshConversationsForRecoveryAttempt(generation: number, retriesRemaining: number, projectionGeneration = this.groupAccess.projectionGeneration): void {
+        if (this.connectionState !== 'recovering' && this.connectionState !== 'ready') return;
+        this.conversationSnapshot.add(this.homeSnapshot().subscribe({
             next: snapshot => {
                 const conversations = [...snapshot.direct, ...snapshot.groups.items];
-                if (generation !== this.recoveryGeneration || (this.connectionState !== 'recovering' && this.connectionState !== 'ready')) return;
+                if (generation !== this.conversationRefreshGeneration || (this.connectionState !== 'recovering' && this.connectionState !== 'ready')) return;
                 if (projectionGeneration !== this.groupAccess.projectionGeneration) {
-                    this.refreshConversationsForRecovery(generation, retriesRemaining, this.groupAccess.projectionGeneration);
+                    this.refreshConversationsForRecoveryAttempt(generation, retriesRemaining);
                     return;
                 }
                 if (conversations.length === 0 && retriesRemaining > 0) {
-                    this.conversationRefreshTimer = window.setTimeout(() => {
-                        this.conversationRefreshTimer = undefined;
-                        this.refreshConversationsForRecovery(generation, retriesRemaining - 1);
-                    }, 250);
+                    this.retryConversationSnapshot(() => this.refreshConversationsForRecoveryAttempt(generation, retriesRemaining - 1));
                     return;
                 }
                 this.groupNextCursor = snapshot.groups.nextCursor;
@@ -2199,23 +2269,29 @@ export class HomeComponent implements OnInit, OnDestroy {
                 this.conversationsError = false;
                 const projectedConversations = this.mergeConversationSnapshot(conversations, true);
                 this.conversations.next(projectedConversations);
-                this.restoreSelectedConversation(projectedConversations);
-                this.selectPendingIncomingCallConversation(true);
+                const completesStartup = this.initialConversationLoadState !== 'ready';
+                if (!completesStartup) {
+                    this.restoreSelectedConversation(projectedConversations);
+                    this.selectPendingIncomingCallConversation(true);
+                }
                 if (this.selectedConversation) {
                     const selected = projectedConversations.find(item => item.id === this.selectedConversation?.id);
                     if (selected) this.selectedConversation = selected;
                     else this.closeConversation();
                 }
-                if (this.selectedConversation) this.reconcileSelectedConversation(generation);
-                else this.dataProvider.finishRecovery();
+                if (completesStartup) this.completeInitialConversationLoad(projectedConversations);
+                if (generation === this.conversationRefreshGeneration) this.completeRecoveryAfterConversationLoad();
                 this.changeDetector.markForCheck();
             },
             error: () => {
-                if (generation === this.recoveryGeneration && retriesRemaining === 0) this.groupSnapshotLoading = false;
-                if (generation === this.recoveryGeneration && this.connectionState === 'recovering') this.dataProvider.failRecovery();
+                if (generation !== this.conversationRefreshGeneration) return;
+                this.groupSnapshotLoading = false;
+                this.isLoading = false;
+                this.pullRefreshing = false;
+                this.failConversationLoadRecovery();
+                this.changeDetector.markForCheck();
             },
-        });
-        this.listRequests.add(request);
+        }));
     }
 
     private reconcileSelectedConversation(generation = this.recoveryGeneration, afterSequence?: number): void {
@@ -2301,7 +2377,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     private refreshConversationsAttempt(generation: number, retriesRemaining: number, projectionGeneration = this.groupAccess.projectionGeneration): void {
-        const request = this.homeSnapshot().subscribe({
+        this.conversationSnapshot.add(this.homeSnapshot().subscribe({
             next: snapshot => {
                 const conversations = [...snapshot.direct, ...snapshot.groups.items];
                 if (generation !== this.conversationRefreshGeneration) return;
@@ -2351,28 +2427,27 @@ export class HomeComponent implements OnInit, OnDestroy {
                     this.groupMembershipRefreshError = '';
                     this.groupMembershipRefreshErrorConversationID = undefined;
                 }
-                this.selectPendingIncomingCallConversation();
+                if (this.initialConversationLoadState !== 'ready') this.completeInitialConversationLoad(projectedConversations);
+                else this.selectPendingIncomingCallConversation();
+                if (generation === this.conversationRefreshGeneration) this.completeRecoveryAfterConversationLoad();
                 this.changeDetector.markForCheck();
             },
             error: () => {
                 if (generation !== this.conversationRefreshGeneration) return;
                 if (retriesRemaining === 0) {
                     const wasPullRefreshing = this.pullRefreshing;
+                    if (wasPullRefreshing && this.initialConversationLoadState === 'ready') this.pullRefreshError = true;
+                    else if (this.isLoading) this.conversationsError = true;
                     this.groupSnapshotLoading = false;
                     this.isLoading = false;
                     this.pullRefreshing = false;
-                    if (this.initialConversationLoadState !== 'ready') this.conversationsError = true;
-                    else if (wasPullRefreshing) this.pullRefreshError = true;
+                    this.failConversationLoadRecovery();
                     this.changeDetector.markForCheck();
                     return;
                 }
-                this.conversationRefreshTimer = window.setTimeout(() => {
-                    this.conversationRefreshTimer = undefined;
-                    this.refreshConversationsAttempt(generation, retriesRemaining - 1);
-                }, 250);
+                this.retryConversationSnapshot(() => this.refreshConversationsAttempt(generation, retriesRemaining - 1));
             },
-        });
-        this.listRequests.add(request);
+        }));
     }
 
     private mergeConversationSnapshot(incoming: readonly Conversation[], refresh: boolean): Conversation[] {
@@ -2387,7 +2462,9 @@ export class HomeComponent implements OnInit, OnDestroy {
                 this.staleGroupIDs.add(groupID);
                 this.clearGroupProjectionLocally(groupID);
                 this.groupAccess.quarantineForVerification(groupID, context);
-                if (context.selected) this.groupAccess.verifyQuarantined(groupID, context);
+                if (context.selected || [...this.outgoingMessages.values()].some(outgoing => outgoing.message.conversationId === groupID)) {
+                    this.groupAccess.verifyQuarantined(groupID, context);
+                }
                 if (this.groupAccess.isQuarantined(groupID)) groupByID.set(groupID, this.groupVerificationPlaceholder(groupID));
             } else groupByID.set(conversation.id, conversation);
         }
@@ -2421,9 +2498,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.groupPageLoading = false;
         this.isLoading = true;
         this.conversationsError = false;
-        this.cancelGroupPageRequest();
-        this.groupSnapshotLoading = false;
-        this.loadInitialConversations(++this.conversationRefreshGeneration, 0);
+        this.startInitialConversationLoad(0);
         this.changeDetector.markForCheck();
     }
 
@@ -2451,12 +2526,16 @@ export class HomeComponent implements OnInit, OnDestroy {
                 } else if (this.archiveMode === sourceMode) {
                     // Stay in source mode: remove locally and settle any list state invalidated
                     // by the generation bump so the UI cannot remain stuck loading.
-                    ++this.conversationRefreshGeneration;
+                    const needsRecoveryList = this.recoveryWaitingForConversationSnapshot ||
+                        (this.connectionState !== 'offline' && this.initialConversationLoadState === 'pending');
+                    this.beginConversationSnapshot();
                     this.cancelGroupPageRequest();
                     this.conversations.next(this.conversations.getValue().filter(item => item.id !== conversation.id));
                     this.groupPageLoading = false;
                     this.groupSnapshotLoading = false;
                     this.isLoading = false;
+                    this.pullRefreshing = false;
+                    if (needsRecoveryList) this.refreshConversations();
                     this.changeDetector.markForCheck();
                 }
             },
@@ -2652,12 +2731,6 @@ export class HomeComponent implements OnInit, OnDestroy {
             this.groupMembershipRefreshError = '';
             this.groupMembershipRefreshErrorConversationID = undefined;
         }
-        for (const [requestID, pending] of this.pendingRequests) {
-            const message = this.messages.find(item => item.clientMessageId === pending.clientMessageID);
-            if (message?.conversationId !== groupID) continue;
-            window.clearTimeout(pending.timeout);
-            this.pendingRequests.delete(requestID);
-        }
         this.conversations.next(this.conversations.getValue().filter(item => item.id !== groupID));
         if (this.selectedConversation?.id === groupID) {
             this.showGroupManager = false;
@@ -2733,6 +2806,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                 break;
             }
             case 'removed':
+                this.discardOutgoingMessagesFor(outcome.groupID);
                 this.staleGroupIDs.delete(outcome.groupID);
                 const removedCallMatches = this.groupCall?.state.room?.conversation_id === outcome.groupID || this.groupCall?.canRejoin?.(outcome.groupID) === true;
                 if (this.currentGroupProjection(outcome.groupID) || removedCallMatches) this.clearGroupProjectionLocally(outcome.groupID);
@@ -2767,6 +2841,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                 if (outcome.failed && this.selectedConversation?.id === outcome.groupID) this.groupError = 'Could not complete group departure.';
                 break;
         }
+        if (outcome.type === 'authorized' || outcome.type === 'removed') this.pumpOutgoingMessages();
         this.changeDetector.markForCheck();
     }
 
@@ -2921,18 +2996,31 @@ export class HomeComponent implements OnInit, OnDestroy {
         }));
     }
 
-    private loadHistory(before?: string, prepend = false, pushPagination?: {messageID: string; generation: number; requestedCursors: Set<string>}): void {
+    private loadHistory(before?: string, prepend = false, pushPagination?: {messageID: string; generation: number; requestedCursors: Set<string>}, recoveryConversationID?: string): void {
         if (!this.selectedConversation || (this.selectedConversation.kind === 'group' && this.selectedConversation.accessNeedsVerification)) {
             return;
         }
         const conversationID = this.selectedConversation.id;
         const historyLoadID = ++this.historyLoadID;
+        const recoveryFallback = recoveryConversationID === conversationID;
+        if (recoveryFallback) {
+            // The socket can become ready as soon as it receives the reconciliation rejection.
+            const historyWait = {loadID: historyLoadID, until: Date.now() + OUTGOING_FALLBACK_HISTORY_WAIT_MS};
+            for (const outgoing of this.outgoingMessages.values()) {
+                if (outgoing.uncertain && outgoing.message.conversationId === conversationID) outgoing.historyWait = historyWait;
+            }
+        }
         const pendingPush = pushPagination ?? (this.pendingPushMessageID ? {messageID: this.pendingPushMessageID, generation: this.pushIntentGeneration, requestedCursors: new Set<string>()} : undefined);
         if (before && pendingPush) pendingPush.requestedCursors.add(before);
         this.isHistoryLoading = true;
-        this.conversationService.history(conversationID, before).subscribe({
+        this.conversationService.history(conversationID, before).pipe(finalize(() => {
+            if (recoveryFallback) this.releaseOutgoingHistoryWait(historyLoadID);
+        })).subscribe({
             next: history => {
-                if (!this.isCurrentHistoryLoad(historyLoadID, conversationID)) return;
+                if (!this.isCurrentHistoryLoad(historyLoadID, conversationID)) {
+                    if (recoveryFallback) this.applyFallbackConfirmations(conversationID, historyLoadID, history.messages);
+                    return;
+                }
                 this.historyLoadError = false;
                 this.historyPullRefreshing = false;
                 this.historyPullError = false;
@@ -3008,8 +3096,10 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     private mergeHistoryMessages(historyMessages: Message[]): Message[] {
         const historyMessageIDs = new Set(historyMessages.map(message => message.id));
-        const durableOwnClientMessageIDs = new Set(historyMessages.filter(message => this.isOwnMessage(message)).map(message => message.clientMessageId));
-        const liveMessages = this.messages.filter(message => !historyMessageIDs.has(message.id) && !(message.senderId === this.profile?.id && durableOwnClientMessageIDs.has(message.clientMessageId)));
+        const settledRows = this.settleOutgoingFromHistory(historyMessages);
+        // Resolve the entire page before sending again. Multiple waiting commands may be in this page.
+        if (settledRows.size) this.pumpOutgoingMessages();
+        const liveMessages = this.messages.filter(message => !historyMessageIDs.has(message.id) && !settledRows.has(message.id));
         return [...historyMessages, ...liveMessages].sort((left, right) => {
             if (left.sequence > 0 && right.sequence > 0) return left.sequence - right.sequence;
             if (left.sequence > 0) return -1;
@@ -3043,43 +3133,183 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.conversations.next(this.conversations.getValue().map(item => item.id === conversationID ? updated : item));
     }
 
-    private resolvePendingMessage(requestID: string): void {
-        const pending = this.pendingRequests.get(requestID);
-        if (!pending) return;
-        window.clearTimeout(pending.timeout);
-        this.pendingRequests.delete(requestID);
-        this.sendStatus = '';
+    private outgoingRow(outgoing: OutgoingMessage): Message {
+        const {message, uncertain} = outgoing;
+        return {...message, senderId: message.senderId || this.profile?.id || '', pending: !uncertain, ...(uncertain ? {uncertain: true} : {})};
     }
 
-    private markMessageUncertain(requestID: string): void {
-        const pending = this.pendingRequests.get(requestID);
-        if (!pending) return;
-        window.clearTimeout(pending.timeout);
-        this.pendingRequests.delete(requestID);
-        this.messages = this.messages.map(message => message.clientMessageId === pending.clientMessageID ? {...message, pending: false, uncertain: true} : message);
-        this.sendStatus = 'Message acknowledgement delayed. It will retry when the connection is ready.';
-        this.changeDetector.markForCheck();
-    }
-
-    private rejectPendingMessage(requestID: string, status: string): void {
-        const pending = this.pendingRequests.get(requestID);
-        if (!pending) return;
-        window.clearTimeout(pending.timeout);
-        this.pendingRequests.delete(requestID);
-        this.messages = this.messages.filter(message => message.clientMessageId !== pending.clientMessageID);
-        this.sendStatus = status;
-        this.changeDetector.markForCheck();
-    }
-
-    private replayUncertainMessages(): void {
-        for (const message of this.messages.filter(item => item.uncertain && !item.pending && item.senderId === this.profile?.id)) {
-            const requestID = createRandomID();
-            if (!this.dataProvider.send(toMessageSendEvent(requestID, message.conversationId, message.clientMessageId, message.body, message.mentions || [], message.replyToMessageId, message.bodyFormat))) continue;
-            const timeout = window.setTimeout(() => this.markMessageUncertain(requestID), 10_000);
-            this.pendingRequests.set(requestID, {clientMessageID: message.clientMessageId, timeout});
-            this.messages = this.messages.map(item => item.clientMessageId === message.clientMessageId ? {...item, pending: true} : item);
+    private setOutgoingUncertain(outgoing: OutgoingMessage, uncertain: boolean): void {
+        if (outgoing.uncertain === uncertain) return;
+        outgoing.uncertain = uncertain;
+        if (this.selectedConversation?.id === outgoing.message.conversationId) {
+            this.messages = this.messages.map(message => message.id === outgoing.message.id ? this.outgoingRow(outgoing) : message);
         }
-        if (this.pendingRequests.size > 0) this.sendStatus = '';
+    }
+
+    private clearOutgoingAttempt(outgoing: OutgoingMessage): void {
+        window.clearTimeout(outgoing.attempt?.timeout);
+        outgoing.attempt = undefined;
+    }
+
+    private forgetOutgoingMessage(outgoing: OutgoingMessage): void {
+        this.clearOutgoingAttempt(outgoing);
+        this.outgoingMessages.delete(outgoing.message.clientMessageId);
+    }
+
+    private settleOutgoingMessage(message: Message): string | undefined {
+        const outgoing = this.outgoingMessages.get(message.clientMessageId);
+        if (!outgoing || message.sequence < 1 || message.kind === 'system' || outgoing.message.conversationId !== message.conversationId ||
+            (outgoing.message.senderId && outgoing.message.senderId !== message.senderId)) return undefined;
+        this.forgetOutgoingMessage(outgoing);
+        if (Date.now() >= this.outgoingResumeAt) this.outgoingRejectionBackoff = 0;
+        this.sendStatus = '';
+        return outgoing.message.id;
+    }
+
+    private settleOutgoingFromHistory(messages: Message[], fallbackLoadID?: number): Map<string, Message> {
+        const settledRows = new Map<string, Message>();
+        for (const message of messages) {
+            if (!this.isOwnMessage(message)) continue;
+            if (fallbackLoadID !== undefined && this.outgoingMessages.get(message.clientMessageId)?.historyWait?.loadID !== fallbackLoadID) continue;
+            const settledRow = this.settleOutgoingMessage(message);
+            if (settledRow) settledRows.set(settledRow, message);
+        }
+        return settledRows;
+    }
+
+    private applyFallbackConfirmations(conversationID: string, loadID: number, messages: Message[]): void {
+        const confirmedRows = this.settleOutgoingFromHistory(messages, loadID);
+        const selected = this.selectedConversation;
+        if (!confirmedRows.size || selected?.id !== conversationID) return;
+        if (selected.kind === 'group' && (selected.accessNeedsVerification || this.outgoingGroupNeedsVerification(conversationID))) return;
+        const visibleFrom = selected.kind === 'group' ? selected.members.find(member => member.userId === this.profile?.id)?.visibleFromSequence : 0;
+        const displayedIDs = new Set(this.messages.map(message => message.id));
+        this.messages = this.messages.flatMap(message => {
+            const confirmed = confirmedRows.get(message.id);
+            if (!confirmed || message.conversationId !== conversationID) return [message];
+            return visibleFrom !== undefined && confirmed.sequence >= visibleFrom && !displayedIDs.has(confirmed.id) ? [confirmed] : [];
+        });
+        this.changeDetector.markForCheck();
+    }
+
+    private releaseOutgoingHistoryWait(loadID: number): void {
+        let released = false;
+        for (const outgoing of this.outgoingMessages.values()) {
+            if (outgoing.historyWait?.loadID !== loadID) continue;
+            outgoing.historyWait = undefined;
+            released = true;
+        }
+        if (!released) return;
+        this.pumpOutgoingMessages();
+        this.changeDetector.markForCheck();
+    }
+
+    private markMessageUncertain(outgoing: OutgoingMessage, requestID: string): void {
+        if (outgoing.attempt?.requestID !== requestID) return;
+        this.clearOutgoingAttempt(outgoing);
+        const attempts = ++outgoing.unansweredAttempts;
+        const exhausted = attempts >= MAX_UNANSWERED_ATTEMPTS;
+        outgoing.retryAt = exhausted ? Number.POSITIVE_INFINITY : Date.now() + 1_000 * 2 ** (attempts - 1);
+        this.setOutgoingUncertain(outgoing, true);
+        this.sendStatus = exhausted ? 'Message acknowledgement delayed. It will retry after reconnecting.' : 'Message acknowledgement delayed. It will retry automatically.';
+        this.pumpOutgoingMessages();
+        this.changeDetector.markForCheck();
+    }
+
+    private rejectOutgoingMessage(requestID: string, error: string): void {
+        const outgoing = [...this.outgoingMessages.values()].find(item => item.attempt?.requestID === requestID);
+        if (!outgoing) return;
+        this.clearOutgoingAttempt(outgoing);
+        if (TRANSIENT_SEND_REJECTIONS.has(error)) {
+            outgoing.unansweredAttempts = 0;
+            this.setOutgoingUncertain(outgoing, true);
+            // These errors can affect every send. Pause the queue before another attempt.
+            this.outgoingRejectionBackoff = Math.min(60_000, Math.max(1_000, this.outgoingRejectionBackoff * 2));
+            this.outgoingResumeAt = Date.now() + this.outgoingRejectionBackoff;
+            this.sendStatus = 'Message delivery delayed. It will retry automatically.';
+        } else if (outgoing.group && error === 'conversation not found') {
+            this.discardOutgoingMessagesFor(outgoing.message.conversationId);
+        } else {
+            this.forgetOutgoingMessage(outgoing);
+            this.messages = this.messages.filter(message => message.id !== outgoing.message.id);
+            this.sendStatus = `Message rejected: ${error}`;
+        }
+        this.pumpOutgoingMessages();
+        this.changeDetector.markForCheck();
+    }
+
+    private pauseOutgoingMessages(): void {
+        window.clearTimeout(this.outgoingWakeTimer);
+        this.outgoingWakeTimer = undefined;
+        for (const outgoing of this.outgoingMessages.values()) {
+            if (outgoing.attempt) {
+                this.clearOutgoingAttempt(outgoing);
+                this.setOutgoingUncertain(outgoing, true);
+            }
+            outgoing.unansweredAttempts = 0;
+            outgoing.retryAt = 0;
+        }
+    }
+
+    private outgoingGroupNeedsVerification(groupID: string): boolean {
+        // Recovery can become ready as the old selection closes, before the facade starts verification.
+        return this.staleGroupIDs.has(groupID) || this.groupAccess.isQuarantined(groupID);
+    }
+
+    // Readiness follows synchronization. Retries reuse the original client message ID so a lost
+    // acknowledgement cannot create another stored message, even when the recipient chat is closed.
+    private pumpOutgoingMessages(): boolean {
+        window.clearTimeout(this.outgoingWakeTimer);
+        this.outgoingWakeTimer = undefined;
+        if (!this.socketReady || !this.outgoingMessages.size) return true;
+
+        const queued = [...this.outgoingMessages.values()];
+        const now = Date.now();
+        let slots = MAX_OUTGOING_IN_FLIGHT - queued.filter(outgoing => !!outgoing.attempt).length;
+        let wakeAt = Number.POSITIVE_INFINITY;
+        for (const outgoing of queued) {
+            if (slots === 0) break;
+            const message = outgoing.message;
+            if (outgoing.attempt || (outgoing.group && this.outgoingGroupNeedsVerification(message.conversationId))) continue;
+            const sendAt = Math.max(outgoing.retryAt, this.outgoingResumeAt, outgoing.historyWait?.until ?? 0);
+            if (sendAt > now) {
+                wakeAt = Math.min(wakeAt, sendAt);
+                continue;
+            }
+            const requestID = createRandomID();
+            if (!this.dataProvider.send({...outgoing.command, request_id: requestID})) return false;
+            outgoing.historyWait = undefined;
+            const timeout = window.setTimeout(() => this.markMessageUncertain(outgoing, requestID), OUTGOING_ACK_TIMEOUT_MS);
+            outgoing.attempt = {requestID, timeout};
+            this.setOutgoingUncertain(outgoing, false);
+            slots--;
+        }
+        if (slots > 0 && Number.isFinite(wakeAt)) this.outgoingWakeTimer = window.setTimeout(() => {
+            this.pumpOutgoingMessages();
+            this.changeDetector.markForCheck();
+        }, wakeAt - now);
+        return true;
+    }
+
+    private discardOutgoingMessagesFor(conversationID: string): void {
+        const discardedRows = new Set<string>();
+        for (const outgoing of this.outgoingMessages.values()) {
+            if (outgoing.message.conversationId !== conversationID) continue;
+            discardedRows.add(outgoing.message.id);
+            this.forgetOutgoingMessage(outgoing);
+        }
+        if (!discardedRows.size) return;
+        this.messages = this.messages.filter(message => !discardedRows.has(message.id));
+        this.sendStatus = 'Undelivered messages to a group you are no longer in were discarded.';
+    }
+
+    private clearOutgoingMessages(): void {
+        this.pauseOutgoingMessages();
+        this.messages = this.messages.filter(message => this.outgoingMessages.get(message.clientMessageId)?.message.id !== message.id);
+        this.outgoingMessages.clear();
+        this.outgoingResumeAt = 0;
+        this.outgoingRejectionBackoff = 0;
+        this.sendStatus = '';
     }
 
     private restoreSelectedConversation(conversations: Conversation[]): void {

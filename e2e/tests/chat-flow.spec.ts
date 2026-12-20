@@ -6281,6 +6281,92 @@ test('pull refresh reloads the active Home view and Profile without reloading or
   }
 });
 
+test('recovers Home after a list failure and resends an interrupted message', async ({browser}) => {
+  const aliceEmail = uniqueEmail('recovery-alice');
+  const bobEmail = uniqueEmail('recovery-bob');
+  const aliceContext = await browser.newContext();
+  const bobContext = await browser.newContext();
+  const alice = await aliceContext.newPage();
+  const bob = await bobContext.newPage();
+  const body = 'Keep this text intact: café 🌿';
+  const sends: {connection: number; clientMessageId: unknown; body: unknown}[] = [];
+  let connectionCount = 0;
+  let failList = true;
+  const allowSocket = createDeferred();
+
+  try {
+    // Keep an automatic reconnect from masking a broken Retry action.
+    await alice.route('**/api/auth/ws-ticket', async route => {
+      if (route.request().method() === 'POST') await allowSocket.promise;
+      await route.continue();
+    });
+    await alice.route('**/api/chat/conversations', async route => {
+      if (failList && route.request().method() === 'GET') {
+        await route.fulfill({status: 503, headers: {'Access-Control-Allow-Origin': chatBase}, json: {error: 'Chats temporarily unavailable'}});
+      } else {
+        await route.continue();
+      }
+    });
+    await alice.routeWebSocket('**/ws/v4?ticket=*', socket => {
+      const connection = ++connectionCount;
+      const server = socket.connectToServer();
+      socket.onMessage(frame => {
+        if (typeof frame === 'string') {
+          let command: unknown;
+          try { command = JSON.parse(frame); } catch { /* Forward non-JSON frames. */ }
+          if (isRecord(command) && command.type === 'message.send' && isRecord(command.payload)) {
+            sends.push({connection, clientMessageId: command.payload.client_message_id, body: command.payload.body});
+            if (sends.length === 1) {
+              // Drop this command before forwarding it to the server.
+              void socket.close({code: 1011, reason: 'Interrupted send'});
+              return;
+            }
+          }
+        }
+        server.send(frame);
+      });
+    });
+    await register(alice, aliceEmail, 'Recovery Alice');
+    await register(bob, bobEmail, 'Recovery Bob');
+    await waitForLiveConnection(bob);
+
+    const listError = alice.getByRole('alert').filter({hasText: 'Could not load chats.'});
+    await expect(listError).toBeVisible();
+    failList = false;
+    await listError.getByRole('button', {name: 'Retry', exact: true}).click();
+    await expect(alice.getByText('No conversations yet.', {exact: true})).toBeVisible();
+    allowSocket.resolve();
+    await waitForLiveConnection(alice);
+    await expect(listError).toBeHidden();
+
+    await alice.getByPlaceholder('Name or email').fill(bobEmail);
+    await alice.getByRole('button', {name: 'Start a conversation with Recovery Bob', exact: true}).click();
+    await bob.getByPlaceholder('Name or email').fill(aliceEmail);
+    await bob.getByRole('button', {name: 'Start a conversation with Recovery Alice', exact: true}).click();
+    await expect(bob.getByPlaceholder('Write a message…')).toBeEnabled();
+    await alice.getByPlaceholder('Write a message…').fill(body);
+    await alice.getByRole('button', {name: 'Send message', exact: true}).click();
+
+    await expect.poll(() => sends.length, {timeout: 10_000}).toBe(2);
+    const [first, retry] = sends;
+    expect(first.clientMessageId).toBeTruthy();
+    expect(retry.connection).toBeGreaterThan(first.connection);
+    expect(retry.clientMessageId).toBe(first.clientMessageId);
+    expect([first.body, retry.body]).toEqual([body, body]);
+
+    const received = bob.getByRole('region', {name: 'Message history'}).getByText(body, {exact: true});
+    await expect(received).toBeVisible();
+    await expect(received).toHaveCount(1);
+    await reloadSession(alice);
+    const persisted = alice.getByRole('region', {name: 'Message history'}).getByText(body, {exact: true});
+    await expect(persisted).toBeVisible();
+    await expect(persisted).toHaveCount(1);
+  } finally {
+    allowSocket.resolve();
+    await Promise.all([aliceContext.close(), bobContext.close()]);
+  }
+});
+
 test('replays a message sent while the recipient is offline', async ({ browser }) => {
   const aliceEmail = uniqueEmail('offline-alice');
   const bobEmail = uniqueEmail('offline-bob');
