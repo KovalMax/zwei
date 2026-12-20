@@ -186,6 +186,12 @@ func main() {
 	})
 	outbox := postgresinfra.NewOutboxRepository(db)
 	startBackground(func() { consumeConversationEvents(ctx, outbox, hub) })
+	pushMaintenance := postgresinfra.NewMessagePushOutbox(db, nil)
+	startBackground(func() {
+		messagepush.RunMaintenance(ctx, pushMaintenance, func(task string) {
+			logger.Warn("message push outbox maintenance failed", "task", task)
+		})
+	})
 	if pushDispatcher != nil {
 		startBackground(func() { consumeMessagePushIntents(ctx, pushDispatcher, logger) })
 	}
@@ -298,39 +304,31 @@ func pushCodecFromEnvironment() (*pushcrypto.Codec, error) {
 }
 
 func consumeMessagePushIntents(ctx context.Context, dispatcher *messagepush.Dispatcher, logger *slog.Logger) {
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			workCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			err := dispatcher.Process(workCtx, 4)
-			cancel()
-			if err != nil && ctx.Err() == nil {
-				var diagnostic *messagepush.DiagnosticError
-				if errors.As(err, &diagnostic) {
-					reason := "internal"
-					switch diagnostic.Reason {
-					case "resolve_failed", "presence_failed", "provider_failed", "internal":
-						reason = diagnostic.Reason
-					}
-					if reason == "provider_failed" && diagnostic.HTTPStatus >= 100 && diagnostic.HTTPStatus <= 599 {
-						if messagepush.IsAppleProviderCode(diagnostic.ProviderCode) {
-							logger.Warn("message push batch failed", "reason", reason, "http_status", diagnostic.HTTPStatus, "provider_code", diagnostic.ProviderCode)
-						} else {
-							logger.Warn("message push batch failed", "reason", reason, "http_status", diagnostic.HTTPStatus)
-						}
-					} else {
-						logger.Warn("message push batch failed", "reason", reason)
-					}
-				} else {
-					logger.Warn("message push batch failed", "reason", "internal")
-				}
+	// Each failure reason gets a bounded warning rate during a backlog.
+	lastWarning := make(map[string]time.Time)
+	dispatcher.Run(ctx, 500*time.Millisecond, func(err error) {
+		reason := "internal"
+		var diagnostic *messagepush.DiagnosticError
+		if errors.As(err, &diagnostic) {
+			switch diagnostic.Reason {
+			case "resolve_failed", "presence_failed", "provider_failed", "claim_lost":
+				reason = diagnostic.Reason
 			}
 		}
-	}
+		now := time.Now()
+		if now.Sub(lastWarning[reason]) < time.Minute {
+			return
+		}
+		lastWarning[reason] = now
+		attrs := []any{"reason", reason}
+		if reason == "provider_failed" && diagnostic.HTTPStatus >= 100 && diagnostic.HTTPStatus <= 599 {
+			attrs = append(attrs, "http_status", diagnostic.HTTPStatus)
+			if messagepush.IsAppleProviderCode(diagnostic.ProviderCode) {
+				attrs = append(attrs, "provider_code", diagnostic.ProviderCode)
+			}
+		}
+		logger.Warn("message push batch failed", attrs...)
+	})
 }
 
 type conversationEventOutbox interface {
