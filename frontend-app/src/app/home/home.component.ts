@@ -1,6 +1,7 @@
 import {ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, HostListener, Inject, OnDestroy, OnInit, Optional, QueryList, ViewChild, ViewChildren} from '@angular/core';
 import {MatTooltip} from '@angular/material/tooltip';
 import {WorkspaceSection} from './workspace-navigation.component';
+import {CallHistoryService, CallRecord, mergeTimeline} from './call-history.service';
 import {unreadBoundary} from './timeline';
 import {applyChatAppearance} from '../shared/browser-preferences';
 import {BehaviorSubject, finalize, fromEvent, map, merge, Observable, Subscription, timeout, timer} from 'rxjs';
@@ -80,8 +81,8 @@ export const COMPOSER_EMOJIS = [
     changeDetection: ChangeDetectionStrategy.OnPush,
     selector: 'app-home',
     templateUrl: './home.component.html',
-    styleUrls: ['./home.component.css'],
-    providers: [DataProviderService, CallFacade, GroupCallFacade, HomeNotificationService, HomeGroupAccessFacade],
+    styleUrls: ['./home.component.css', './call-history.css'],
+    providers: [DataProviderService, CallFacade, GroupCallFacade, HomeNotificationService, HomeGroupAccessFacade, CallHistoryService],
 })
 export class HomeComponent implements OnInit, OnDestroy {
     public giphyEnabled = false;
@@ -148,7 +149,9 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     public changeSection(section: WorkspaceSection): void {
         if (section === this.section) return;
+        if (this.section === 'calls') this.navigationIntentVersion++;
         this.section = section;
+        if (this.callHistory) this.callHistory.open(this.callHistory.recent, section === 'calls' ? 'all' : undefined);
         if (section === 'me') this.profileOpened = true;
         if (this.searchQuery) {
             this.searchQuery = '';
@@ -328,7 +331,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     @ViewChildren('archiveActionTooltipRef') private archiveActionTooltips?: QueryList<MatTooltip>;
     @ViewChild(GroupMemberListComponent) private groupMemberList?: GroupMemberListComponent;
 
-    constructor(private conversationService: ConversationService, private authService: AuthService, private changeDetector: ChangeDetectorRef, private dataProvider: DataProviderService, public call: CallFacade, groupAccess: HomeGroupAccessFacade, @Optional() @Inject(HomeNotificationService) private readonly notifications?: HomeNotificationService, @Optional() @Inject(GroupCallFacade) public groupCall?: GroupCallFacade, @Optional() @Inject(PwaService) private readonly pwa?: PwaService, @Optional() private readonly giphySearch?: GiphySearchService, @Optional() @Inject(PushClickService) private readonly pushClicks?: PushClickService) {
+    constructor(private conversationService: ConversationService, private authService: AuthService, private changeDetector: ChangeDetectorRef, private dataProvider: DataProviderService, public call: CallFacade, groupAccess: HomeGroupAccessFacade, @Optional() @Inject(HomeNotificationService) private readonly notifications?: HomeNotificationService, @Optional() @Inject(GroupCallFacade) public groupCall?: GroupCallFacade, @Optional() @Inject(PwaService) private readonly pwa?: PwaService, @Optional() private readonly giphySearch?: GiphySearchService, @Optional() @Inject(PushClickService) private readonly pushClicks?: PushClickService, @Optional() public readonly callHistory?: CallHistoryService) {
         this.groupAccess = groupAccess;
         this.groupAccessSubscription.add(this.groupAccess.outcomes$.subscribe(outcome => this.handleGroupAccessOutcome(outcome)));
         this.unreadBadgeSubscription.add(this.conversations.subscribe(conversations => this.pwa?.setUnreadCount(conversations.reduce((total, conversation) => total + conversation.unreadCount, 0))));
@@ -928,6 +931,29 @@ export class HomeComponent implements OnInit, OnDestroy {
     public messageDateLabel(message: Message): string { return messageDateLabel(message.createdAt); }
     public messageDateTimeLabel(message: Message): string { return messageDateTimeLabel(message.createdAt); }
     public get visibleMessages(): Message[] { return this.messages.filter(message => message.contentType !== 'sticker'); }
+    public get timeline() { return mergeTimeline(this.visibleMessages, this.callHistory?.thread.items() ?? []); }
+
+    public openPastCall(row: CallRecord, video?: boolean): void {
+        const history = this.callHistory;
+        if (!history || (video !== undefined && this.callEntryDisabled)) return;
+        const intent = ++this.navigationIntentVersion;
+        const current = () => intent === this.navigationIntentVersion && this.section === 'calls';
+        history.unavailable.set(false);
+        this.socketSubscriptions.add(this.conversationService.callTarget(row.conversationID, row.group).subscribe({
+            next: conversation => {
+                if (!current()) return;
+                if (conversation.id !== row.conversationID || (conversation.kind === 'group') !== row.group || row.expiry <= Date.now()) {
+                    history.unavailable.set(true);
+                    return;
+                }
+                this.selectConversation(conversation);
+                if (video === undefined || this.callEntryDisabled) return;
+                if (row.group) this.startGroupCall(video);
+                else this.startCall(video);
+            },
+            error: () => { if (current()) history.unavailable.set(true); },
+        }));
+    }
     public get onlyLegacyStickersHidden(): boolean { return this.messages.length > 0 && this.visibleMessages.length === 0; }
     public messageSegments(message: Message) { return messageTextSegments(message.body, message.mentions); }
     public messageDisplaySegments(message: Message): MessageDisplaySegment[] {
@@ -1653,6 +1679,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.isCreatingGroup = false;
         if (selectedConversation.kind === 'group') this.groupName = selectedConversation.name;
         this.selectedConversation = selectedConversation;
+        if (this.callHistory) this.callHistory.open(this.callHistory.thread, conversation.id);
         this.preserveHistoryScroll = undefined;
         this.historyLoadError = false;
         this.historyPullRefreshing = false;
@@ -1702,6 +1729,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.historyLoadError = false;
         this.historyPullError = false;
         this.selectedConversation = undefined;
+        this.callHistory?.thread.reset();
         this.notifications?.setSelectedConversationID?.(undefined);
         this.messages = [];
         this.historyCursor = undefined;

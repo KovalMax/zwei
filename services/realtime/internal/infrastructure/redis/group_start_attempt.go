@@ -56,7 +56,11 @@ func (c *PresenceCoordinator) StartPreparedGroupRoom(ctx context.Context, room a
 	now := time.Now().UTC()
 	expires := now.Add(groupRoomActiveTTL)
 	ringExpires := now.Add(groupRoomRingingTTL)
-	result, err := c.client.Eval(ctx, startPreparedGroupRoomScript, []string{groupRoomKey(room.ID), groupRoomConversationKey(room.ConversationID), groupRoomUserKey(owner.UserID), groupRoomExpiryKey, groupStartAttemptKey(attemptID), groupStartConnectionKey(owner)}, room.ID.String(), room.ConversationID.String(), room.MembershipRevision, room.Generation, owner.UserID.String(), owner.DeviceID, owner.ConnectionID, room.SupportRef.String(), expires.Format(time.RFC3339Nano), expires.UnixMilli(), int((groupRoomActiveTTL + groupRoomEndedTTL).Seconds()), int(groupRoomRingingTTL.Seconds()), admissionToken, int((groupRoomActiveTTL + groupRoomEndedTTL).Seconds()), ringExpires.Format(time.RFC3339Nano)).Slice()
+	audience, err := encodeAudience(room.Audience)
+	if err != nil {
+		return application.GroupRoom{}, err
+	}
+	result, err := c.client.Eval(ctx, startPreparedGroupRoomScript, []string{groupRoomKey(room.ID), groupRoomConversationKey(room.ConversationID), groupRoomUserKey(owner.UserID), groupRoomExpiryKey, groupStartAttemptKey(attemptID), groupStartConnectionKey(owner)}, room.ID.String(), room.ConversationID.String(), room.MembershipRevision, room.Generation, owner.UserID.String(), owner.DeviceID, owner.ConnectionID, room.SupportRef.String(), expires.Format(time.RFC3339Nano), expires.UnixMilli(), int((groupRoomActiveTTL + groupRoomEndedTTL).Seconds()), int(groupRoomRingingTTL.Seconds()), admissionToken, int((groupRoomActiveTTL + groupRoomEndedTTL).Seconds()), ringExpires.Format(time.RFC3339Nano), audience).Slice()
 	if err != nil {
 		return application.GroupRoom{}, err
 	}
@@ -112,7 +116,7 @@ redis.call('PEXPIREAT', KEYS[1], deadline); redis.call('ZADD', KEYS[2], deadline
 
 const disconnectGroupAttemptsScript = `for _, key in ipairs(redis.call('ZRANGE', KEYS[1], 0, -1)) do if redis.call('HGET', key, 'state') == 'prepared' then redis.call('HSET', key, 'state', 'cancelled') end end; redis.call('DEL', KEYS[1]); return 1`
 
-const startPreparedGroupRoomScript = `
+const startPreparedGroupRoomScript = historyLua + `
 if redis.call('HGET', KEYS[5], 'state') ~= 'prepared' or redis.call('HGET', KEYS[5], 'conversation') ~= ARGV[2] or redis.call('HGET', KEYS[5], 'user') ~= ARGV[5] or redis.call('HGET', KEYS[5], 'device') ~= ARGV[6] or redis.call('HGET', KEYS[5], 'connection') ~= ARGV[7] then return {3} end
 if ARGV[13] == '' or redis.call('GET', 'zwei:call:admission:' .. ARGV[5]) ~= ARGV[13] then return {4} end
 if redis.call('EXISTS', KEYS[1]) == 1 then return {6} end
@@ -126,9 +130,10 @@ redis.call('HSET', KEYS[1], 'conversation_id', ARGV[2], 'membership_revision', A
 -- A script error cannot roll back HSET. Keep a bounded fallback until the
 -- expiry sweeper can see this room, then retain it for terminal fan-out.
 redis.call('EXPIRE', KEYS[1], ARGV[11]); redis.call('ZADD', KEYS[4], ARGV[10], ARGV[1]); redis.call('PERSIST', KEYS[1])
+beginHistory(KEYS[1],ARGV[16],ARGV[1],ARGV[2],ARGV[5],true,ARGV[10])
 redis.call('HSET', KEYS[5], 'state', 'started', 'room', ARGV[1]); redis.call('ZREM', KEYS[6], KEYS[5]); redis.call('EXPIRE', KEYS[5], ARGV[14]); return {1, redis.call('HGETALL', KEYS[1])}`
 
-const cancelGroupStartScript = `
+const cancelGroupStartScript = historyLua + `
 local exists = redis.call('EXISTS', KEYS[1]) == 1
 local state = exists and redis.call('HGET', KEYS[1], 'state') or ''
 -- Missing state cannot prove that the caller possessed an issued permit, or
@@ -155,6 +160,7 @@ if status ~= 'ringing' and status ~= 'active' then return {'unknown', ''} end
 if redis.call('GET', KEYS[2]) ~= roomID then return {'unknown', ''} end
 if exists then redis.call('HSET', KEYS[1], 'state', 'cancelled') end
 local connections = redis.call('HGET', roomKey, 'connections') or ''
+finishHistory(roomKey,'cancelled',nowMS())
 local participants = cjson.decode(redis.call('HGET', roomKey, 'participants'))
 for _, p in ipairs(participants) do local k = 'zwei:group-call:user:' .. p.user_id; if redis.call('GET', k) == roomID then redis.call('DEL', k) end end
 local conversationKey = 'zwei:group-call:conversation:' .. ARGV[1]

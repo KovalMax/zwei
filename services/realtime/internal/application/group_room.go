@@ -21,18 +21,19 @@ var ErrGroupRoomFull = errors.New("group call is full (maximum 4 participants)")
 // GroupRoom is ephemeral signaling coordination state. PostgreSQL membership
 // remains authoritative and is checked by the transport before each command.
 type GroupRoom struct {
-	ID                 uuid.UUID          `json:"room_id"`
-	SupportRef         uuid.UUID          `json:"support_ref,omitzero"`
-	ConversationID     uuid.UUID          `json:"conversation_id"`
-	MembershipRevision int64              `json:"membership_revision"`
-	Generation         int64              `json:"generation"`
-	StateRevision      int64              `json:"state_revision"`
-	Status             string             `json:"status"`
-	ExpiresAt          time.Time          `json:"expires_at"`
-	RingExpiresAt      time.Time          `json:"ring_expires_at"`
-	Participants       []GroupParticipant `json:"participants"`
-	Presenter          *GroupParticipant  `json:"presenter,omitempty"`
-	ExpiryClaimToken   string             `json:"-"`
+	Audience           *InvitationAudience `json:"-"`
+	ID                 uuid.UUID           `json:"room_id"`
+	SupportRef         uuid.UUID           `json:"support_ref,omitzero"`
+	ConversationID     uuid.UUID           `json:"conversation_id"`
+	MembershipRevision int64               `json:"membership_revision"`
+	Generation         int64               `json:"generation"`
+	StateRevision      int64               `json:"state_revision"`
+	Status             string              `json:"status"`
+	ExpiresAt          time.Time           `json:"expires_at"`
+	RingExpiresAt      time.Time           `json:"ring_expires_at"`
+	Participants       []GroupParticipant  `json:"participants"`
+	Presenter          *GroupParticipant   `json:"presenter,omitempty"`
+	ExpiryClaimToken   string              `json:"-"`
 }
 
 // GroupParticipant binds membership to the opaque socket that joined the room.
