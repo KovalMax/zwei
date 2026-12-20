@@ -868,12 +868,12 @@ type stubDeliveryRepository struct {
 	marked    chan struct{}
 }
 
-func (r *stubDeliveryRepository) PendingIDs(context.Context, uuid.UUID, int) ([]uuid.UUID, error) {
+func (r *stubDeliveryRepository) PendingIDs(context.Context, uuid.UUID, messaging.PendingCursor, int) (messaging.PendingPage, error) {
 	ids := make([]uuid.UUID, len(r.pending))
 	for i, m := range r.pending {
 		ids[i] = m.ID
 	}
-	return ids, nil
+	return messaging.PendingPage{IDs: ids, Done: true}, nil
 }
 
 func (r *stubDeliveryRepository) AdmitPending(ctx context.Context, device, id uuid.UUID, try func(messaging.Message) bool) (bool, error) {
@@ -2132,11 +2132,11 @@ func (*blockedReplayRepository) AdmitPending(context.Context, uuid.UUID, uuid.UU
 	panic("no pending rows")
 }
 
-func (r *blockedReplayRepository) PendingIDs(ctx context.Context, _ uuid.UUID, _ int) ([]uuid.UUID, error) {
+func (r *blockedReplayRepository) PendingIDs(ctx context.Context, _ uuid.UUID, _ messaging.PendingCursor, _ int) (messaging.PendingPage, error) {
 	close(r.entered)
 	<-ctx.Done()
 	close(r.exited)
-	return nil, ctx.Err()
+	return messaging.PendingPage{}, ctx.Err()
 }
 
 func (*blockedReplayRepository) MarkDelivered(context.Context, uuid.UUID, []uuid.UUID) error {

@@ -154,7 +154,7 @@ type ConnectionBudget interface {
 
 type DeliveryRepository interface {
 	MessageVisibleTo(context.Context, uuid.UUID, []uuid.UUID) ([]uuid.UUID, error)
-	PendingIDs(context.Context, uuid.UUID, int) ([]uuid.UUID, error)
+	PendingIDs(context.Context, uuid.UUID, messaging.PendingCursor, int) (messaging.PendingPage, error)
 	AdmitPending(context.Context, uuid.UUID, uuid.UUID, func(messaging.Message) bool) (bool, error)
 	MarkDelivered(context.Context, uuid.UUID, []uuid.UUID) error
 }
@@ -2616,12 +2616,16 @@ func (h *Hub) replayPending(ctx context.Context, client Client) {
 	if err != nil {
 		return
 	}
-	for {
-		ids, err := h.delivery.PendingIDs(ctx, deviceID, 100)
-		if err != nil || len(ids) == 0 {
+	const batchSize = 100
+	var cursor messaging.PendingCursor
+	var pages, catchUpPages int
+	listedCandidates := false
+	for ctx.Err() == nil {
+		page, err := h.delivery.PendingIDs(ctx, deviceID, cursor, batchSize)
+		if err != nil || (!page.Done && page.Next == cursor) {
 			return
 		}
-		for _, id := range ids {
+		for _, id := range page.IDs {
 			attempt := func(try func(any, *time.Time) bool) (bool, error) {
 				attemptCtx, cancel := context.WithTimeout(ctx, messageVisibilityTimeout)
 				defer cancel()
@@ -2645,8 +2649,25 @@ func (h *Hub) replayPending(ctx context.Context, client Client) {
 				return
 			}
 		}
-		if len(ids) < 100 {
-			return
+		cursor = page.Next
+		if catchUpPages > 0 {
+			catchUpPages--
+			if page.Done || catchUpPages == 0 {
+				return
+			}
+			continue
+		}
+		pages++
+		listedCandidates = listedCandidates || len(page.IDs) > 0
+		if page.Done {
+			if pages == 1 || !listedCandidates {
+				return
+			}
+			// A send may commit behind the cursor even if listed candidates
+			// become ineligible. Check once from the start with a new bound
+			// and a budget from the first pass.
+			cursor = messaging.PendingCursor{}
+			catchUpPages = pages
 		}
 	}
 }
