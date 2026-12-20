@@ -12,9 +12,10 @@ import (
 )
 
 type projectionCutoffOutbox struct {
-	event     postgresinfra.ConversationCreatedEvent
-	released  int
-	processed int
+	event      postgresinfra.ConversationCreatedEvent
+	renewalErr error
+	released   int
+	processed  int
 }
 
 func (o *projectionCutoffOutbox) ClaimConversationCreated(context.Context, int) ([]postgresinfra.ConversationCreatedEvent, error) {
@@ -22,6 +23,10 @@ func (o *projectionCutoffOutbox) ClaimConversationCreated(context.Context, int) 
 		return nil, nil
 	}
 	return []postgresinfra.ConversationCreatedEvent{o.event}, nil
+}
+
+func (o *projectionCutoffOutbox) RenewClaim(_ context.Context, event postgresinfra.ConversationCreatedEvent) (bool, error) {
+	return o.renewalErr == nil && event.ID == o.event.ID && o.processed == 0, o.renewalErr
 }
 
 func (o *projectionCutoffOutbox) MarkProcessed(_ context.Context, event postgresinfra.ConversationCreatedEvent) error {
@@ -32,11 +37,13 @@ func (o *projectionCutoffOutbox) MarkProcessed(_ context.Context, event postgres
 	return nil
 }
 
-func (o *projectionCutoffOutbox) Release(_ context.Context, event postgresinfra.ConversationCreatedEvent) error {
-	if event.ID != o.event.ID {
-		return errors.New("wrong outbox event")
+func (o *projectionCutoffOutbox) Release(_ context.Context, events ...postgresinfra.ConversationCreatedEvent) error {
+	for _, event := range events {
+		if event.ID != o.event.ID {
+			return errors.New("wrong outbox event")
+		}
+		o.released++
 	}
-	o.released++
 	return nil
 }
 
@@ -94,5 +101,78 @@ func TestOutboxMarksProjectionAfterEphemeralTerminalCutoff(t *testing.T) {
 	processConversationEvents(context.Background(), outbox, hub)
 	if outbox.released != 1 || outbox.processed != 1 || coord.terminalAttempts != 1 || coord.projectionPublishes != 1 {
 		t.Fatalf("after cutoff: outbox=%+v terminal=%d projection=%d", outbox, coord.terminalAttempts, coord.projectionPublishes)
+	}
+}
+
+func TestConversationOutboxRenewalFailureReleasesClaim(t *testing.T) {
+	outbox := &projectionCutoffOutbox{
+		event:      postgresinfra.ConversationCreatedEvent{ID: uuid.New(), ConversationID: uuid.New()},
+		renewalErr: errors.New("renewal unavailable"),
+	}
+	project := conversationProjectionFunc(func(context.Context, uuid.UUID) error {
+		t.Error("projected an event after its claim renewal failed")
+		return nil
+	})
+	processConversationEvents(t.Context(), outbox, project)
+	if outbox.released != 1 || outbox.processed != 0 {
+		t.Fatalf("released = %d, processed = %d, want one release and zero acknowledgements", outbox.released, outbox.processed)
+	}
+}
+
+type releaseCancelOutbox struct {
+	projectionCutoffOutbox
+	events  []postgresinfra.ConversationCreatedEvent
+	release func(context.Context, ...postgresinfra.ConversationCreatedEvent) error
+}
+
+func (o *releaseCancelOutbox) ClaimConversationCreated(context.Context, int) ([]postgresinfra.ConversationCreatedEvent, error) {
+	return o.events, nil
+}
+
+func (o *releaseCancelOutbox) Release(ctx context.Context, events ...postgresinfra.ConversationCreatedEvent) error {
+	return o.release(ctx, events...)
+}
+
+func TestConversationOutboxRetriesInterruptedReleaseInShutdownBatch(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	events := []postgresinfra.ConversationCreatedEvent{{ID: uuid.New()}, {ID: uuid.New()}}
+	releases := 0
+	outbox := &releaseCancelOutbox{
+		projectionCutoffOutbox: projectionCutoffOutbox{renewalErr: errors.New("renewal unavailable")},
+		events:                 events,
+		release: func(ctx context.Context, batch ...postgresinfra.ConversationCreatedEvent) error {
+			releases++
+			if _, ok := ctx.Deadline(); !ok {
+				t.Error("release has no deadline")
+			}
+			if releases == 1 {
+				if len(batch) != 1 || batch[0].ID != events[0].ID {
+					t.Fatalf("normal release = %v, want the current event", batch)
+				}
+				cancel()
+				if err := ctx.Err(); err != context.Canceled {
+					t.Errorf("release context = %v after worker cancellation, want canceled", err)
+				}
+				return ctx.Err()
+			}
+			if err := ctx.Err(); err != nil || len(batch) != 2 || batch[0].ID != events[0].ID || batch[1].ID != events[1].ID {
+				t.Fatalf("shutdown release = %v, context error = %v, want both events and a live context", batch, err)
+			}
+			return nil
+		},
+	}
+	processConversationEvents(ctx, outbox, conversationProjectionFunc(func(context.Context, uuid.UUID) error {
+		t.Error("projected an event after its claim renewal failed")
+		return nil
+	}))
+	if releases != 2 {
+		t.Fatalf("release attempts = %d, want one interrupted attempt and one shutdown batch", releases)
+	}
+}
+
+func TestConversationOutboxLeaseCoversEventDeadline(t *testing.T) {
+	if conversationOutboxEventTimeout+conversationOutboxReleaseTimeout >= postgresinfra.ConversationOutboxClaimLease {
+		t.Fatalf("event timeout %s plus release grace %s must fit within claim lease %s", conversationOutboxEventTimeout, conversationOutboxReleaseTimeout, postgresinfra.ConversationOutboxClaimLease)
 	}
 }

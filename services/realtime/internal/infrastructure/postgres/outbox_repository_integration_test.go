@@ -80,6 +80,7 @@ func TestConversationOutboxClaimReleaseAndAcknowledge(t *testing.T) {
 	if claimed.ClaimToken == uuid.Nil {
 		t.Fatalf("claimed event = %#v", claimed)
 	}
+	stale := claimed
 	if err := repository.Release(ctx, claimed); err != nil {
 		t.Fatalf("release claim: %v", err)
 	}
@@ -88,8 +89,20 @@ func TestConversationOutboxClaimReleaseAndAcknowledge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reclaim: %v", err)
 	}
+	if renewed, err := repository.RenewClaim(ctx, stale); err != nil || renewed {
+		t.Fatalf("renew superseded claim = %t, %v, want false and no error", renewed, err)
+	}
+	if err := repository.MarkProcessed(ctx, stale); !errors.Is(err, ErrConversationOutboxClaimLost) {
+		t.Fatalf("acknowledge superseded claim = %v, want lost claim", err)
+	}
+	if err := repository.Release(ctx, stale); err != nil {
+		t.Fatalf("release superseded claim: %v", err)
+	}
 	if err := repository.MarkProcessed(ctx, claimed); err != nil {
 		t.Fatalf("acknowledge claim: %v", err)
+	}
+	if err := repository.MarkProcessed(ctx, claimed); !errors.Is(err, ErrConversationOutboxClaimLost) {
+		t.Fatalf("acknowledge processed event = %v, want lost claim", err)
 	}
 	if claimed, err := claimEvent(ctx, repository, conversationID); err == nil || claimed.ID != uuid.Nil {
 		t.Fatalf("claim after acknowledgement = %#v, %v", claimed, err)
