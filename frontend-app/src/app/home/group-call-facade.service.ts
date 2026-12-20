@@ -99,6 +99,15 @@ interface LocalPresentationCapture {
     stopPromise?: Promise<void>;
 }
 
+interface RemotePlayback {
+    readonly audio: HTMLAudioElement;
+    readonly source: HTMLAudioElement['srcObject'];
+    readonly generation: number;
+    routed: boolean;
+    blocked: boolean;
+    failedSwitchID?: string;
+}
+
 interface AudioOutputSink {
     setSinkId(deviceID: string): Promise<void>;
 }
@@ -177,10 +186,11 @@ export class GroupCallFacade implements OnDestroy {
     private controlStateUncertain = false;
     private lastAppliedStateRevision = -1;
     private deviceListener?: () => void;
-    private readonly remoteAudios = new Set<HTMLAudioElement>();
-    private readonly playbackRequestedAudios = new Set<HTMLAudioElement>();
+    private readonly remoteAudios = new Map<HTMLAudioElement, RemotePlayback>();
+    private outputRevision = 0;
     private presentationOperationQueue: Promise<void> = Promise.resolve();
     private inputOperationQueue: Promise<void> = Promise.resolve();
+    private outputOperationQueue: Promise<void> = Promise.resolve();
     private readonly pendingMicrophones = new Set<MediaStream>();
     public readonly state$ = this.stateSubject.asObservable();
 
@@ -363,31 +373,44 @@ export class GroupCallFacade implements OnDestroy {
     }
     /** Explicitly starts a rendered remote audio element after its stream is attached. */
     public playRemoteAudio(audio: HTMLAudioElement): void {
-        this.remoteAudios.add(audio);
-        if (this.playbackRequestedAudios.has(audio)) return;
-        this.playbackRequestedAudios.add(audio);
-        const selectedOutputID = this.state.selectedOutputID;
-        if (selectedOutputID) void this.applyOutputDevice(audio, selectedOutputID);
-        void this.tryPlayRemoteAudio(audio, this.generation);
+        const source = audio.srcObject;
+        const previous = this.remoteAudios.get(audio);
+        if (previous && previous.source === source && this.current(previous.generation)) return;
+        audio.autoplay = false;
+        audio.muted = true;
+        // A stable peer view can outlive its stream. Claim this attachment before
+        // queueing work so loadedmetadata and canplay share one playback attempt.
+        const peer = {audio, source, generation: this.generation, routed: false, blocked: false};
+        this.remoteAudios.set(audio, peer);
+        if (previous?.blocked) this.updatePlaybackBlocked();
+        if (source) this.routeRemoteAudio(peer);
     }
     public registerRemoteAudio(audio: HTMLAudioElement): void {
-        this.remoteAudios.add(audio);
         // Readiness events can run before Angular registers a recreated view.
         // Treat registration as a fresh attachment so the current srcObject gets
         // a playback attempt even if this element was touched before registration.
-        this.playbackRequestedAudios.delete(audio);
+        this.remoteAudios.delete(audio);
         this.playRemoteAudio(audio);
     }
     /** Releases an audio element when Angular removes its owning view. */
     public unregisterRemoteAudio(audio: HTMLAudioElement): void {
         if (!this.remoteAudios.delete(audio)) return;
-        this.playbackRequestedAudios.delete(audio);
+        audio.muted = true;
         audio.pause();
         audio.srcObject = null;
+        this.updatePlaybackBlocked();
     }
     public enableRemoteAudio(): void {
-        const generation = this.generation;
-        for (const audio of this.remoteAudios) void this.tryPlayRemoteAudio(audio, generation);
+        const retrySwitch = [...this.remoteAudios.values()].find(peer => this.ownsPlayback(peer) && peer.failedSwitchID !== undefined);
+        if (retrySwitch?.failedSwitchID !== undefined) {
+            void this.selectOutputDevice(retrySwitch.failedSwitchID);
+            return;
+        }
+        for (const peer of this.remoteAudios.values()) {
+            if (!peer.blocked) continue;
+            if (peer.routed) void this.tryPlayRemoteAudio(peer);
+            else this.routeRemoteAudio(peer, true);
+        }
     }
     public toggleMute(): void {
         const stream = this.state.localStream;
@@ -452,20 +475,56 @@ export class GroupCallFacade implements OnDestroy {
         }
     }
     /** Applies the selected output to every rendered remote peer, not just the first peer. */
-    public async selectOutputDevice(deviceID: string): Promise<void> {
-        const audios = [...this.remoteAudios];
-        if (!audios.length) {
-            this.setState({...this.state, selectedOutputID: deviceID, statusLabel: 'Speaker changed.'});
+    public selectOutputDevice(deviceID: string): Promise<void> {
+        const revision = ++this.outputRevision;
+        return this.queueOutputOperation(generation => this.selectOutputDeviceNow(deviceID, generation, revision));
+    }
+
+    private queueOutputOperation(operation: (generation: number) => Promise<void>): Promise<void> {
+        const generation = this.generation;
+        const queued = this.outputOperationQueue.then(() => {
+            if (this.current(generation)) return operation(generation);
+        });
+        this.outputOperationQueue = queued.catch(() => undefined);
+        return queued;
+    }
+
+    private async selectOutputDeviceNow(deviceID: string, generation: number, revision: number): Promise<void> {
+        const peers = [...this.remoteAudios.values()].filter(peer => this.ownsPlayback(peer));
+        const audios = peers.map(peer => peer.audio);
+        const sinks = audios.map(audio => this.outputSink(audio));
+        if (sinks.some(sink => !sink)) {
+            if (revision === this.outputRevision) this.outputFailed(peers, 'Speaker selection is not supported by this browser.', deviceID);
             return;
         }
-        const sinks = audios.map(audio => this.outputSink(audio));
-        if (sinks.some(sink => !sink)) { this.setState({...this.state, statusLabel: 'Speaker selection is not supported by this browser.'}); return; }
-        try {
-            await Promise.all(sinks.map(sink => sink?.setSinkId(deviceID)));
+        const previous = audios.map(audio => audio.sinkId ?? this.state.selectedOutputID ?? '');
+        const results = await Promise.allSettled(sinks.map(async sink => sink?.setSinkId(deviceID)));
+        if (!this.current(generation)) return;
+        if (results.every(result => result.status === 'fulfilled')) {
             this.setState({...this.state, selectedOutputID: deviceID, statusLabel: 'Speaker changed.'});
-        } catch {
-            this.setState({...this.state, statusLabel: 'The selected speaker is unavailable.'});
+            if (revision === this.outputRevision) {
+                for (const peer of peers) {
+                    if (!this.ownsPlayback(peer) || peer.routed) continue;
+                    peer.failedSwitchID = undefined;
+                    peer.routed = true;
+                    void this.tryPlayRemoteAudio(peer);
+                }
+            }
+            return;
         }
+        const restored = await Promise.allSettled(results.map(async (result, index) => {
+            if (result.status === 'fulfilled' && this.ownsPlayback(peers[index])) {
+                await sinks[index]?.setSinkId(previous[index]);
+            }
+        }));
+        if (!this.current(generation)) return;
+        restored.forEach((result, index) => {
+            const peer = peers[index];
+            if (result.status !== 'rejected' || !this.ownsPlayback(peer)) return;
+            peer.audio.muted = true;
+            peer.routed = false;
+        });
+        if (revision === this.outputRevision) this.outputFailed(peers, 'The selected speaker is unavailable.', deviceID);
     }
     public startPresentation(quality: GroupScreenQuality): Promise<void> {
         return this.enqueuePresentationOperation(() => this.startPresentationNow(quality));
@@ -1716,6 +1775,7 @@ export class GroupCallFacade implements OnDestroy {
         this.generation += 1;
         this.camera.reset();
         this.inputOperationQueue = Promise.resolve();
+        this.outputOperationQueue = Promise.resolve();
         this.presentationOperationQueue = Promise.resolve();
         if (this.presentationCapture) {
             this.presentationCapture.stopping = true;
@@ -1730,9 +1790,8 @@ export class GroupCallFacade implements OnDestroy {
         this.connections.clear(); this.failedPeers.clear(); this.uncertainPeers.clear(); this.remotePresentationReceivers.clear(); this.pendingSignals.clear(); this.mediaSenders.clear(); this.presentationSenders.clear(); this.presentationAudioSenders.clear(); this.stop(this.state.localStream); this.stop(this.state.presentation);
         if (this.deviceListener) navigator.mediaDevices?.removeEventListener?.('devicechange', this.deviceListener);
         this.deviceListener = undefined;
-        for (const audio of this.remoteAudios) { audio.pause(); audio.srcObject = null; }
+        for (const audio of this.remoteAudios.keys()) { audio.muted = true; audio.pause(); audio.srcObject = null; }
         this.remoteAudios.clear();
-        this.playbackRequestedAudios.clear();
         this.conversationID = undefined;
         this.selfID = undefined;
         this.setState({...idleState, phase: 'ended', conversationID: terminalConversationID, supportRef: supportRef || this.state.room?.support_ref || this.state.supportRef, statusLabel: label});
@@ -1883,7 +1942,27 @@ export class GroupCallFacade implements OnDestroy {
         if (this.dataProvider.ready) this.reconcileRejectedControl(control, true);
         else this.setControlReconciliationError(control);
     }
-    private beginGeneration(selfID: string, conversationID: string): number { this.stopObserverDiscovery(); window.clearTimeout(this.invitationTimer); this.invitationTimer = undefined; this.deferredIntent = undefined; window.clearTimeout(this.dismissTimer); this.dismissTimer = undefined; this.screenShareAudioEnabled = false; this.stopSyncLoop(); this.remotePresentationReceivers.clear(); this.pendingControl = undefined; this.pendingControlReconciliation = undefined; window.clearTimeout(this.controlSyncTimeout); this.controlSyncTimeout = undefined; this.lastAppliedStateRevision = -1; this.generation += 1; this.selfID = selfID; this.conversationID = conversationID; return this.generation; }
+    private beginGeneration(selfID: string, conversationID: string): number {
+        this.stopObserverDiscovery();
+        window.clearTimeout(this.invitationTimer);
+        this.invitationTimer = undefined;
+        this.deferredIntent = undefined;
+        window.clearTimeout(this.dismissTimer);
+        this.dismissTimer = undefined;
+        this.screenShareAudioEnabled = false;
+        this.stopSyncLoop();
+        this.remotePresentationReceivers.clear();
+        this.pendingControl = undefined;
+        this.pendingControlReconciliation = undefined;
+        window.clearTimeout(this.controlSyncTimeout);
+        this.controlSyncTimeout = undefined;
+        this.lastAppliedStateRevision = -1;
+        this.generation += 1;
+        this.outputOperationQueue = Promise.resolve();
+        this.selfID = selfID;
+        this.conversationID = conversationID;
+        return this.generation;
+    }
     private current(generation: number): boolean { return generation === this.generation; }
     private canStart(): boolean {
         if (this.startCancellations.size) {
@@ -1919,26 +1998,74 @@ export class GroupCallFacade implements OnDestroy {
         }
     }
     private stop(stream?: MediaStream): void { stream?.getTracks().forEach(track => track.stop()); }
-    private async tryPlayRemoteAudio(audio: HTMLAudioElement, generation: number): Promise<void> {
-        if (!this.current(generation)) return;
+    private ownsPlayback(peer: RemotePlayback): boolean {
+        return this.current(peer.generation) && this.remoteAudios.get(peer.audio) === peer
+            && !!peer.source && peer.audio.srcObject === peer.source;
+    }
+
+    private routeRemoteAudio(peer: RemotePlayback, retry = false): void {
+        const revision = this.outputRevision;
+        const current = () => this.ownsPlayback(peer) && revision === this.outputRevision;
+        void this.queueOutputOperation(async () => {
+            if (!current() || peer.routed || (peer.blocked && !retry)) return;
+            const selected = this.state.selectedOutputID ?? '';
+            if (selected || peer.audio.sinkId) {
+                const sink = this.outputSink(peer.audio);
+                if (!sink) {
+                    this.outputFailed([peer], 'Speaker selection is not supported by this browser.');
+                    return;
+                }
+                try {
+                    await sink.setSinkId(selected);
+                } catch {
+                    if (current()) this.outputFailed([peer], 'The selected speaker is unavailable.');
+                    return;
+                }
+            }
+            // A newer selection owns activation, even if its queue entry has not started yet.
+            if (!current()) return;
+            peer.routed = true;
+            void this.tryPlayRemoteAudio(peer);
+        });
+    }
+
+    private outputFailed(peers: RemotePlayback[], statusLabel: string, failedSwitchID?: string): void {
+        for (const peer of peers) {
+            if (!this.ownsPlayback(peer) || peer.routed) continue;
+            peer.blocked = true;
+            peer.failedSwitchID = failedSwitchID;
+        }
+        this.setState({...this.state, audioPlaybackBlocked: this.playbackBlocked(), statusLabel});
+    }
+
+    private playbackBlocked(): boolean {
+        return [...this.remoteAudios.values()].some(peer => peer.blocked && this.ownsPlayback(peer));
+    }
+
+    private updatePlaybackBlocked(): void {
+        const audioPlaybackBlocked = this.playbackBlocked();
+        if (audioPlaybackBlocked === this.state.audioPlaybackBlocked) return;
+        this.setState({...this.state, audioPlaybackBlocked, statusLabel: audioPlaybackBlocked
+            ? 'Group audio connected. Enable sound to hear the call.' : 'Group audio connected.'});
+    }
+
+    private async tryPlayRemoteAudio(peer: RemotePlayback): Promise<void> {
+        if (!this.ownsPlayback(peer) || !peer.routed) return;
+        const audio = peer.audio;
         try {
-            audio.autoplay = true;
             audio.muted = false;
             audio.volume = 1;
             await audio.play();
-            if (this.current(generation) && this.state.audioPlaybackBlocked) this.setState({...this.state, audioPlaybackBlocked: false, statusLabel: 'Group audio connected.'});
+            if (!this.ownsPlayback(peer) || !peer.routed) return;
+            peer.blocked = false;
         } catch (error: unknown) {
-            if (!this.current(generation) || !(error instanceof DOMException) || error.name !== 'NotAllowedError') return;
-            this.setState({...this.state, audioPlaybackBlocked: true, statusLabel: 'Group audio connected. Enable sound to hear the call.'});
+            if (!this.ownsPlayback(peer) || !peer.routed || !(error instanceof DOMException) || error.name !== 'NotAllowedError') return;
+            peer.blocked = true;
         }
+        this.updatePlaybackBlocked();
     }
     private outputSink(audio: HTMLAudioElement): AudioOutputSink | undefined {
         return hasAudioOutputSink(audio) ? audio : undefined;
-    }
-    private async applyOutputDevice(audio: HTMLAudioElement, deviceID: string): Promise<void> {
-        const sink = this.outputSink(audio);
-        if (!sink) { this.setState({...this.state, statusLabel: 'Speaker selection is not supported by this browser.'}); return; }
-        try { await sink.setSinkId(deviceID); } catch { this.setState({...this.state, statusLabel: 'The selected speaker is unavailable.'}); }
     }
     private async replaceTrack(key: string, sender: RTCRtpSender, track: MediaStreamTrack | null, generation = this.generation, critical = false): Promise<void> {
         let timeout: number | undefined;

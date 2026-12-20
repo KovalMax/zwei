@@ -2,6 +2,7 @@ import {ComponentFixture, TestBed} from '@angular/core/testing';
 import {OverlayContainer} from '@angular/cdk/overlay';
 
 import {HeaderComponent} from './header.component';
+import {Profile} from '../../auth/profile.model';
 import {AppModule} from '../../app.module';
 import {AuthService} from '../../auth/auth.service';
 import {Router} from '@angular/router';
@@ -25,6 +26,28 @@ describe('HeaderComponent', () => {
     beforeEach(() => {
         fixture = TestBed.createComponent(HeaderComponent);
         component = fixture.componentInstance;
+    });
+
+    it('drops previous profiles on account change and ignores late responses after logout', () => {
+        const auth = TestBed.inject(AuthService);
+        const token = {access_token: 'a', token_type: 'Bearer', expires_in: 60};
+        const first = new Subject<Profile>();
+        const second = new Subject<Profile>();
+        vi.spyOn(auth, 'profile').mockReturnValueOnce(first).mockReturnValue(second);
+        fixture.detectChanges();
+        auth.token.next(token);
+        const profile = {id: 'a', email: 'a@example.test', display_name: 'A', retention_period: '', auto_load_approved_media: false};
+        first.next(profile);
+        expect(component.profile?.id).toBe('a');
+        auth.token.next({...token, access_token: 'b'});
+        expect(component.profile).toBeUndefined();
+        second.next({...profile, id: 'b'});
+        first.next(profile);
+        expect(component.profile?.id).toBe('b');
+        auth.token.next(null);
+        second.next(profile);
+        expect(component.profile).toBeUndefined();
+        expect(first.observed || second.observed).toBe(false);
     });
 
     it('should create', () => {

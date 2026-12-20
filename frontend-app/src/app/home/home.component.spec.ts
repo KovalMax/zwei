@@ -763,6 +763,87 @@ describe('HomeComponent', () => {
         home.ngOnDestroy();
     });
 
+    it('releases pending profile, policy and paginated history on every Home teardown', () => {
+        for (let cycle = 0; cycle < 3; cycle++) {
+            const profile = new Subject<Profile>();
+            const policy = new Subject<{giphy_enabled: boolean}>();
+            const page = new Subject<{messages: Message[]; nextCursor: string}>();
+            const history = vi.fn().mockReturnValueOnce(page).mockReturnValue(EMPTY);
+            const intents = new Subject<PushClickIntent>();
+            const current = conversation('current');
+            const notifications = {setUserID: vi.fn(), setAlertMode: vi.fn()};
+            const home = createHomeComponent({history, list: () => of([current])} as unknown as ConversationService,
+                {profile: () => profile, mediaPolicy: () => policy} as unknown as AuthService,
+                {markForCheck: vi.fn()} as unknown as ChangeDetectorRef,
+                {getObservable: () => EMPTY, connectionStateChanges: EMPTY, close: vi.fn()} as unknown as DataProviderService,
+                {state$: EMPTY, state: {phase: 'idle'}, close: vi.fn()} as unknown as CallFacade,
+                notifications as unknown as HomeNotificationService, undefined, undefined, undefined, {intents} as unknown as PushClickService);
+            localStorage.removeItem('zwei_selected_conversation');
+            home.ngOnInit();
+            intents.next({kind: 'message', conversationID: current.id, messageID: 'older'});
+            expect([profile.observed, policy.observed, page.observed]).toEqual([true, true, true]);
+            home.ngOnDestroy();
+            profile.next({id: 'late'} as Profile);
+            policy.next({giphy_enabled: true});
+            page.next({messages: [], nextCursor: 'next'});
+            expect(notifications.setAlertMode).not.toHaveBeenCalled();
+            expect(history).toHaveBeenCalledOnce();
+            expect([profile.observed, policy.observed, page.observed, intents.observed]).toEqual([false, false, false, false]);
+        }
+    });
+
+    it.each(['format', 'type', 'compose'])('keeps the original thread when a draft-only %s supersedes a push lookup', edit => {
+        const intents = new Subject<PushClickIntent>();
+        const {home, snapshot, getGroup} = pushIntentHome(intents);
+        const group = new Subject<GroupConversation>();
+        getGroup.mockReturnValue(group);
+        home.conversations.next([snapshot]);
+        (home as unknown as {initialConversationLoadState: string}).initialConversationLoadState = 'ready';
+        home.selectConversation(snapshot);
+        home.socketReady = true;
+        home.draft = 'keep this';
+        home.onDraftChange();
+        intents.next({kind: 'message', conversationID: 'late', messageID: 'target'});
+        expect(group.observed).toBe(true);
+        if (edit === 'format') {
+            const input = document.createElement('textarea');
+            input.value = home.draft;
+            input.select();
+            home.applyFormat('bold', input);
+        } else if (edit === 'type') {
+            home.draft += '!';
+            home.onDraftChange();
+        } else home.onDraftCompositionStart();
+        group.next(groupConversation('late'));
+        expect(home.selectedConversation?.id).toBe(snapshot.id);
+        expect(home.draft).toBe(edit === 'format' ? '**keep this**' : edit === 'type' ? 'keep this!' : 'keep this');
+        home.ngOnDestroy();
+    });
+
+    it.each(['group', 'direct'])('keeps manual selection and draft after a delayed %s push lookup', kind => {
+        const intents = new Subject<PushClickIntent>();
+        const group = new Subject<GroupConversation>();
+        const direct = new Subject<Conversation[]>();
+        const current = conversation('current');
+        const service = {getGroup: () => group, listDirect: () => direct, list: () => of([current])} as unknown as ConversationService;
+        const home = createHomeComponent(service, {} as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef,
+            {send: vi.fn(), close: vi.fn()} as unknown as DataProviderService,
+            {state: {phase: 'idle'}, close: vi.fn()} as unknown as CallFacade, undefined, undefined, undefined, undefined, {intents} as unknown as PushClickService);
+        home.conversations.next([current]);
+        (home as unknown as {initialConversationLoadState: string}).initialConversationLoadState = 'ready';
+        intents.next({kind: 'message', conversationID: 'late', messageID: 'target'});
+        if (kind === 'direct') group.error(new GroupProjectionNotFoundError());
+        expect(kind === 'direct' ? direct.observed : group.observed).toBe(true);
+        home.selectConversation(current);
+        home.draft = 'keep this';
+        if (kind === 'direct') direct.next([conversation('late')]);
+        else group.next(groupConversation('late'));
+        expect(home.archiveMode).toBe('active');
+        expect(home.selectedConversation?.id).toBe(current.id);
+        expect(home.draft).toBe('keep this');
+        home.ngOnDestroy();
+    });
+
     it('ignores a late archived-direct fallback after a newer push intent', () => {
         const intents = new Subject<PushClickIntent>();
         const fallback = new Subject<Conversation[]>();

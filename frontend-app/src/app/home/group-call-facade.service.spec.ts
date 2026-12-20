@@ -3949,7 +3949,8 @@ describe('GroupCallFacade', () => {
 
     it('keeps the group call active and exposes sound recovery when autoplay is blocked', async () => {
         await facade.start('group-1', 'self-1');
-        const audio = { autoplay: false, muted: true, volume: 0, pause: vi.fn().mockName('pause'), play: vi.fn().mockName('play').mockRejectedValue(new DOMException('blocked', 'NotAllowedError')) } as unknown as HTMLAudioElement;
+        const audio = remoteAudio();
+        vi.mocked(audio.play).mockRejectedValue(new DOMException('blocked', 'NotAllowedError'));
 
         facade.playRemoteAudio(audio);
         await flush();
@@ -3963,6 +3964,147 @@ describe('GroupCallFacade', () => {
 
         expect(facade.state.audioPlaybackBlocked).toBe(false);
         expect(vi.mocked(send).mock.calls.some(([event]) => event.type === 'group.call.end')).toBe(false);
+    });
+
+    it('keeps new audio silent through preferred routing and a queued speaker switch', async () => {
+        await facade.selectOutputDevice('preferred');
+        const audio = remoteAudio();
+        let preferred = () => {};
+        let switched = () => {};
+        audio.setSinkId.mockImplementationOnce(() => new Promise<void>(resolve => { preferred = resolve; }))
+            .mockImplementationOnce(() => new Promise<void>(resolve => { switched = resolve; }));
+        facade.registerRemoteAudio(audio);
+        await vi.waitFor(() => expect(audio.setSinkId).toHaveBeenCalledWith('preferred'));
+        const change = facade.selectOutputDevice('latest');
+        facade.enableRemoteAudio();
+        expect(audio.muted).toBe(true);
+        expect(audio.play).not.toHaveBeenCalled();
+        preferred();
+        await vi.waitFor(() => expect(audio.setSinkId).toHaveBeenCalledWith('latest'));
+        expect(audio.muted).toBe(true);
+        expect(audio.play).not.toHaveBeenCalled();
+        switched();
+        await change;
+        await vi.waitFor(() => expect(audio.play).toHaveBeenCalledOnce());
+        expect(audio.muted).toBe(false);
+    });
+
+    it('does not fall back to default playback when a queued switch fails on a newly attached peer', async () => {
+        const audio = remoteAudio();
+        audio.setSinkId.mockRejectedValueOnce(new Error('missing'));
+        const change = facade.selectOutputDevice('missing');
+        facade.registerRemoteAudio(audio);
+        await change;
+        await flush();
+        expect(audio.play).not.toHaveBeenCalled();
+        expect(audio.muted).toBe(true);
+        expect(facade.state.audioPlaybackBlocked).toBe(true);
+        facade.enableRemoteAudio();
+        await vi.waitFor(() => expect(audio.play).toHaveBeenCalledOnce());
+        expect(audio.setSinkId).toHaveBeenCalledTimes(2);
+        expect(facade.state.selectedOutputID).toBe('missing');
+    });
+
+    it('does not let a previous generation’s pending speaker block a new call', async () => {
+        await facade.selectOutputDevice('old');
+        const old = remoteAudio();
+        let finish = () => {};
+        old.setSinkId.mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+        facade.registerRemoteAudio(old);
+        await vi.waitFor(() => expect(old.setSinkId).toHaveBeenCalled());
+        await facade.start('group-1', 'self-1');
+        const current = remoteAudio();
+        facade.registerRemoteAudio(current);
+        try {
+            await vi.waitFor(() => expect(current.play).toHaveBeenCalledOnce());
+        } finally {
+            finish();
+        }
+        await flush();
+        expect(old.play).not.toHaveBeenCalled();
+    });
+
+    it.each(['enable', 'select'])('keeps failed preferred routing silent until a successful %s retry', async retry => {
+        await facade.selectOutputDevice('preferred');
+        const audio = remoteAudio();
+        audio.setSinkId.mockRejectedValueOnce(new Error('missing'));
+        facade.registerRemoteAudio(audio);
+        await vi.waitFor(() => expect(facade.state.statusLabel).toContain('unavailable'));
+        expect(audio.muted).toBe(true);
+        expect(audio.play).not.toHaveBeenCalled();
+        expect(facade.state.audioPlaybackBlocked).toBe(true);
+        if (retry === 'enable') facade.enableRemoteAudio();
+        else await facade.selectOutputDevice('');
+        await vi.waitFor(() => expect(audio.play).toHaveBeenCalledOnce());
+        expect(audio.setSinkId).toHaveBeenLastCalledWith(retry === 'enable' ? 'preferred' : '');
+        expect(audio.muted).toBe(false);
+        expect(facade.state.audioPlaybackBlocked).toBe(false);
+    });
+
+    it('does not play a released sink after a late routing success', async () => {
+        await facade.selectOutputDevice('preferred');
+        const audio = remoteAudio();
+        let finish = () => {};
+        audio.setSinkId.mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+        facade.registerRemoteAudio(audio);
+        await vi.waitFor(() => expect(audio.setSinkId).toHaveBeenCalled());
+        facade.close();
+        finish();
+        await flush();
+        expect(audio.play).not.toHaveBeenCalled();
+        expect(audio.muted).toBe(true);
+        expect(audio.srcObject).toBeNull();
+    });
+
+    it('restores actual peer routing after a partial speaker failure', async () => {
+        const first = remoteAudio();
+        const second = remoteAudio();
+        let route = '';
+        first.setSinkId.mockImplementation(async (id: string) => { route = id; });
+        facade.playRemoteAudio(first);
+        facade.playRemoteAudio(second);
+        await facade.selectOutputDevice('previous');
+        second.setSinkId.mockRejectedValueOnce(new Error('unavailable'));
+        await facade.selectOutputDevice('missing');
+        expect(route).toBe('previous');
+        expect(facade.state.selectedOutputID).toBe('previous');
+        expect(facade.state.statusLabel).toContain('unavailable');
+    });
+
+    it.each(['resolve', 'reject'])('ignores late speaker %s during a new call', async outcome => {
+        const audio = remoteAudio();
+        let settle = () => {};
+        audio.setSinkId.mockReturnValue(new Promise<void>((resolve, reject) => {
+            settle = () => outcome === 'resolve' ? resolve() : reject(new Error('old'));
+        }));
+        facade.playRemoteAudio(audio);
+        const change = facade.selectOutputDevice('old');
+        await vi.waitFor(() => expect(audio.setSinkId).toHaveBeenCalledWith('old'));
+        await facade.start('group-1', 'self-1');
+        const state = facade.state;
+        settle();
+        await change;
+        expect(facade.state).toEqual(state);
+    });
+
+    it('releases recreated peer views and ignores their delayed automatic speaker failures', async () => {
+        await facade.selectOutputDevice('preferred');
+        for (let cycle = 0; cycle < 3; cycle++) {
+            const audio = remoteAudio();
+            audio.srcObject = new MediaStream();
+            let fail = () => {};
+            audio.setSinkId.mockReturnValue(new Promise<void>((_, reject) => {
+                fail = () => reject(new Error('detached'));
+            }));
+            facade.registerRemoteAudio(audio);
+            await vi.waitFor(() => expect(audio.setSinkId).toHaveBeenCalledWith('preferred'));
+            facade.unregisterRemoteAudio(audio);
+            fail();
+            await flush();
+            expect(audio.srcObject).toBeNull();
+            expect(audio.pause).toHaveBeenCalledOnce();
+            expect(facade.state.statusLabel).toBe('Speaker changed.');
+        }
     });
 
     it('applies a selected speaker to every rendered remote peer audio element', async () => {
@@ -3986,6 +4128,60 @@ describe('GroupCallFacade', () => {
         expect(firstPeerAudio.setSinkId).toHaveBeenCalledWith('');
         expect(secondPeerAudio.setSinkId).toHaveBeenCalledWith('');
         expect(facade.state.selectedOutputID).toBe('');
+    });
+
+    it('waits for a source and preferred routing, then plays once per stream despite repeated readiness events', async () => {
+        await facade.selectOutputDevice('preferred');
+        const audio = remoteAudio();
+        audio.srcObject = null;
+        facade.registerRemoteAudio(audio);
+        await flush();
+        expect(audio.play).not.toHaveBeenCalled();
+        expect(audio.muted).toBe(true);
+
+        let routed = () => {};
+        audio.setSinkId.mockImplementationOnce(() => new Promise<void>(resolve => { routed = resolve; }));
+        audio.srcObject = new MediaStream();
+        facade.playRemoteAudio(audio);
+        facade.playRemoteAudio(audio);
+        await vi.waitFor(() => expect(audio.setSinkId).toHaveBeenCalledWith('preferred'));
+        expect(audio.play).not.toHaveBeenCalled();
+        expect(audio.muted).toBe(true);
+        routed();
+        await vi.waitFor(() => expect(audio.play).toHaveBeenCalledOnce());
+        facade.playRemoteAudio(audio);
+        audio.srcObject = new MediaStream();
+        facade.playRemoteAudio(audio);
+        facade.playRemoteAudio(audio);
+        await vi.waitFor(() => expect(audio.play).toHaveBeenCalledTimes(2));
+        expect(audio.muted).toBe(false);
+        facade.unregisterRemoteAudio(audio);
+        expect(audio.srcObject).toBeNull();
+        expect(audio.pause).toHaveBeenCalledOnce();
+    });
+
+    it('ignores stale playback results after a stream replacement and teardown', async () => {
+        const audio = remoteAudio();
+        let rejectOld = () => {};
+        let rejectRemoved = () => {};
+        const blocked = new DOMException('blocked', 'NotAllowedError');
+        vi.mocked(audio.play)
+            .mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectOld = () => reject(blocked); }))
+            .mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectRemoved = () => reject(blocked); }));
+        facade.registerRemoteAudio(audio);
+        await vi.waitFor(() => expect(audio.play).toHaveBeenCalledOnce());
+        audio.srcObject = new MediaStream();
+        facade.playRemoteAudio(audio);
+        await vi.waitFor(() => expect(audio.play).toHaveBeenCalledTimes(2));
+        rejectOld();
+        await flush();
+        expect(facade.state.audioPlaybackBlocked).toBe(false);
+        facade.unregisterRemoteAudio(audio);
+        rejectRemoved();
+        await flush();
+        expect(facade.state.audioPlaybackBlocked).toBe(false);
+        expect(audio.muted).toBe(true);
+        expect(audio.srcObject).toBeNull();
     });
 
     it('registers each rendered audio once and releases it when its view is destroyed', async () => {
@@ -4106,6 +4302,7 @@ function remoteAudio(): HTMLAudioElement & {
     setSinkId: Mock;
 } {
     return {
+        srcObject: new MediaStream(),
         autoplay: false,
         muted: true,
         volume: 0,
