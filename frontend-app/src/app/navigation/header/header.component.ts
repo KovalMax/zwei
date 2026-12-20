@@ -2,7 +2,7 @@ import {ChangeDetectorRef, Component, HostListener, OnDestroy, OnInit, ViewChild
 import {MatMenuTrigger} from '@angular/material/menu';
 import {AuthService, LogoutCookieUnclearedError} from '../../auth/auth.service';
 import {Router} from '@angular/router';
-import {Subscription} from 'rxjs';
+import {catchError, EMPTY, Subscription, switchMap} from 'rxjs';
 import {Profile} from '../../auth/profile.model';
 import {PwaService} from '../../pwa/pwa.service';
 import {PushEnrollmentService} from '../../pwa/push-enrollment.service';
@@ -32,22 +32,15 @@ export class HeaderComponent implements OnInit, OnDestroy {
     public ngOnInit(): void {
         this.isDarkTheme = window.localStorage.getItem(this.themeKey) !== 'light';
         this.applyTheme();
-        this.subscriptions.add(this.authService.token.subscribe(token => {
+        this.subscriptions.add(this.authService.token.pipe(switchMap(token => {
+            this.profile = undefined;
             this.isAuthenticated = !!token;
             this.pwa.setAuthenticated(this.isAuthenticated);
             this.changeDetector.markForCheck();
-        }));
-        this.subscriptions.add(this.authService.token.subscribe(token => {
-            if (token) this.subscriptions.add(this.authService.profile().subscribe({
-                next: profile => {
-                    this.profile = profile;
-                    this.changeDetector.markForCheck();
-                }
-            }));
-            else {
-                this.profile = undefined;
-                this.changeDetector.markForCheck();
-            }
+            return token ? this.authService.profile().pipe(catchError(() => EMPTY)) : EMPTY;
+        })).subscribe(profile => {
+            this.profile = profile;
+            this.changeDetector.markForCheck();
         }));
     }
 

@@ -5,7 +5,7 @@
         <div class="group-solo-prompt-actions"><button mat-stroked-button type="button" (click)="emit({type: 'stay'})">Stay in call</button><button mat-flat-button color="warn" type="button" (click)="emit({type: 'end'})">End call</button></div>
     </section>
     <ng-container *ngIf="callState.phase === 'active'">
-        <audio *ngFor="let peer of callState.peers; trackBy: trackPeer" groupRemoteAudio autoplay playsinline [srcObject]="peer.stream"></audio>
+        <audio *ngFor="let peer of callState.peers; trackBy: trackPeer" groupRemoteAudio [muted]="true" playsinline [srcObject]="peer.stream"></audio>
     </ng-container>
     <app-call-surface-frame *ngIf="callState.phase !== 'idle' && callState.phase !== 'left' && callState.phase !== 'ended' && callState.phase !== 'error' && !minimized" [collapsible]="ongoing" [screenSharing]="!!(callState.presentation || callState.remotePresentation)" collapseLabel="Minimize group call" frameClass="group-call-card group-call-panel group-call-panel-full" label="Group audio call" (collapse)="emit({type: 'collapse'})">
             <app-call-profile call-profile *ngIf="profile as groupProfile" [profile]="groupProfile"></app-call-profile>

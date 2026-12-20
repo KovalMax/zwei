@@ -1,5 +1,5 @@
 import {HttpClient} from '@angular/common/http';
-import {Injectable, OnDestroy, inject, signal} from '@angular/core';
+import {computed, Injectable, OnDestroy, inject, signal} from '@angular/core';
 import {Observable, Subscription, filter, fromEvent, merge, timer} from 'rxjs';
 import {HostService} from '../auth/host.service';
 import {backgrounds, bubbleColors} from './browser-preferences';
@@ -21,7 +21,9 @@ export class IdentityService implements OnDestroy {
     private readonly subs = new Subscription();
     private revision = 0;
     readonly value = signal<Identity | undefined>(undefined);
-    readonly failed = signal(false);
+    private readonly loadFailed = signal(false);
+    private readonly saveFailed = signal(false);
+    readonly failed = computed(() => this.loadFailed() || this.saveFailed());
     readonly saving = signal(false);
 
     constructor() {
@@ -34,11 +36,12 @@ export class IdentityService implements OnDestroy {
         const revision = ++this.revision;
         this.subs.add(this.http.get<Identity>(`${this.url}/identity`).subscribe({
             next: value => { if (revision === this.revision) this.apply(value); },
-            error: () => { if (!this.value()) this.failed.set(true); },
+            error: () => { if (revision === this.revision && !this.value()) this.loadFailed.set(true); },
         }));
     }
 
     private apply(value: Identity): void {
+        this.loadFailed.set(false);
         this.value.set(value);
         const root = document.documentElement.dataset;
         root.bubble = bubbleColors.find(color => color === value.bubble) ?? 'Mint';
@@ -49,10 +52,10 @@ export class IdentityService implements OnDestroy {
         if (this.saving()) return;
         this.revision++;
         this.saving.set(true);
-        this.failed.set(false);
+        this.saveFailed.set(false);
         this.subs.add(this.http.patch<Identity>(`${this.url}/identity`, update).subscribe({
             next: value => { this.apply(value); this.saving.set(false); saved?.(value); },
-            error: () => { this.saving.set(false); this.failed.set(true); },
+            error: () => { this.saving.set(false); this.saveFailed.set(true); },
         }));
     }
 
