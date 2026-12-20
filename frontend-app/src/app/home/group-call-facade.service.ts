@@ -1,7 +1,7 @@
 import {Injectable, OnDestroy} from '@angular/core';
 import {preferredCapture, readPreference} from '../shared/browser-preferences';
 import {BehaviorSubject, Subscription} from 'rxjs';
-import {DataProviderService, GroupCallDiscoveredSocketEvent, GroupCallParticipant, GroupCallRoomEventPayload, GroupCallRoomPayload, GroupCallRoomSocketEvent, GroupCallSignal, GroupCallSignalSocketEvent, GroupCallSyncedSocketEvent, ICEServer, isGroupRoomEventPayload, MessageSocketEvent} from './data-provider.service';
+import {DataProviderService, GroupCallActiveSyncPayload, GroupCallDiscoveredSocketEvent, GroupCallParticipant, GroupCallRoomEventPayload, GroupCallRoomPayload, GroupCallRoomSocketEvent, GroupCallSignal, GroupCallSignalSocketEvent, GroupCallSyncedSocketEvent, ICEServer, isGroupRoomEventPayload, MessageSocketEvent} from './data-provider.service';
 import {createRandomID} from '../login/login';
 import {iceCandidateIdentity, iceGenerations, IceCandidateIdentity, IceMediaGeneration, matchesIceGeneration, outgoingIceCandidate} from './group-ice-generation';
 import {CallCamera, CameraState, cameraTransceiver, RemoteCamera, replaceCameraTrack} from './call-camera';
@@ -44,6 +44,8 @@ const iceFailure = 'A participant connection failed. Leave and rejoin the group 
 const iceUncertainWarning = 'A participant connection could not be verified. If audio is missing, leave and rejoin the group call.';
 const iceQueueLimit = 64;
 const iceQueueTimeout = 15_000;
+const groupSyncInterval = 10_000;
+const groupSyncTimeout = 8_000;
 
 interface PeerConnectionState {
     readonly connection: RTCPeerConnection;
@@ -85,18 +87,46 @@ interface RemotePresentationReceiver {
     readonly track: MediaStreamTrack;
 }
 
+interface PresentationAttempt {
+    readonly room: GroupCallRoomPayload;
+    readonly presenter: GroupCallParticipant;
+    readonly generation: number;
+    capture?: LocalPresentationCapture;
+    claim?: {
+        readonly requestID: string;
+        readonly syncRequestID: string;
+        readonly timer: number;
+        readonly resolve: (confirmed: boolean) => void;
+    };
+    claimBaselineRevision?: number;
+    observedClaim?: boolean;
+    unverifiedClaim?: boolean;
+    confirmed: boolean;
+    revoked: boolean;
+    releasing: boolean;
+    cleanup?: Promise<void>;
+}
+
+interface PendingPresentationRelease {
+    readonly roomID: string;
+    readonly roomGeneration: number;
+    readonly conversationID: string;
+    readonly membershipRevision: number;
+    readonly generation: number;
+    readonly presenter: GroupCallParticipant;
+    readonly baselineRevision: number;
+    readonly deadline: number;
+}
+
 interface LocalPresentationCapture {
+    readonly attempt: PresentationAttempt;
     readonly stream: MediaStream;
     readonly videoTrack: MediaStreamTrack;
     readonly audioTrack?: MediaStreamTrack;
-    readonly generation: number;
-    startup: boolean;
     active: boolean;
     videoEnded: boolean;
     audioEnded: boolean;
     audioStopping: boolean;
-    stopping: boolean;
-    stopPromise?: Promise<void>;
 }
 
 interface RemotePlayback {
@@ -144,7 +174,8 @@ export class GroupCallFacade implements OnDestroy {
     private readonly presentationSenders = new Map<string, RTCRtpSender>();
     private readonly presentationAudioSenders = new Map<string, RTCRtpSender>();
     private readonly remotePresentationReceivers = new Map<string, RemotePresentationReceiver>();
-    private presentationCapture?: LocalPresentationCapture;
+    private presentationAttempt?: PresentationAttempt;
+    private pendingPresentationRelease?: PendingPresentationRelease;
     private readonly retiredRoomIDs = new Set<string>();
     private rejoinableRoom?: GroupCallRoomPayload;
     private rejoinableStateRevision = -1;
@@ -526,95 +557,83 @@ export class GroupCallFacade implements OnDestroy {
         });
         if (revision === this.outputRevision) this.outputFailed(peers, 'The selected speaker is unavailable.', deviceID);
     }
-    public startPresentation(quality: GroupScreenQuality): Promise<void> {
-        return this.enqueuePresentationOperation(() => this.startPresentationNow(quality));
-    }
-    private async startPresentationNow(quality: GroupScreenQuality): Promise<void> {
+    public async startPresentation(quality: GroupScreenQuality): Promise<void> {
         const room = this.state.room;
-        const generation = this.generation;
-        if (!room || !isPositiveGeneration(room.generation) || !this.state.localStream || this.state.shareTransitioning || this.presentationCapture || !this.current(generation)) return;
+        const presenter = room?.participants.find(participant => participant.user_id === this.selfID);
+        if (!room || !presenter || !isPositiveGeneration(room.generation) || this.state.phase !== 'active' || !this.state.localStream || this.presentationAttempt) return;
+        const attempt: PresentationAttempt = {room, presenter, generation: this.generation, confirmed: false, revoked: false, releasing: false};
+        this.presentationAttempt = attempt;
         this.setState({...this.state, shareTransitioning: true, statusLabel: 'Starting presentation...'});
-        let capturedStream: MediaStream | undefined;
-        let capture: LocalPresentationCapture | undefined;
         try {
-            if (!this.send({type: 'group.call.presenter.start', request_id: createRandomID(), payload: {conversation_id: room.conversation_id, room_id: room.room_id, generation: room.generation}}, generation)) return;
-            capturedStream = await navigator.mediaDevices.getDisplayMedia({video: this.screenConstraints(quality), audio: this.screenShareAudioEnabled});
-            if (!this.current(generation)) { this.stop(capturedStream); return; }
-            const videoTrack = capturedStream.getVideoTracks()[0];
+            // Open the picker in the user gesture, before any signaling awaits.
+            const stream = await navigator.mediaDevices.getDisplayMedia({video: this.screenConstraints(quality), audio: this.screenShareAudioEnabled});
+            if (!this.ownsPresentationAttempt(attempt) || attempt.revoked) { this.stop(stream); return; }
+            const videoTrack = stream.getVideoTracks()[0];
             if (!videoTrack || videoTrack.readyState !== 'live') {
-                this.stop(capturedStream);
-                this.send({type: 'group.call.presenter.stop', request_id: createRandomID(), payload: {conversation_id: room.conversation_id, room_id: room.room_id, generation: room.generation}}, generation);
-                this.setState({...this.state, shareTransitioning: false, statusLabel: 'No live screen was selected.'});
+                this.stop(stream);
+                await this.finishPresentation(attempt, 'No live screen was selected.');
                 return;
             }
-            const audioTrack = capturedStream.getAudioTracks()[0];
-            const localCapture: LocalPresentationCapture = {stream: capturedStream, videoTrack, audioTrack, generation, startup: true, active: false, videoEnded: false, audioEnded: audioTrack?.readyState !== 'live', audioStopping: false, stopping: false};
-            capture = localCapture;
-            this.presentationCapture = localCapture;
-            // Install both listeners before the first sender operation/await. Some
-            // browsers can end a display track while renegotiation is pending.
+            const audioTrack = stream.getAudioTracks()[0];
+            const capture: LocalPresentationCapture = {attempt, stream, videoTrack, audioTrack, active: false, videoEnded: false, audioEnded: audioTrack?.readyState !== 'live', audioStopping: false};
+            attempt.capture = capture;
             videoTrack.addEventListener('ended', () => {
-                if (this.presentationCapture !== localCapture || !this.current(generation)) return;
-                localCapture.videoEnded = true;
-                if (localCapture.active) void this.enqueuePresentationOperation(() => this.stopPresentationCapture(localCapture));
+                if (!this.ownsPresentationAttempt(attempt) || attempt.cleanup) return;
+                capture.videoEnded = true;
+                if (capture.active) void this.stopPresentation();
             }, {once: true});
             if (audioTrack) audioTrack.addEventListener('ended', () => {
-                if (this.presentationCapture !== localCapture || !this.current(generation)) return;
-                localCapture.audioEnded = true;
-                if (localCapture.active) void this.enqueuePresentationOperation(() => this.stopPresentationAudio(localCapture));
+                if (!this.ownsPresentationAttempt(attempt) || attempt.cleanup) return;
+                capture.audioEnded = true;
+                if (capture.active) void this.enqueuePresentationOperation(() => this.stopPresentationAudio(capture));
             }, {once: true});
-            this.assertPresentationVideoLive(capture);
-            await Promise.all([...this.connections].map(([key, state]) => this.enqueuePeerOperation(state, async () => {
-                if (!this.current(generation) || this.connections.get(key) !== state) return;
-                this.assertPresentationVideoLive(localCapture);
-                const sender = this.presentationSenders.get(key) || state.connection.addTrack(videoTrack, localCapture.stream);
-                this.presentationSenders.set(key, sender);
-                await this.replaceTrack(key, sender, videoTrack, generation);
-                this.assertPresentationVideoLive(localCapture);
-                if (this.connections.get(key) !== state) return;
-                if (audioTrack && !localCapture.audioEnded && audioTrack.readyState === 'live') {
-                    const audioSender = this.presentationAudioSenders.get(key) || state.connection.addTrack(audioTrack, localCapture.stream);
-                    this.presentationAudioSenders.set(key, audioSender);
-                    await this.replaceTrack(key, audioSender, audioTrack, generation);
-                    if (this.connections.get(key) !== state) return;
-                    if (localCapture.audioEnded || audioTrack.readyState !== 'live') await this.replaceTrack(key, audioSender, null, generation);
-                }
-                await this.offerParticipant(key, state, generation);
-                this.assertPresentationVideoLive(localCapture);
-            }, true)));
-            if (audioTrack && (capture.audioEnded || audioTrack.readyState !== 'live')) {
-                capturedStream.removeTrack(audioTrack);
-                await Promise.all([...this.presentationAudioSenders].map(([key, sender]) => {
-                    const peer = this.connections.get(key);
-                    return peer ? this.enqueuePeerOperation(peer, async () => {
-                        if (!this.current(generation) || this.connections.get(key) !== peer) return;
-                        await this.replaceTrack(key, sender, null, generation);
-                        await this.offerParticipant(key, peer, generation);
-                    }) : Promise.resolve();
-                }));
-            }
-            this.assertPresentationVideoLive(capture);
-            capture.startup = false;
-            capture.active = true;
-            const audioActive = Boolean(audioTrack && !capture.audioEnded && audioTrack.readyState === 'live');
-            this.setState({...this.state, presentation: capturedStream, sharing: true, screenShareAudioActive: audioActive, shareTransitioning: false, statusLabel: this.screenShareAudioEnabled && !audioActive ? 'You are presenting. System audio was not available.' : 'You are presenting.'});
+            if (!await this.claimPresentation(attempt)) throw new Error('Presenter ownership was not confirmed.');
+            await this.enqueuePresentationOperation(() => this.attachPresentation(capture));
         } catch {
-            if (capture) { capture.stopping = true; capture.active = false; }
-            // A terminal transition can win while sender replacement/offer awaits
-            // are outstanding. It cannot see a not-yet-published stream, so the
-            // stale startup itself still owns and releases the captured tracks.
-            this.stop(capturedStream);
-            if (capture && this.presentationCapture === capture) this.presentationCapture = undefined;
-            if (this.current(generation)) {
-                await this.detachPresentationSenders(generation, true);
-                this.send({type: 'group.call.presenter.stop', request_id: createRandomID(), payload: {conversation_id: room.conversation_id, room_id: room.room_id, generation: room.generation}}, generation);
-                this.setState({...this.state, presentation: undefined, sharing: false, screenShareAudioActive: false, shareTransitioning: false, statusLabel: capture?.videoEnded ? 'The selected screen ended before sharing started.' : 'Presentation was not started.'});
+            if (this.ownsPresentationAttempt(attempt) && !attempt.revoked) {
+                await this.finishPresentation(attempt, attempt.capture?.videoEnded ? 'The selected screen ended before sharing started.' : 'Presentation was not started.');
             }
         }
     }
+
+    private async attachPresentation(capture: LocalPresentationCapture): Promise<void> {
+        const {attempt, stream, videoTrack, audioTrack} = capture;
+        const {generation} = attempt;
+        this.assertPresentationVideoLive(capture);
+        await Promise.all([...this.connections].map(([key, peer]) => this.enqueuePeerOperation(peer, async () => {
+            if (this.connections.get(key) !== peer) return;
+            this.assertPresentationVideoLive(capture);
+            const sender = this.presentationSenders.get(key) || peer.connection.addTrack(videoTrack, stream);
+            this.presentationSenders.set(key, sender);
+            await this.replaceTrack(key, sender, videoTrack, generation);
+            this.assertPresentationVideoLive(capture);
+            if (this.connections.get(key) !== peer) return;
+            if (audioTrack && !capture.audioEnded && audioTrack.readyState === 'live') {
+                const audioSender = this.presentationAudioSenders.get(key) || peer.connection.addTrack(audioTrack, stream);
+                this.presentationAudioSenders.set(key, audioSender);
+                await this.replaceTrack(key, audioSender, audioTrack, generation);
+                this.assertPresentationVideoLive(capture);
+                if (this.connections.get(key) !== peer) return;
+                if (capture.audioEnded || audioTrack.readyState !== 'live') await this.replaceTrack(key, audioSender, null, generation);
+            }
+            this.assertPresentationVideoLive(capture);
+            await this.offerParticipant(key, peer, generation);
+        }, true)));
+        this.assertPresentationVideoLive(capture);
+        if (audioTrack && (capture.audioEnded || audioTrack.readyState !== 'live')) {
+            stream.removeTrack(audioTrack);
+            await this.detachPresentationAudio(capture);
+        }
+        this.assertPresentationVideoLive(capture);
+        capture.active = true;
+        const audioActive = Boolean(audioTrack && !capture.audioEnded && audioTrack.readyState === 'live');
+        this.setState({...this.state, presentation: stream, sharing: true, screenShareAudioActive: audioActive, shareTransitioning: false, statusLabel: this.screenShareAudioEnabled && !audioActive ? 'You are presenting. System audio was not available.' : 'You are presenting.'});
+    }
+
     public stopPresentation(): Promise<void> {
-        const capture = this.presentationCapture;
-        return capture?.active ? this.enqueuePresentationOperation(() => this.stopPresentationCapture(capture)) : Promise.resolve();
+        const attempt = this.presentationAttempt;
+        if (attempt?.cleanup) return attempt.cleanup;
+        return attempt?.capture?.active ? this.finishPresentation(attempt, 'Presentation stopped.', 'Stopping presentation...') : Promise.resolve();
     }
     public setScreenShareAudioEnabled(enabled: boolean): void {
         if (this.state.sharing || this.state.shareTransitioning) return;
@@ -673,6 +692,11 @@ export class GroupCallFacade implements OnDestroy {
             return;
         }
         if (event.type === 'call.rejected') {
+            const attempt = this.presentationAttempt;
+            if (attempt?.claim && (event.request_id === attempt.claim.requestID || event.request_id === attempt.claim.syncRequestID)) {
+                this.resolvePresentationClaim(attempt, 'unverified');
+                return;
+            }
             for (const [key, peer] of this.connections) {
                 if (peer.restartOffer && peer.restartOffer.requestID === event.request_id) {
                     this.restartOfferFailed(key, peer, this.generation, peer.restartOffer.epoch, peer.restartOffer.requestID);
@@ -895,17 +919,47 @@ export class GroupCallFacade implements OnDestroy {
             this.clearRemotePresentation();
         }
         if (event.type === 'group.call.presenter.start') {
-            const previousPresenter = this.state.room?.presenter;
             if (previousPresenter && !sameParticipant(previousPresenter, room.presenter)) this.clearRemotePresentation();
-            if (this.state.presentation && (room.presenter?.user_id !== this.selfID || room.presenter?.device_id !== this.selfDeviceID())) this.clearPresentation(false);
         }
         if (event.type === 'group.call.presenter.stop') this.setState({...this.state, remotePresentation: undefined, peers: this.state.peers.map(peer => ({...peer, presentation: undefined}))});
-        this.applyRoom(room, event.type === 'group.call.started' || event.type === 'group.call.participant.joined');
+        const presenterEvent = event.type === 'group.call.presenter.start' || event.type === 'group.call.presenter.stop';
+        this.applyRoom(room, event.type === 'group.call.started' || event.type === 'group.call.participant.joined', presenterEvent);
         if (event.type === 'group.call.started') this.scheduleInvitationDeadline(room, startedHere);
-        if (event.type === 'group.call.presenter.start') this.restoreRemotePresentation(room);
+        if (event.type === 'group.call.presenter.start') {
+            this.restoreRemotePresentation(room);
+            this.releasePendingPresentation();
+        }
     }
 
     private handleSynced(event: GroupCallSyncedSocketEvent): void {
+        const presentation = this.presentationAttempt;
+        const claim = presentation?.claim;
+        if (presentation && claim?.syncRequestID === event.request_id) {
+            const snapshot = event.payload;
+            const room = this.state.room;
+            if (!room || !this.ownsPresentationAttempt(presentation) || snapshot.room_id !== room.room_id || snapshot.generation !== room.generation) {
+                this.resolvePresentationClaim(presentation, 'unverified');
+                return;
+            }
+            const participates = snapshot.ownership_status === 'active' &&
+                snapshot.participants.some(participant => sameParticipant(participant, presentation.presenter));
+            if (snapshot.ownership_status === 'participant_absent' || snapshot.ownership_status === 'owned_elsewhere' ||
+                snapshot.ownership_status === 'active' && snapshot.conversation_id === room.conversation_id &&
+                snapshot.state_revision >= this.lastAppliedStateRevision && !participates) {
+                presentation.observedClaim = false;
+            }
+            if (snapshot.ownership_status !== 'active' || snapshot.conversation_id !== room.conversation_id || !participates) {
+                this.resolvePresentationClaim(presentation, snapshot.ownership_status === 'room_unavailable' ? 'unverified' : 'cancelled');
+                return;
+            }
+            const confirmed = presentation.claimBaselineRevision !== undefined && snapshot.state_revision > presentation.claimBaselineRevision &&
+                sameParticipant(snapshot.presenter, presentation.presenter);
+            if (snapshot.state_revision >= this.lastAppliedStateRevision) this.applyActiveRoomSnapshot(snapshot, room);
+            const stillOwned = confirmed && this.ownsPresentationAttempt(presentation) && !presentation.revoked &&
+                sameParticipant(this.state.room?.presenter, presentation.presenter);
+            this.resolvePresentationClaim(presentation, stillOwned ? 'confirmed' : 'cancelled');
+            return;
+        }
         const controlReconciliation = this.pendingControlReconciliation;
         if (controlReconciliation?.syncRequestID === event.request_id) {
             this.pendingControlReconciliation = undefined;
@@ -1019,13 +1073,17 @@ export class GroupCallFacade implements OnDestroy {
         // joining. Wait for the correlated join event rather than adopting its roster.
         if (this.state.phase === 'joining') { this.syncVerificationFailures = 0; return; }
         const deviceID = this.selfDeviceID();
-        if (!deviceID || !snapshot.participants.some(participant => participant.user_id === this.selfID && participant.device_id === deviceID)) { this.recordSyncVerificationFailure(); return; }
-        this.syncVerificationFailures = 0;
-        const previousPresenter = currentRoom.presenter;
-        if (!sameParticipant(previousPresenter, snapshot.presenter)) {
-            this.clearRemotePresentation();
-            if (this.state.presentation && (snapshot.presenter?.user_id !== this.selfID || snapshot.presenter?.device_id !== this.selfDeviceID())) this.clearPresentation(false);
+        if (!deviceID || !snapshot.participants.some(participant => participant.user_id === this.selfID && participant.device_id === deviceID)) {
+            this.pendingPresentationRelease = undefined;
+            this.recordSyncVerificationFailure();
+            return;
         }
+        this.syncVerificationFailures = 0;
+        this.applyActiveRoomSnapshot(snapshot, currentRoom);
+    }
+
+    private applyActiveRoomSnapshot(snapshot: GroupCallActiveSyncPayload, currentRoom: GroupCallRoomPayload): void {
+        if (!sameParticipant(currentRoom.presenter, snapshot.presenter)) this.clearRemotePresentation();
         this.lastAppliedStateRevision = snapshot.state_revision;
         // Active sync responses are state snapshots, not call-join responses. Keep
         // the existing TURN configuration and media ownership; never depend on
@@ -1033,6 +1091,7 @@ export class GroupCallFacade implements OnDestroy {
         const room = {...snapshot, ice_servers: currentRoom.ice_servers, ice_expires_at: currentRoom.ice_expires_at};
         this.applyRoom(room, true);
         this.restoreRemotePresentation(room);
+        this.releasePendingPresentation();
     }
 
     private isRoomEvent(event: MessageSocketEvent): event is GroupCallRoomSocketEvent {
@@ -1055,13 +1114,14 @@ export class GroupCallFacade implements OnDestroy {
             this.conversationID === room.conversation_id &&
             !this.retiredRoomIDs.has(room.room_id);
     }
-    private applyRoom(room: GroupCallRoomPayload, offerNewPeers: boolean): void {
+    private applyRoom(room: GroupCallRoomPayload, offerNewPeers: boolean, presenterEvent = false): void {
         const generation = this.generation;
         const local = this.state.localStream;
         const previous = this.state.room;
         const sameRoom = previous?.room_id === room.room_id && previous.generation === room.generation;
         const newerCredentials = !!local && !!room.ice_servers && !!room.ice_expires_at && Date.parse(room.ice_expires_at) > Date.now() && (!sameRoom || !previous.ice_expires_at || Date.parse(room.ice_expires_at) > Date.parse(previous.ice_expires_at));
         if (sameRoom && previous.ice_expires_at && (!room.ice_expires_at || Date.parse(room.ice_expires_at) <= Date.parse(previous.ice_expires_at))) room = {...room, ice_servers: previous.ice_servers, ice_expires_at: previous.ice_expires_at};
+        this.reconcilePresentationOwnership(room, presenterEvent);
         const peers = room.participants.filter(participant => participant.user_id !== this.selfID).map(participant => this.peer(participant));
         if (this.state.localStream && peers.length) this.invitationPeerJoined = true;
         const expected = new Set(peers.map(peer => this.key(peer.userID, peer.deviceID)));
@@ -1263,7 +1323,8 @@ export class GroupCallFacade implements OnDestroy {
             // owned track before the deterministic initial offer is created so its
             // SDP includes the presentation; keep the sender keyed per peer so stop,
             // restart, and teardown retain the existing ownership rules.
-            const presentation = this.state.presentation;
+            const attempt = this.presentationAttempt;
+            const presentation = attempt && this.ownsPresenter(attempt) ? this.state.presentation : undefined;
             const presentationTrack = presentation?.getVideoTracks()[0];
             if (presentation && presentationTrack) {
                 this.presentationSenders.set(key, connection.addTrack(presentationTrack, presentation));
@@ -1777,17 +1838,18 @@ export class GroupCallFacade implements OnDestroy {
         this.inputOperationQueue = Promise.resolve();
         this.outputOperationQueue = Promise.resolve();
         this.presentationOperationQueue = Promise.resolve();
-        if (this.presentationCapture) {
-            this.presentationCapture.stopping = true;
-            this.presentationCapture.active = false;
-            if (this.presentationCapture.stream !== this.state.presentation) this.stop(this.presentationCapture.stream);
-            this.presentationCapture = undefined;
+        const presentation = this.presentationAttempt;
+        this.presentationAttempt = undefined;
+        this.pendingPresentationRelease = undefined;
+        if (presentation) {
+            this.resolvePresentationClaim(presentation, 'cancelled');
+            if (!presentation.cleanup) this.stop(presentation.capture?.stream);
         }
         for (const state of this.connections.values()) { state.closed = true; for (const cancel of state.cancellations) cancel(); window.clearTimeout(state.restartTimer); for (const pending of state.candidates) window.clearTimeout(pending.timer); for (const timer of state.signalOperations) window.clearTimeout(timer); state.connection.close(); }
         for (const pending of this.pendingMicrophones) this.stop(pending);
         this.pendingMicrophones.clear();
         for (const signals of this.pendingSignals.values()) for (const pending of signals) window.clearTimeout(pending.timer);
-        this.connections.clear(); this.failedPeers.clear(); this.uncertainPeers.clear(); this.remotePresentationReceivers.clear(); this.pendingSignals.clear(); this.mediaSenders.clear(); this.presentationSenders.clear(); this.presentationAudioSenders.clear(); this.stop(this.state.localStream); this.stop(this.state.presentation);
+        this.connections.clear(); this.failedPeers.clear(); this.uncertainPeers.clear(); this.remotePresentationReceivers.clear(); this.pendingSignals.clear(); this.mediaSenders.clear(); this.presentationSenders.clear(); this.presentationAudioSenders.clear(); this.stop(this.state.localStream);
         if (this.deviceListener) navigator.mediaDevices?.removeEventListener?.('devicechange', this.deviceListener);
         this.deviceListener = undefined;
         for (const audio of this.remoteAudios.keys()) { audio.muted = true; audio.pause(); audio.srcObject = null; }
@@ -2093,22 +2155,89 @@ export class GroupCallFacade implements OnDestroy {
             if (timeout !== undefined) window.clearTimeout(timeout);
         }
     }
-    private clearPresentation(transitioning: boolean): void {
-        const generation = this.generation;
-        void this.enqueuePresentationOperation(async () => {
-            if (!this.current(generation)) return;
-            const capture = this.presentationCapture;
-            if (capture) { capture.stopping = true; capture.active = false; }
-            this.presentationCapture = undefined;
-            this.stop(this.state.presentation);
-            this.setState({...this.state, presentation: undefined, sharing: false, screenShareAudioActive: false, shareTransitioning: true});
-            await this.detachPresentationSenders(generation, true);
-            if (this.current(generation)) this.setState({...this.state, presentation: undefined, sharing: false, screenShareAudioActive: false, shareTransitioning: transitioning});
+    private ownsPresentationAttempt(attempt: PresentationAttempt): boolean {
+        const room = this.state.room;
+        return this.presentationAttempt === attempt && this.current(attempt.generation) &&
+            room?.room_id === attempt.room.room_id && room.generation === attempt.room.generation && room.conversation_id === attempt.room.conversation_id;
+    }
+    private ownsPresenter(attempt: PresentationAttempt): boolean {
+        return attempt.confirmed && this.isCurrentPresenter(attempt);
+    }
+    private isCurrentPresenter(attempt: PresentationAttempt): boolean {
+        const room = this.state.room;
+        return this.ownsPresentationAttempt(attempt) && !attempt.revoked &&
+            sameParticipant(room?.presenter, attempt.presenter) && room?.participants.some(participant => sameParticipant(participant, attempt.presenter)) === true;
+    }
+    private claimPresentation(attempt: PresentationAttempt): Promise<boolean> {
+        const {room, generation} = attempt;
+        const payload = {conversation_id: room.conversation_id, room_id: room.room_id, generation: room.generation};
+        return new Promise(resolve => {
+            const requestID = createRandomID();
+            const syncRequestID = createRandomID();
+            const timer = window.setTimeout(() => this.resolvePresentationClaim(attempt, 'unverified'), groupSyncTimeout);
+            attempt.claimBaselineRevision = this.lastAppliedStateRevision;
+            attempt.claim = {requestID, syncRequestID, timer, resolve};
+            // Commands on this socket are ordered. A correlated ownership
+            // snapshot reads the result of our claim even if its broadcast is lost.
+            if (!this.send({type: 'group.call.presenter.start', request_id: requestID, payload}, generation)) return;
+            this.pendingPresentationRelease = undefined;
+            if (attempt.claim) {
+                this.send({type: 'group.call.sync', request_id: syncRequestID, payload: {...payload, ownership_status: true}}, generation);
+            }
         });
     }
+    private resolvePresentationClaim(attempt: PresentationAttempt, outcome: 'confirmed' | 'unverified' | 'cancelled'): void {
+        const claim = attempt.claim;
+        if (!claim) return;
+        attempt.claim = undefined;
+        window.clearTimeout(claim.timer);
+        attempt.confirmed = outcome === 'confirmed';
+        attempt.unverifiedClaim = outcome === 'unverified';
+        claim.resolve(attempt.confirmed);
+    }
+    private reconcilePresentationOwnership(room: GroupCallRoomPayload, presenterEvent: boolean): void {
+        const previous = this.state.room?.presenter;
+        const presenterChanged = presenterEvent || !sameParticipant(previous, room.presenter);
+        const release = this.pendingPresentationRelease;
+        if (release && (!this.matchesPresentationRelease(release, room) ||
+            presenterChanged && !sameParticipant(room.presenter, release.presenter))) this.pendingPresentationRelease = undefined;
+
+        const attempt = this.presentationAttempt;
+        if (!attempt || attempt.revoked) return;
+        const stillParticipating = room.participants.some(participant => sameParticipant(participant, attempt.presenter));
+        if (stillParticipating && sameParticipant(room.presenter, attempt.presenter)) {
+            // A roster update can repeat our previous ownership while its stop
+            // is still in flight. Observe the new claim only on a presenter change.
+            if (presenterChanged && attempt.claimBaselineRevision !== undefined && this.lastAppliedStateRevision > attempt.claimBaselineRevision) attempt.observedClaim = true;
+            return;
+        }
+        const takingOver = room.presenter && presenterChanged;
+        const acknowledgedStop = attempt.releasing && !room.presenter;
+        if (stillParticipating && (acknowledgedStop || !(attempt.confirmed || attempt.observedClaim || takingOver))) return;
+        // Stop captured media immediately, including tracks still being attached.
+        // The outstanding sender operation retains its place in the peer queue.
+        attempt.revoked = true;
+        void this.finishPresentation(attempt);
+    }
+    private matchesPresentationRelease(release: PendingPresentationRelease, room: GroupCallRoomPayload): boolean {
+        return this.current(release.generation) && Date.now() < release.deadline && room.room_id === release.roomID &&
+            room.generation === release.roomGeneration && room.conversation_id === release.conversationID && room.membership_revision === release.membershipRevision &&
+            room.participants.some(participant => sameParticipant(participant, release.presenter));
+    }
+    private releasePendingPresentation(): void {
+        const release = this.pendingPresentationRelease;
+        const room = this.state.room;
+        if (!release || !room || this.presentationAttempt || this.state.phase !== 'active' || !this.matchesPresentationRelease(release, room) ||
+            this.lastAppliedStateRevision <= release.baselineRevision || !sameParticipant(room.presenter, release.presenter)) return;
+        this.pendingPresentationRelease = undefined;
+        // The socket and presenter must still own the room when the server applies this stop.
+        this.dataProvider.send({type: 'group.call.presenter.stop', request_id: createRandomID(), payload: {
+            conversation_id: room.conversation_id, room_id: room.room_id, generation: room.generation,
+        }});
+    }
     private assertPresentationVideoLive(capture: LocalPresentationCapture): void {
-        if (capture.videoEnded || capture.videoTrack.readyState !== 'live' || !this.current(capture.generation) || this.presentationCapture !== capture || capture.stopping) {
-            throw new Error('Presentation video ended during startup.');
+        if (!this.ownsPresenter(capture.attempt) || capture.attempt.cleanup || capture.videoEnded || capture.videoTrack.readyState !== 'live') {
+            throw new Error('Presentation capture is no longer current.');
         }
     }
     private enqueuePresentationOperation(operation: () => Promise<void>): Promise<void> {
@@ -2141,47 +2270,64 @@ export class GroupCallFacade implements OnDestroy {
         state.operationQueue = queued.catch(() => undefined);
         return queued.finally(() => { state.queuedOperations -= 1; });
     }
-    private stopPresentationCapture(capture: LocalPresentationCapture): Promise<void> {
-        if (capture.stopPromise) return capture.stopPromise;
-        if (this.presentationCapture !== capture || !this.current(capture.generation) || capture.stopping) return Promise.resolve();
-        capture.stopping = true;
-        capture.active = false;
-        const room = this.state.room;
-        this.setState({...this.state, presentation: undefined, sharing: false, screenShareAudioActive: false, shareTransitioning: true, statusLabel: 'Stopping presentation...'});
-        if (room && isPositiveGeneration(room.generation)) {
-            this.send({type: 'group.call.presenter.stop', request_id: createRandomID(), payload: {conversation_id: room.conversation_id, room_id: room.room_id, generation: room.generation}}, capture.generation);
-        }
-        this.stop(capture.stream);
-        capture.stopPromise = (async () => {
-            await this.detachPresentationSenders(capture.generation, true);
-            if (this.current(capture.generation) && this.presentationCapture === capture) {
-                this.presentationCapture = undefined;
-                this.setState({...this.state, presentation: undefined, sharing: false, screenShareAudioActive: false, shareTransitioning: false, statusLabel: 'Presentation stopped.'});
+    private finishPresentation(attempt: PresentationAttempt, statusLabel?: string, transitionLabel?: string): Promise<void> {
+        if (!this.ownsPresentationAttempt(attempt)) return Promise.resolve();
+        if (attempt.cleanup) return attempt.cleanup;
+        const {capture, generation, room} = attempt;
+        attempt.cleanup = this.enqueuePresentationOperation(async () => {
+            if (!this.ownsPresentationAttempt(attempt)) return;
+            if (attempt.confirmed) await this.detachPresentationSenders(generation, true);
+            if ((attempt.confirmed || attempt.observedClaim) && this.isCurrentPresenter(attempt)) {
+                attempt.releasing = true;
+                this.send({type: 'group.call.presenter.stop', request_id: createRandomID(), payload: {conversation_id: room.conversation_id, room_id: room.room_id, generation: room.generation}}, generation);
+            } else if (attempt.unverifiedClaim && !attempt.revoked && attempt.claimBaselineRevision !== undefined) {
+                // Keep one identity-only release through an in-flight poll and its next verification.
+                this.pendingPresentationRelease = {
+                    roomID: room.room_id, roomGeneration: room.generation, conversationID: room.conversation_id, membershipRevision: room.membership_revision,
+                    generation, presenter: attempt.presenter, baselineRevision: attempt.claimBaselineRevision,
+                    deadline: Date.now() + 2 * groupSyncInterval + groupSyncTimeout,
+                };
             }
-        })();
-        return capture.stopPromise;
+            // The call or presenter can change while the sender detaches.
+            if (!this.ownsPresentationAttempt(attempt)) return;
+            this.presentationAttempt = undefined;
+            this.setState({...this.state, shareTransitioning: false, statusLabel: attempt.revoked ? this.state.statusLabel : statusLabel ?? this.state.statusLabel});
+            if (attempt.claimBaselineRevision === undefined) this.releasePendingPresentation();
+        });
+        this.resolvePresentationClaim(attempt, 'cancelled');
+        if (capture) {
+            capture.active = false;
+            this.stop(capture.stream);
+        }
+        this.setState({...this.state, presentation: undefined, sharing: false, screenShareAudioActive: false, shareTransitioning: true, statusLabel: transitionLabel ?? this.state.statusLabel});
+        return attempt.cleanup;
     }
     private stopPresentationAudio(capture: LocalPresentationCapture): Promise<void> {
-        if (capture.audioStopping || capture.stopping || !capture.active || this.presentationCapture !== capture || !capture.audioTrack) return Promise.resolve();
+        const {attempt} = capture;
+        if (!this.ownsPresenter(attempt) || attempt.cleanup || capture.audioStopping || !capture.active || !capture.audioTrack) return Promise.resolve();
         capture.audioStopping = true;
         capture.audioEnded = true;
         this.setState({...this.state, shareTransitioning: true, statusLabel: 'Stopping system audio...'});
         capture.audioTrack.stop();
         capture.stream.removeTrack(capture.audioTrack);
         return (async () => {
-            await Promise.all([...this.presentationAudioSenders].map(([key, sender]) => {
-                const peer = this.connections.get(key);
-                return peer ? this.enqueuePeerOperation(peer, async () => {
-                    if (!this.current(capture.generation) || this.connections.get(key) !== peer) return;
-                    await this.replaceTrack(key, sender, null, capture.generation).catch(() => undefined);
-                    await this.offerParticipant(key, peer, capture.generation);
-                }) : Promise.resolve();
-            }));
-            if (this.presentationCapture === capture && this.current(capture.generation) && !capture.stopping) {
+            await this.detachPresentationAudio(capture);
+            if (this.ownsPresenter(attempt) && !attempt.cleanup) {
                 capture.audioStopping = false;
                 this.setState({...this.state, screenShareAudioActive: false, shareTransitioning: false, statusLabel: 'System audio stopped. Your presentation is still visible.'});
             }
         })();
+    }
+    private async detachPresentationAudio(capture: LocalPresentationCapture): Promise<void> {
+        const {attempt} = capture;
+        await Promise.all([...this.presentationAudioSenders].map(([key, sender]) => {
+            const peer = this.connections.get(key);
+            return peer ? this.enqueuePeerOperation(peer, async () => {
+                if (!this.ownsPresenter(attempt) || attempt.cleanup || this.connections.get(key) !== peer) return;
+                await this.replaceTrack(key, sender, null, attempt.generation).catch(() => undefined);
+                if (this.ownsPresenter(attempt) && !attempt.cleanup) await this.offerParticipant(key, peer, attempt.generation);
+            }) : Promise.resolve();
+        }));
     }
     private async detachPresentationSenders(generation: number, renegotiate: boolean): Promise<void> {
         const keys = new Set([...this.presentationSenders.keys(), ...this.presentationAudioSenders.keys()]);
@@ -2365,8 +2511,8 @@ export class GroupCallFacade implements OnDestroy {
                 this.pendingSync = undefined;
                 this.syncRequestTimeout = undefined;
                 this.recordSyncVerificationFailure();
-            }, 8_000);
-        }, 10_000);
+            }, groupSyncTimeout);
+        }, groupSyncInterval);
     }
 
     private stopSyncLoop(): void {
