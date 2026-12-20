@@ -1594,7 +1594,7 @@ async function assertGroupCallAudioConnected(page: Page): Promise<void> {
     const connectedPeers = connections.filter(connection => connection.connectionState === 'connected' && connection.remoteDescription !== null
       && connection.getReceivers().some(receiver => receiver.track.kind === 'audio' && receiver.track.readyState === 'live'));
     const audios = Array.from(document.querySelectorAll<HTMLAudioElement>('audio[groupRemoteAudio]'));
-    const playingRemoteAudio = audios.length > 0 && audios.every(audio => !audio.paused && audio.srcObject instanceof MediaStream
+    const playingRemoteAudio = audios.length > 0 && audios.every(audio => !audio.autoplay && !audio.muted && !audio.paused && audio.srcObject instanceof MediaStream
       && audio.srcObject.active && audio.srcObject.getAudioTracks().some(track => track.readyState === 'live'));
     return connectedPeers.length > 0 && audios.length > 0 && playingRemoteAudio;
   }), {timeout: 20_000}).toBeTruthy();
@@ -5904,6 +5904,10 @@ test('archived direct-message push click opens Archived without unarchiving', as
     const target = await sent.json() as {id: string};
     const archived = await context.request.put(`${chatBase}/api/chat/conversations/${conversation.id}/archive`, {headers});
     expect(archived.status()).toBe(204);
+    const manualGroup = await context.request.post(`${chatBase}/api/chat/groups`, {
+      headers, data: {name: 'Manual selection', member_ids: [peerID]},
+    });
+    expect(manualGroup.status()).toBe(201);
     const activeList = await context.request.get(`${chatBase}/api/chat/conversations`, {headers});
     expect((await activeList.json() as Array<{id: string}>).some(item => item.id === conversation.id)).toBe(false);
 
@@ -5911,6 +5915,32 @@ test('archived direct-message push click opens Archived without unarchiving', as
     await expect(page).toHaveURL(/\/home$/);
     await reloadSession(page); // Allow Angular's worker client to initialize after refresh restoration.
     await expect(page.locator('.chat-empty')).toBeVisible();
+    const archivedURL = '**/api/chat/conversations?archived=true';
+    let releaseLookup = () => {};
+    const gate = new Promise<void>(resolve => { releaseLookup = resolve; });
+    await page.route(archivedURL, async route => {
+      await gate;
+      await route.continue();
+    }, {times: 1});
+    const lookup = page.waitForRequest(request => request.method() === 'GET' && request.url().endsWith('/api/chat/conversations?archived=true'));
+    const draft = page.locator('textarea[name=message]');
+    try {
+      await dispatchServiceWorkerNotificationClick(page, {kind: 'message', conversation_id: conversation.id, message_id: target.id});
+      await lookup;
+      await page.locator('.person-option').filter({hasText: 'Manual selection'}).click();
+      await draft.fill('Still editing');
+    } finally {
+      releaseLookup();
+    }
+    const response = await (await lookup).response();
+    expect(response?.status()).toBe(200);
+    await response?.finished();
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(page.locator('.person-option.selected')).toContainText('Manual selection');
+    await expect(draft).toHaveValue('Still editing');
+    await expect(draft).toBeInViewport({ratio: 1});
+    await page.screenshot({path: testInfo.outputPath('push-manual-selection-draft.png')});
+    await draft.fill('');
     const click = await dispatchServiceWorkerNotificationClick(page, {kind: 'message', conversation_id: conversation.id, message_id: target.id});
     expect(click.clients).toBeGreaterThan(0);
 

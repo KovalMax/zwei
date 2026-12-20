@@ -245,6 +245,8 @@ describe('GroupCallSurfaceComponent', () => {
         const surface = fixture.nativeElement as HTMLElement;
         const audio = surface.querySelector<HTMLAudioElement>('audio[groupRemoteAudio]');
         expect(audio).not.toBeNull();
+        expect(audio?.autoplay).toBe(false);
+        expect(audio?.muted).toBe(true);
         expect(audio?.srcObject).toBe(remoteStream);
         expect(surface.querySelectorAll('audio[groupRemoteAudio]')).toHaveLength(1);
 
