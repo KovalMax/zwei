@@ -67,19 +67,42 @@
         </div>
 
         }
-        @if (section === 'people' && !searchQuery.trim()) {
-            <section class="recent-people" aria-label="Recent contacts">
-                <h2>{{ archiveMode === 'active' ? 'Recent conversations' : 'Archived contacts' }}</h2>
-                @for (person of (conversations | async); track person.id) {
-                    @if (person.kind === 'direct') {
-                        <button type="button" (click)="selectConversation(person)">
-                            <span class="person-avatar" aria-hidden="true"><app-avatar [id]="person.otherUserId" [initials]="initials(person)"></app-avatar></span>
-                            <span>{{ conversationName(person) }}</span>
-                            <zwei-icon name="forum"></zwei-icon>
-                        </button>
+        @if (section === 'people' || section === 'chats') {
+            @if (contactError) { <app-notice kind="error" message="Could not open this chat. Try again."></app-notice> }
+            @if (organization?.error(); as error) { <app-notice kind="error" [message]="error" actionLabel="Dismiss" (action)="organization?.dismiss()"></app-notice> }
+            @if (organization?.failed()) { <app-notice kind="error" message="Could not sync favorites and pins." actionLabel="Retry" (action)="organization?.reload()"></app-notice> }
+        }
+        @if (section === 'people' && !searchQuery.trim() && organization) {
+            <section class="recent-people" aria-label="Contacts">
+                @if (!organization.ready() && !organization.failed()) {
+                    <p role="status"><app-loading-spinner></app-loading-spinner> Loading contacts…</p>
+                }
+                @let recent = recentContacts((conversations | async) ?? []);
+                @for (list of [{title:'Favorites', people:organization.favorites()}, {title:'Recent', people:recent}, {title:'All contacts', people:organization.contacts()}]; track list.title) {
+                    @if (list.people.length) {
+                        <section [attr.aria-label]="list.title">
+                            <h2>{{ list.title }}</h2>
+                            @for (person of list.people; track person.id) {
+                                <div class="contact-row">
+                                    <button type="button" class="contact-chat" [attr.aria-label]="'Message ' + person.display_name" [disabled]="contactPending" (click)="startConversation(person)">
+                                        <span class="person-avatar" aria-hidden="true"><app-avatar [id]="person.id" [initials]="person.display_name.slice(0,1)"></app-avatar></span>
+                                        <span>{{ person.display_name }}</span>
+                                    </button>
+                                    <button type="button" [disabled]="contactPending || callEntryDisabled" [attr.aria-label]="'Video call ' + person.display_name" (click)="startConversation(person, true)"><zwei-icon name="videocam"></zwei-icon></button>
+                                    <button type="button" [disabled]="contactPending || callEntryDisabled" [attr.aria-label]="'Audio call ' + person.display_name" (click)="startConversation(person, false)"><zwei-icon name="call"></zwei-icon></button>
+                                    @let favorite = organization.favoriteIDs().has(person.id);
+                                    <button type="button" [disabled]="!!organization.pending() || !organization.ready()" [attr.aria-pressed]="favorite"
+                                        [attr.aria-label]="'Favorite ' + person.display_name" (click)="organization.toggle('favorites', person.id)">
+                                        <zwei-icon [name]="favorite ? 'star' : 'star_outline'"></zwei-icon>
+                                    </button>
+                                </div>
+                            }
+                        </section>
                     }
                 }
-                <p>Find someone by name or email to start a chat.</p>
+                @if (organization.ready() && !organization.contacts().length) {
+                    <div class="empty-rail"><img src="assets/zwei-app-icon.svg" width="48" height="48" alt=""><p>Find someone by name or email to start a chat.</p></div>
+                }
             </section>
         }
         @if (section === 'chats') {
@@ -87,7 +110,17 @@
         <div class="people-list" [class.has-conversations]="items.length > 0" *ngIf="!conversationsError && (conversations | async) as items" [zweiPullToRefresh]="!searchQuery.trim()" [pullToRefreshBusy]="pullRefreshing || groupSnapshotLoading || isLoading" (pullToRefresh)="refreshChats()">
             <button *ngIf="!searchQuery.trim()" class="pull-refresh-control" type="button" [disabled]="pullRefreshing || groupSnapshotLoading" (click)="refreshChats()">{{ pullRefreshing ? 'Refreshing chats…' : 'Refresh chats' }}</button>
             <app-notice *ngIf="pullRefreshError" kind="error" message="Could not refresh chats. Your current list is unchanged." actionLabel="Retry" (action)="refreshChats()"></app-notice>
-            <div class="conversation-row" *ngFor="let conversation of items; trackBy: trackConversation">
+            @let rail = railItems(items);
+            @if (archiveMode === 'active' && (items.length || rail.count || chatFilter !== 'All')) {
+                <div class="chat-filters" role="group" aria-label="Filter chats">
+                    @for (filter of filters; track filter) {
+                        <button type="button" [attr.aria-pressed]="filter === chatFilter" (click)="chatFilter = filter">{{ filter }}</button>
+                    }
+                </div>
+            }
+            @for (conversation of rail.rows; track conversation.id; let i = $index) {
+            @if (rail.count && (i === 0 || i === rail.count)) { <h2 class="rail-section">{{ i === 0 ? 'Pinned' : 'Recent' }}</h2> }
+            <div class="conversation-row">
             <button class="person-option" type="button" [attr.data-conversation-id]="conversation.id" [class.selected]="selectedConversation?.id === conversation.id" [attr.aria-label]="conversationName(conversation)" (click)="selectConversation(conversation)">
                 <span class="person-avatar" aria-hidden="true">
                     @if (conversation.kind === 'group' && conversation.accessNeedsVerification) { ? }
@@ -96,8 +129,18 @@
                 <span class="conversation-copy"><strong>{{ conversationName(conversation) }}</strong><small>{{ conversationSubtitle(conversation) }}</small></span><span class="conversation-time" *ngIf="conversation.kind !== 'group' || !conversation.accessNeedsVerification">{{ conversationTime(conversation) }}</span><span class="unread-count" *ngIf="(conversation.kind !== 'group' || !conversation.accessNeedsVerification) && conversation.unreadCount" [attr.aria-label]="conversation.unreadCount + ' unread messages'">{{ conversation.unreadCount }}</span>
             </button>
             <button #archiveActionTooltipRef="matTooltip" class="archive-chat-button" type="button" [attr.aria-disabled]="archiveActionsPending.has(conversation.id) ? 'true' : null" [attr.aria-label]="archiveActionLabel(conversation)" [attr.aria-busy]="archiveActionsPending.has(conversation.id) ? 'true' : null" [matTooltip]="archiveActionTooltip(conversation)" matTooltipClass="archive-chat-action-tooltip" [matTooltipDisabled]="archiveActionsPending.size > 0" matTooltipPosition="above" (click)="toggleArchive(conversation)"><zwei-icon [name]="archiveActionIcon(conversation)"></zwei-icon></button>
+            @if (archiveMode === 'active' && organization && !(conversation.kind === 'group' && conversation.accessNeedsVerification)) {
+                @let pinned = organization.pins().has(conversation.id);
+                <button class="pin-chat" type="button" [disabled]="!organization.ready() || !!organization.pending() || archiveActionsPending.has(conversation.id)"
+                    [attr.aria-pressed]="pinned" [attr.aria-label]="(pinned ? 'Unpin ' : 'Pin ') + conversationName(conversation)"
+                    (click)="organization.toggle('pins', conversation.id)"><zwei-icon name="pin"></zwei-icon></button>
+            }
             </div>
-            <div class="empty-rail" *ngIf="items.length === 0 && !isLoading" role="status">
+            }
+            @if (!rail.rows.length && !isLoading && chatFilter !== 'All') {
+                <p class="rail-section" role="status">{{ chatFilter === 'Unread' ? 'No unread chats in this list.' : 'No groups in this list.' }}</p>
+            }
+            <div class="empty-rail" *ngIf="!rail.rows.length && chatFilter === 'All' && !isLoading" role="status">
                 <img src="assets/zwei-app-icon.svg" width="48" height="48" alt="">
                 <span>{{ archiveMode === 'active' ? 'No conversations yet.' : 'No archived chats.' }}</span>
                 <small>{{ archiveMode === 'active' ? 'Search for someone or create a group to get started.' : 'Archive a conversation from All chats to find it here.' }}</small>

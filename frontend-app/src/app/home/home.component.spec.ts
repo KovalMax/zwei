@@ -32,6 +32,34 @@ function giphyPage(results: GiphySearchResult[], offset = 0, count = results.len
 }
 
 describe('HomeComponent', () => {
+    it('does not open a stale contact or launch video after the user changes search or section', () => {
+        const late = new Subject<Conversation>();
+        const start = vi.fn();
+        const service = {create: () => late, searchUsers: () => of([])} as unknown as ConversationService;
+        const home = createHomeComponent(service, {} as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef,
+            {} as DataProviderService, {state:{phase:'idle'}, start} as unknown as CallFacade);
+        home.socketReady = true;
+        home.changeSection('people');
+        home.startConversation({id:'user-fern'}, true);
+        expect(home.contactPending).toBe(true);
+        home.searchQuery = 'Pine';
+        home.searchUsers();
+        late.next({...conversation('fern'), kind:'direct'});
+        late.complete();
+        expect(home.searchQuery).toBe('Pine');
+        expect(home.selectedConversation).toBeUndefined();
+        expect(start).not.toHaveBeenCalled();
+
+        const second = new Subject<Conversation>();
+        vi.spyOn(service, 'create').mockReturnValue(second);
+        home.changeSection('chats');
+        home.startConversation({id:'user-fern'});
+        home.changeSection('people');
+        second.next({...conversation('fern'),kind:'direct'});
+        second.complete();
+        expect(home.section).toBe('people');
+        expect(home.selectedConversation).toBeUndefined();
+    });
     let component: HomeComponent;
     let fixture: ComponentFixture<HomeComponent>;
 

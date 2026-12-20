@@ -12,6 +12,8 @@ const (
 	RateBucketConversationCreate = "conversation-create"
 	RateBucketConversationGet    = "conversation-get"
 	RateBucketGroupList          = "group-list"
+	RateBucketOrganization       = "organization"
+	RateBucketOrganizationChange = "organization-change"
 	RateBucketGroupGet           = "group-get"
 	RateBucketGroupMutation      = "group-mutation"
 	RateBucketHistory            = "history"

@@ -3095,6 +3095,77 @@ test('direct call offers and answers connect in the browser UI', async ({browser
   }
 });
 
+test('favorites stay independent when archiving unpins a synchronized chat', async ({browser}, testInfo) => {
+  test.setTimeout(150_000);
+  const owner = await browser.newPage();
+  const peer = await browser.newPage();
+  const sibling = await browser.newPage();
+  const email = uniqueEmail('pin-owner');
+  const contact = uniqueEmail('favorite-contact');
+  const navigate = (page: Page, name: string) => page.getByRole('navigation', {name:'Workspace'}).getByRole('button', {name, exact:true}).click();
+  try {
+    await register(owner, email, 'Fern Owner');
+    await register(peer, contact, 'Willow Contact');
+    await owner.getByPlaceholder('Name or email').fill(contact);
+    await owner.locator('.search-result').filter({hasText:contact}).click();
+    const pin = owner.getByRole('button', {name:'Pin Willow Contact', exact:true});
+    await pin.click();
+    await expect(owner.getByRole('heading', {name:'Pinned'})).toBeVisible();
+    await owner.setViewportSize({width:390,height:844});
+    await owner.getByRole('button',{name:'Back to chats'}).click();
+    await navigate(owner,'People');
+    const all = owner.getByRole('region',{name:'All contacts'});
+    await all.getByRole('button',{name:'Favorite Willow Contact'}).click();
+    const favorites = owner.getByRole('region',{name:'Favorites'});
+    await expect(favorites.getByRole('button',{name:'Message Willow Contact'})).toBeVisible();
+    await sibling.goto('/login');
+    await login(sibling,email);
+    await expect(sibling.getByRole('button',{name:'Unpin Willow Contact'})).toBeVisible();
+    await navigate(peer,'People');
+    await expect(peer.getByRole('region',{name:'All contacts'})).toContainText('Fern Owner');
+    await expect(peer.getByRole('heading',{name:'Favorites'})).toHaveCount(0);
+    for (const section of ['People','Chats']) {
+      await navigate(owner,section);
+      for (const width of [390,1024,1440,2560]) {
+        await owner.setViewportSize({width,height:width===390 ? 844 : 960});
+        for (const theme of ['light','dark'] as const) {
+          await setTheme(owner,theme);
+          const row = owner.locator(section==='People' ? '.contact-row' : '.conversation-row').first();
+          await expect(row).toBeVisible();
+          expect(await row.evaluate(el => {
+            const buttons = Array.from(el.querySelectorAll('button'), b => b.getBoundingClientRect());
+            return el.scrollWidth <= el.clientWidth + 1 && buttons.every((b,i) => b.width >= 44 && b.height >= 44 &&
+              b.right <= innerWidth && (i === 0 || buttons[i-1].right <= b.left + 1));
+          })).toBe(true);
+          const heading = owner.getByRole('heading',{name:section==='People' ? 'Favorites' : 'Pinned',exact:true});
+          expect((await measureRenderedTextContrastAtSurface(heading)).ratio).toBeGreaterThanOrEqual(4.5);
+          await owner.screenshot({path:testInfo.outputPath(`organization-${section}-${theme}-${width}.png`)});
+        }
+      }
+    }
+    await owner.getByRole('button',{name:'Create group'}).click();
+    await owner.getByLabel('Group name').fill('Pine group');
+    await owner.locator('.group-create-card').getByRole('button',{name:'Create group'}).click();
+    await owner.getByRole('button',{name:'Pin Pine group'}).click();
+    await expect(owner.locator('.person-option').first()).toHaveAttribute('aria-label','Pine group');
+    await owner.getByRole('button',{name:'Groups',exact:true}).click();
+    await expect(owner.locator('.person-option')).toHaveCount(1);
+    await owner.getByRole('button',{name:'All',exact:true}).click();
+    await owner.getByRole('button',{name:'Archive Willow Contact'}).click();
+    await expect(owner.getByRole('button',{name:'Unpin Willow Contact'})).toHaveCount(0);
+    await owner.getByRole('button',{name:'Archived',exact:true}).click();
+    await owner.getByRole('button',{name:'Restore Willow Contact'}).click();
+    await expect(owner.getByText('No archived chats.')).toBeVisible();
+    await owner.getByRole('button',{name:'All chats'}).click();
+    await expect(pin).toBeVisible();
+    await expect(sibling.getByRole('button',{name:'Pin Willow Contact',exact:true})).toBeVisible({timeout:22000});
+    await navigate(sibling,'People');
+    await expect(sibling.getByRole('region',{name:'Favorites'})).toContainText('Willow Contact');
+  } finally {
+    await Promise.allSettled([owner.close(), peer.close(), sibling.close()]);
+  }
+});
+
 test('private identity, invisible presence and appearance follow the account', async ({browser}, testInfo) => {
   test.setTimeout(150_000);
   const owner = await browser.newPage();

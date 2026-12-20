@@ -26,6 +26,7 @@ type Handler struct {
 	history       historyStore
 	groups        *application.Groups
 	archive       archiveService
+	organizer     *application.Organizer
 	limiter       application.RequestLimiter
 }
 
@@ -38,11 +39,16 @@ type archiveService interface {
 	Set(context.Context, uuid.UUID, uuid.UUID, bool) error
 }
 
-func NewHandler(sender *messaging.Sender, sessions *sharedauth.SessionValidator, conversations *postgres.Repository, history historyStore, groups *application.Groups, archive archiveService, limiter application.RequestLimiter) *Handler {
-	return &Handler{sender: sender, sessions: sessions, conversations: conversations, history: history, groups: groups, archive: archive, limiter: limiter}
+func NewHandler(sender *messaging.Sender, sessions *sharedauth.SessionValidator, conversations *postgres.Repository, history historyStore, groups *application.Groups, archive archiveService, organizer *application.Organizer, limiter application.RequestLimiter) *Handler {
+	return &Handler{sender: sender, sessions: sessions, conversations: conversations, history: history, groups: groups, archive: archive, organizer: organizer, limiter: limiter}
 }
 
 func (h *Handler) Register(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/chat/organization", h.organization)
+	for _, method := range []string{"PUT", "DELETE"} {
+		mux.HandleFunc(method+" /api/chat/organization/favorites/{id}", h.organizationChange(h.organizer.Favorite))
+		mux.HandleFunc(method+" /api/chat/organization/pins/{id}", h.organizationChange(h.organizer.Pin))
+	}
 	mux.HandleFunc("POST /api/chat/pictures", h.visiblePictures)
 	mux.HandleFunc("GET /api/chat/pictures/{kind}/{id}", h.picture)
 	mux.HandleFunc("PUT /api/chat/pictures/{kind}/{id}", h.picture)
