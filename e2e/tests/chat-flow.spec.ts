@@ -201,7 +201,7 @@ async function measureCallNotificationSurface(page: Page, cardSelector: string) 
     const profile = card?.querySelector<HTMLElement>('app-call-profile');
     const panelStyle = panel ? getComputedStyle(panel) : undefined;
     const panelBounds = panel?.getBoundingClientRect();
-    const header = panel?.parentElement?.querySelector<HTMLElement>('.chat-header');
+    const header = panel?.closest('.chat-panel')?.querySelector<HTMLElement>('.chat-header');
     const headerStyle = header ? getComputedStyle(header) : undefined;
     const cardStyle = card ? getComputedStyle(card) : undefined;
     const actionsStyle = actions ? getComputedStyle(actions) : undefined;
@@ -2302,6 +2302,15 @@ async function assertGroupPresentationLayout(page: Page, testInfo: import('@play
   await page.screenshot({path: testInfo.outputPath(`group-call-presentation-${theme}-${viewport.width}-end.png`), fullPage: false, timeout: 15_000});
 }
 
+async function setKeyboardViewport(page: Page, height: number | null): Promise<void> {
+  await page.evaluate(value => {
+    const viewport = window.visualViewport!;
+    if (value === null) Reflect.deleteProperty(viewport, 'height');
+    else Object.defineProperty(viewport, 'height', {configurable: true, value});
+    viewport.dispatchEvent(new Event('resize'));
+  }, height);
+}
+
 test('four group call participants can turn their cameras on independently', async ({browser}, testInfo) => {
   test.setTimeout(150_000);
   const people = ['a', 'b', 'c', 'd'].map(letter => ({name: `Camera ${letter.toUpperCase()}`, email: uniqueEmail(`camera-${letter}`)}));
@@ -2357,8 +2366,70 @@ test('four group call participants can turn their cameras on independently', asy
         expect(tile.right).toBeLessThanOrEqual(bounds.column.right + 1);
       }
       await page.screenshot({path: testInfo.outputPath(`group-cameras-${artifact}.png`)});
+      const focus = page.getByRole('button', {name: 'Focus You', exact: true});
+      await focus.click();
+      await expect(page.locator('.camera-tiles figure:visible')).toHaveCount(1);
+      await focus.click();
+      await expect(page.locator('.camera-tiles figure:visible')).toHaveCount(4);
+      const toolbar = page.locator('.video-toolbar');
+      if (page === lateJoiner) await toolbar.getByText('Messages').click();
+      const draft = page.locator('.composer textarea');
+      await draft.fill('During the call');
+      const camera = page.locator('.camera-tiles video').first();
+      const stream = await camera.evaluateHandle((node: HTMLVideoElement) => node.srcObject);
+      const stage = await page.locator('.stage-column').boundingBox();
+      const thread = await page.locator('.call-thread').boundingBox();
+      expect(stage && thread && (page === lateJoiner ? stage.y + stage.height <= thread.y + 1 :
+        stage.x + stage.width <= thread.x + 1)).toBe(true);
+      await page.screenshot({path: testInfo.outputPath(`split-${artifact}.png`)});
+      expect(await page.locator('.group-call-content').evaluate(body => {
+        const bounds = body.getBoundingClientRect();
+        return Array.from(body.querySelectorAll('figure')).every(tile => {
+          const rect = tile.getBoundingClientRect();
+          return rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1;
+        });
+      })).toBe(true);
+      await toolbar.getByText('Focus video').click();
+      await expect(draft).toBeHidden();
+      await toolbar.getByText('Messages').click();
+      await expect(draft).toHaveValue('During the call');
+      expect(await camera.evaluate((node: HTMLVideoElement, original) => node.srcObject === original, stream)).toBe(true);
+      await stream.dispose();
+      if (page === lateJoiner) {
+        await draft.click();
+        await expect(draft).toBeFocused();
+        await setKeyboardViewport(page, 448);
+        const restore = toolbar.getByRole('button', {name: 'Restore video'});
+        await expect(restore).toBeVisible();
+        await expect(page.locator('.stage-column')).toBeHidden();
+        await toolbar.getByRole('button', {name: 'Mute', exact: true}).click();
+        await toolbar.getByRole('button', {name: 'Unmute', exact: true}).click();
+        await expect(toolbar.getByRole('button', {name: 'Leave', exact: true})).toBeVisible();
+        const controls = await toolbar.locator('button:visible').evaluateAll(nodes =>
+          nodes.map(node => node.getBoundingClientRect().toJSON()));
+        expect(controls).toHaveLength(3);
+        for (const [index, control] of controls.entries()) {
+          expect(control.height).toBeGreaterThanOrEqual(44);
+          expect(control.left).toBeGreaterThanOrEqual(index ? controls[index - 1].right : 0);
+          expect(control.right).toBeLessThanOrEqual(390);
+        }
+        expect(await draft.evaluate(node => node.getBoundingClientRect().bottom)).toBeLessThanOrEqual(448);
+        await page.screenshot({path: testInfo.outputPath('group-typing.png'), clip: {x: 0, y: 0, width: 390, height: 448}});
+        await restore.click();
+        await setKeyboardViewport(page, null);
+        await expectCameraFrame(page, 'You');
+        await toolbar.getByText('Messages').click();
+        await expect(draft).toHaveValue('During the call');
+        await toolbar.getByText('Focus video').click();
+      }
     }
-    await departing.getByRole('button', {name: 'Leave call', exact: true}).click();
+    await departing.setViewportSize({width: 390, height: 844});
+    await departing.locator('.video-toolbar').getByText('Messages').click();
+    await departing.locator('.composer textarea').click();
+    await expect(departing.locator('.composer textarea')).toBeFocused();
+    await setKeyboardViewport(departing, 448);
+    await departing.locator('.video-toolbar').getByRole('button', {name: 'Leave', exact: true}).click();
+    await setKeyboardViewport(departing, null);
     await expect(owner.locator('app-call-camera-tiles video')).toHaveCount(3);
     await owner.getByRole('button', {name: 'Present screen'}).click();
     const presentation = lateJoiner.locator('.group-presentation');
@@ -2500,6 +2571,35 @@ test('direct call offers and answers connect in the browser UI', async ({browser
     await expectCameraFrame(alice, 'You');
     await expectCameraFrame(bob, 'Alice');
     await expect(bob.locator('.call-screen-stage')).toHaveCount(0);
+    const toolbar = alice.locator('.video-toolbar');
+    await expect(toolbar).toBeVisible();
+    if (await toolbar.getByText('Messages').isVisible()) await toolbar.getByText('Messages').click();
+    await alice.locator('.composer textarea').fill('Live video message');
+    await alice.locator('.composer textarea').press('Enter');
+    await expect(bob.locator('.message-bubble').filter({hasText: 'Live video message'})).toHaveCount(1);
+    await toolbar.getByText('Hide chats').click();
+    await expect(alice.locator('.conversation-rail')).toBeHidden();
+    await toolbar.getByText('Show chats').click();
+    await expect(alice.locator('.conversation-rail')).toBeVisible();
+    for (const width of [2560, 1440, 1024, 390, 320]) {
+      await bob.setViewportSize({width, height: width <= 390 ? 844 : 900});
+      const peerVideo = bob.locator('.camera-tiles video').first();
+      await expect(peerVideo).toBeInViewport({ratio: 0.99});
+      expect(await bob.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await bob.screenshot({path: testInfo.outputPath(`direct-video-${width}.png`)});
+    }
+    await bob.locator('.video-toolbar').getByText('Messages').click();
+    await bob.locator('.composer textarea').click();
+    await expect(bob.locator('.composer textarea')).toBeFocused();
+    await setKeyboardViewport(bob, 440);
+    await expect(bob.locator('.video-toolbar').getByText('Mute', {exact: true})).toBeVisible();
+    await bob.locator('.video-toolbar').getByText('Mute', {exact: true}).click();
+    await bob.locator('.video-toolbar').getByText('Unmute', {exact: true}).click();
+    await setKeyboardViewport(bob, null);
+    await expectCameraFrame(bob, 'Alice');
+    await bob.setViewportSize({width: 1440, height: 900});
+    await toolbar.getByText('Focus video').click();
+    await expectCameraFrame(alice, 'You');
     await alice.getByRole('button', {name: 'Minimize call', exact: true}).click();
     const returnToCamera = alice.getByRole('button', {name: /Return to call with Bob, your camera is on/});
     await expect(returnToCamera).toBeVisible();
