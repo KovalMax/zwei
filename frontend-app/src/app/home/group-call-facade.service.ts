@@ -108,6 +108,7 @@ interface PresentationAttempt {
 }
 
 interface PendingPresentationRelease {
+    readonly kind: 'unverified' | 'revoked';
     readonly roomID: string;
     readonly roomGeneration: number;
     readonly conversationID: string;
@@ -2179,8 +2180,9 @@ export class GroupCallFacade implements OnDestroy {
             attempt.claim = {requestID, syncRequestID, timer, resolve};
             // Commands on this socket are ordered. A correlated ownership
             // snapshot reads the result of our claim even if its broadcast is lost.
+            const previousRelease = this.pendingPresentationRelease;
             if (!this.send({type: 'group.call.presenter.start', request_id: requestID, payload}, generation)) return;
-            this.pendingPresentationRelease = undefined;
+            if (this.pendingPresentationRelease === previousRelease) this.pendingPresentationRelease = undefined;
             if (attempt.claim) {
                 this.send({type: 'group.call.sync', request_id: syncRequestID, payload: {...payload, ownership_status: true}}, generation);
             }
@@ -2200,7 +2202,7 @@ export class GroupCallFacade implements OnDestroy {
         const presenterChanged = presenterEvent || !sameParticipant(previous, room.presenter);
         const release = this.pendingPresentationRelease;
         if (release && (!this.matchesPresentationRelease(release, room) ||
-            presenterChanged && !sameParticipant(room.presenter, release.presenter))) this.pendingPresentationRelease = undefined;
+            release.kind === 'unverified' && presenterChanged && !sameParticipant(room.presenter, release.presenter))) this.pendingPresentationRelease = undefined;
 
         const attempt = this.presentationAttempt;
         if (!attempt || attempt.revoked) return;
@@ -2214,10 +2216,23 @@ export class GroupCallFacade implements OnDestroy {
         const takingOver = room.presenter && presenterChanged;
         const acknowledgedStop = attempt.releasing && !room.presenter;
         if (stillParticipating && (acknowledgedStop || !(attempt.confirmed || attempt.observedClaim || takingOver))) return;
+        if (takingOver && stillParticipating && !attempt.confirmed && (attempt.claim || attempt.unverifiedClaim)) {
+            // Stopping the local capture does not cancel the submitted command.
+            // The other presenter's revision may precede our claim on the server.
+            this.rememberPresentationRelease(attempt, this.lastAppliedStateRevision, 'revoked');
+        }
         // Stop captured media immediately, including tracks still being attached.
         // The outstanding sender operation retains its place in the peer queue.
         attempt.revoked = true;
         void this.finishPresentation(attempt);
+    }
+    private rememberPresentationRelease(attempt: PresentationAttempt, baselineRevision: number, kind: PendingPresentationRelease['kind']): void {
+        const {room, generation, presenter} = attempt;
+        // Keep only the identity through an in-flight poll and its next verification.
+        this.pendingPresentationRelease = {
+            roomID: room.room_id, roomGeneration: room.generation, conversationID: room.conversation_id, membershipRevision: room.membership_revision,
+            kind, generation, presenter, baselineRevision, deadline: Date.now() + 2 * groupSyncInterval + groupSyncTimeout,
+        };
     }
     private matchesPresentationRelease(release: PendingPresentationRelease, room: GroupCallRoomPayload): boolean {
         return this.current(release.generation) && Date.now() < release.deadline && room.room_id === release.roomID &&
@@ -2281,18 +2296,13 @@ export class GroupCallFacade implements OnDestroy {
                 attempt.releasing = true;
                 this.send({type: 'group.call.presenter.stop', request_id: createRandomID(), payload: {conversation_id: room.conversation_id, room_id: room.room_id, generation: room.generation}}, generation);
             } else if (attempt.unverifiedClaim && !attempt.revoked && attempt.claimBaselineRevision !== undefined) {
-                // Keep one identity-only release through an in-flight poll and its next verification.
-                this.pendingPresentationRelease = {
-                    roomID: room.room_id, roomGeneration: room.generation, conversationID: room.conversation_id, membershipRevision: room.membership_revision,
-                    generation, presenter: attempt.presenter, baselineRevision: attempt.claimBaselineRevision,
-                    deadline: Date.now() + 2 * groupSyncInterval + groupSyncTimeout,
-                };
+                this.rememberPresentationRelease(attempt, attempt.claimBaselineRevision, 'unverified');
             }
             // The call or presenter can change while the sender detaches.
             if (!this.ownsPresentationAttempt(attempt)) return;
             this.presentationAttempt = undefined;
             this.setState({...this.state, shareTransitioning: false, statusLabel: attempt.revoked ? this.state.statusLabel : statusLabel ?? this.state.statusLabel});
-            if (attempt.claimBaselineRevision === undefined) this.releasePendingPresentation();
+            this.releasePendingPresentation();
         });
         this.resolvePresentationClaim(attempt, 'cancelled');
         if (capture) {

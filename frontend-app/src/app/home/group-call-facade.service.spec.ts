@@ -3633,6 +3633,81 @@ describe('GroupCallFacade', () => {
         })(),
     );
 
+    it.each(['before cleanup', 'in the next room sync', 'after another presenter starts', 'after the other presenter stops', 'on another device', 'during a retry'] as const)(
+        'handles a revoked presentation claim reported %s',
+        outcome => fakeAsync(async () => {
+            const self = {user_id: 'a-self', device_id: 'a-device'};
+            const peer = {user_id: 'z-peer', device_id: 'z-device'};
+            const anotherPeer = {user_id: 'm-peer', device_id: 'm-device'};
+            const participants = [self, peer, anotherPeer];
+            await facade.start('group-1', self.user_id);
+            acceptStarted(room('group.call.started', 'active', 'group-1', 1, 1, participants));
+
+            const video = testDisplayTrack('video').track;
+            const audio = testDisplayTrack('audio').track;
+            const capture = testDisplayStream(video, audio);
+            const retryCapture = testDisplayStream(testDisplayTrack('video').track, testDisplayTrack('audio').track);
+            const getDisplayMedia = vi.fn().mockResolvedValueOnce(capture).mockResolvedValueOnce(retryCapture);
+            Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {configurable: true, value: getDisplayMedia});
+            facade.setScreenShareAudioEnabled(true);
+            const startup = facade.startPresentation('720p');
+            await tick(0);
+            const claimSync = sentRequestID('group.call.sync');
+            expect(claimSync).not.toBe('');
+
+            const presenterStarted = (revision: number, presenter: GroupCallParticipant, roster = participants): void => {
+                const event = room('group.call.presenter.start', 'active', 'group-1', 1, revision, roster);
+                events.next({...event, payload: {...event.payload, presenter}});
+            };
+            const stops = (): {payload: unknown}[] => send.mock.calls.map(([command]) => command)
+                .filter(command => command.type === 'group.call.presenter.stop');
+            presenterStarted(2, peer);
+            expect(facade.state.room?.presenter).toEqual(peer);
+            expect(video.stop).toHaveBeenCalledOnce();
+            expect(audio.stop).toHaveBeenCalledOnce();
+            expect(stops()).toHaveLength(0);
+
+            if (outcome === 'before cleanup') presenterStarted(3, self);
+            await startup;
+            await tick(0);
+            expect(facade.state.presentation).toBeUndefined();
+            expect(senders.filter(({sender}) => sender.track === video || sender.track === audio)).toHaveLength(0);
+
+            if (outcome === 'in the next room sync') {
+                await tick(10_000);
+                const requestID = sentRequestID('group.call.sync', 1);
+                expect(requestID).not.toBe('');
+                events.next(synced(requestID, {state_revision: 3, participants, presenter: self}));
+            } else if (outcome === 'after another presenter starts' || outcome === 'after the other presenter stops') {
+                if (outcome === 'after another presenter starts') presenterStarted(3, anotherPeer);
+                else events.next(room('group.call.presenter.stop', 'active', 'group-1', 1, 3, participants));
+                expect(stops()).toHaveLength(0);
+                presenterStarted(4, self);
+            } else if (outcome === 'on another device') {
+                const otherDevice = {...self, device_id: 'a-replacement'};
+                presenterStarted(3, otherDevice, [otherDevice, peer, anotherPeer]);
+                expect(facade.state.room?.presenter).toEqual(otherDevice);
+                expect(stops()).toHaveLength(0);
+                presenterStarted(4, self);
+            } else if (outcome === 'during a retry') {
+                const retry = facade.startPresentation('720p');
+                await tick(0);
+                const requestID = sentRequestID('group.call.sync', 1);
+                expect(requestID).not.toBe('');
+                presenterStarted(3, self);
+                expect(facade.state.presentation).toBeUndefined();
+                expect(stops()).toHaveLength(0);
+                events.next(synced(requestID, {state_revision: 4, participants, presenter: self}));
+                await retry;
+                expect(facade.state.presentation).toBe(retryCapture);
+            }
+
+            if (outcome !== 'on another device' && outcome !== 'during a retry') {
+                expect(stops()).toEqual([expect.objectContaining({payload: {conversation_id: 'group-1', room_id: 'room-1', generation: 1}})]);
+            } else expect(stops()).toHaveLength(0);
+        })(),
+    );
+
     it('keeps a second presentation pending when the previous stop arrives during its claim', fakeAsync(async () => {
         const self = {user_id: 'a-self', device_id: 'a-device'};
         const peer = {user_id: 'z-peer', device_id: 'z-device'};
