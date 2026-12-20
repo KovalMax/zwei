@@ -16,7 +16,7 @@ export interface BrowserV3Intent {
     readonly scopeId: string | null;
     readonly binding: BrowserV3Binding | null;
     readonly pending: PendingOperation | null;
-    /** Only proofs known to have been revoked by our confirmed rotation or logout. */
+    /** Deselect these proofs locally and let the server verify eligibility for retirement. */
     readonly retiring: readonly string[];
 }
 

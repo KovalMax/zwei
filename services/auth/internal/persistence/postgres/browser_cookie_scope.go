@@ -187,6 +187,32 @@ func (r *Repository) ReserveBrowserCookie(ctx context.Context, scope BrowserCook
 	return deadline, nil
 }
 
+// VoidBrowserCookieReservation fences the exact unconsumed request under the
+// same scope lock as issuance. The normal compaction path keeps its replay ID.
+func (r *Repository) VoidBrowserCookieReservation(ctx context.Context, scope BrowserCookieScope, request BrowserCookieRequest) error {
+	if request.Validate() != nil || request.Purpose != BrowserCookieRotation {
+		return application.ErrInvalidInput
+	}
+	tx, err := r.beginBrowserCookieScope(ctx, scope)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	// An absolute expiry keeps the request terminal across clock changes.
+	tag, err := tx.Exec(ctx, `UPDATE browser_cookie_reservations SET deadline='-infinity'
+		WHERE scope_id=$1 AND request_id=$2 AND purpose=$3 AND browser_id=$4 AND generation=$5
+		AND prior_proof_hash IS NOT DISTINCT FROM $6::bytea AND NOT expired AND proof_hash IS NULL`,
+		scope.ID, request.ID, request.Purpose, request.Browser, request.Generation, browserCookiePriorProof(request))
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		// The row could have been consumed after the rejection rolled back.
+		return ErrBrowserCookieReservation
+	}
+	return tx.Commit(ctx)
+}
+
 // ConsumeBrowserCookie records the new proof hash and runs its issuance
 // mutation in the same transaction. mutate must use this transaction for all
 // persistent changes and must neither finish it nor emit any credentials.

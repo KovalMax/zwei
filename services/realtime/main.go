@@ -135,7 +135,9 @@ func main() {
 	})
 	startBackground(func() {
 		superviseRedisSubscription(ctx, func(subscriptionContext context.Context) error {
-			return coordination.ConsumeMessages(subscriptionContext, func(change redisinfra.MessageChange) { hub.DeliverMessageCreated(change.Message) })
+			return coordination.ConsumeMessages(subscriptionContext, func(change redisinfra.MessageChange) {
+				hub.DeliverMessageFanout(subscriptionContext, change.Message)
+			})
 		})
 	})
 	startBackground(func() {
