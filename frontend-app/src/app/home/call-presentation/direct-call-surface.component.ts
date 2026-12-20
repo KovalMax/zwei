@@ -25,6 +25,7 @@ export type DirectCallSurfaceIntent =
 export class DirectCallSurfaceComponent {
     @Input({required: true}) public state?: CallState;
     @Input() public profile?: CallPresentationProfile;
+    @Input() public selfID?: string;
     @Input() public controls: readonly CallPresentationControl[] = [];
     @Input() public actions: readonly CallPresentationAction[] = [];
     @Input() public panelClass = '';

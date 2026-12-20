@@ -1,4 +1,5 @@
 export interface CallPresentationProfile {
+    readonly userID?: string;
     readonly name: string;
     readonly status: string;
     readonly initials?: string;
@@ -18,6 +19,7 @@ export interface CallPresentationParticipants {
 }
 
 export interface CallCameraTile {
+    readonly userID?: string;
     readonly id: string;
     readonly name: string;
     readonly stream?: MediaStream;

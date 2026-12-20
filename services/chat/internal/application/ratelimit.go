@@ -16,6 +16,8 @@ const (
 	RateBucketGroupMutation      = "group-mutation"
 	RateBucketHistory            = "history"
 	RateBucketCallHistory        = "call-history"
+	RateBucketPicture            = "picture"
+	RateBucketPictureChange      = "picture-change"
 	RateBucketMessage            = "message"
 )
 

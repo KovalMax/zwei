@@ -7,6 +7,7 @@ import {AppMaterialModule} from '../app-material.module';
 import {SharedModule} from '../shared/shared.module';
 import {ProfileComponent} from '../profile/profile.component';
 import {WorkspaceNavigationComponent} from './workspace-navigation.component';
+import {AvatarComponent} from '../shared/avatar.component';
 import {CallDeviceControlsComponent} from './call-presentation/call-device-controls.component';
 import {CallCameraTilesComponent} from './call-presentation/call-camera-tiles.component';
 import {CallIconActionsComponent} from './call-presentation/call-icon-actions.component';
@@ -48,6 +49,7 @@ const routes: Routes = [{path: '', component: HomeComponent}];
         CommonModule,
         ProfileComponent,
         WorkspaceNavigationComponent,
+        AvatarComponent,
         FormsModule,
         OverlayModule,
         RouterModule.forChild(routes),

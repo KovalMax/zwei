@@ -100,6 +100,7 @@ func main() {
 	handler := httptransport.NewHandler(authService, adminService, validator, adminIPs, origins, cfg.VAPIDPublicKey, cfg.GiphyAPIKey)
 	mux := runtime.NewHealthHandler("auth")
 	handler.Register(mux)
+	handler.RegisterIdentity(mux, repository)
 	if cfg.OTPValidatorsReady && len(cfg.OTPVerifierKey) > 0 {
 		if _, ok := origins[cfg.OTPChatOrigin]; !ok {
 			panic("OTP chat origin must be allowed")

@@ -110,5 +110,9 @@ func (r *PresenceRepository) ResolveReadRecipients(ctx context.Context, userID, 
 // membership rules with read-cursor fanout, without exposing that broader
 // repository capability to the realtime application port.
 func (r *PresenceRepository) ResolveTypingRecipients(ctx context.Context, userID, conversationID uuid.UUID) ([]uuid.UUID, error) {
+	states, err := r.Availability(ctx, []uuid.UUID{userID})
+	if err != nil || states[userID] == "" || states[userID] == "invisible" {
+		return nil, err
+	}
 	return r.ResolveReadRecipients(ctx, userID, conversationID)
 }

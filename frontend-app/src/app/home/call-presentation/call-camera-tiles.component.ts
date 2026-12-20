@@ -11,7 +11,7 @@ import {CallCameraTile} from '../call-presentation.model';
                 <figure [class.primary]="focused === tile.id">
                     <video *ngIf="tile.stream; else cameraOff" autoplay playsinline [muted]="true"
                            [srcObject]="tile.stream" [attr.aria-label]="tile.name + ' camera'"></video>
-                    <ng-template #cameraOff><div class="camera-off"><zwei-icon name="videocam_off"></zwei-icon>Camera off</div></ng-template>
+                    <ng-template #cameraOff><div class="camera-off"><app-avatar style="width: 48px; height: 48px" [id]="tile.userID" [initials]="tile.name.slice(0,1)"></app-avatar>Camera off</div></ng-template>
                     <figcaption>
                         <button *ngIf="!compact && tiles.length > 1; else name" type="button"
                             [attr.aria-pressed]="focused === tile.id" [attr.aria-label]="'Focus ' + tile.name"

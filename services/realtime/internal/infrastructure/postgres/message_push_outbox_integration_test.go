@@ -295,7 +295,7 @@ func (offlineMessagePushPresence) Online(context.Context, []uuid.UUID) (map[uuid
 
 func TestPushTargetsAndAttemptsResolveOnlyEligibleOwnedEndpoints(t *testing.T) {
 	db, ctx := isolatedPushDB(t)
-	_, err := db.Exec(ctx, `CREATE TABLE users(id uuid PRIMARY KEY,display_name text NOT NULL,alert_mode text NOT NULL); CREATE TABLE messages(id uuid PRIMARY KEY,conversation_id uuid NOT NULL,sender_id uuid NOT NULL,sequence bigint NOT NULL,expires_at timestamptz); CREATE TABLE conversation_members(conversation_id uuid,user_id uuid,active boolean NOT NULL,visible_from_sequence bigint NOT NULL); CREATE TABLE devices(id uuid PRIMARY KEY,user_id uuid NOT NULL,revoked_at timestamptz); CREATE TABLE push_subscriptions(id uuid PRIMARY KEY,user_id uuid NOT NULL,device_id uuid NOT NULL,encryption_version text NOT NULL,encrypted_subscription bytea NOT NULL,endpoint_fingerprint bytea NOT NULL,vapid_key_id text,created_at timestamptz NOT NULL DEFAULT now());`)
+	_, err := db.Exec(ctx, `CREATE TABLE quiet_periods(user_id uuid,started_at timestamptz,ended_at timestamptz); CREATE TABLE users(id uuid PRIMARY KEY,display_name text NOT NULL,alert_mode text NOT NULL); CREATE TABLE messages(id uuid PRIMARY KEY,conversation_id uuid NOT NULL,sender_id uuid NOT NULL,sequence bigint NOT NULL,expires_at timestamptz); CREATE TABLE conversation_members(conversation_id uuid,user_id uuid,active boolean NOT NULL,visible_from_sequence bigint NOT NULL); CREATE TABLE devices(id uuid PRIMARY KEY,user_id uuid NOT NULL,revoked_at timestamptz); CREATE TABLE push_subscriptions(id uuid PRIMARY KEY,user_id uuid NOT NULL,device_id uuid NOT NULL,encryption_version text NOT NULL,encrypted_subscription bytea NOT NULL,endpoint_fingerprint bytea NOT NULL,vapid_key_id text,created_at timestamptz NOT NULL DEFAULT now());`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,11 +343,26 @@ func TestPushTargetsAndAttemptsResolveOnlyEligibleOwnedEndpoints(t *testing.T) {
 	if _, err := db.Exec(ctx, `INSERT INTO push_subscriptions(id,user_id,device_id,encryption_version,encrypted_subscription,endpoint_fingerprint,vapid_key_id) VALUES($1,$2,$3,$4,$5,$6,'old')`, thirdSubscription, recipientID, thirdDevice, secondVersion, secondCiphertext, secondFingerprint); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(ctx, `ALTER TABLE messages ADD COLUMN created_at timestamptz DEFAULT now()-interval '1 minute'`); err != nil {
+		t.Fatal(err)
+	}
 	repo := NewMessagePushOutbox(db, codec, "current")
 	intent := messagepush.Intent{MessageID: messageID, ConversationID: conversationID, SenderID: senderID, RecipientID: recipientID, ExpiresAt: time.Now().Add(time.Hour)}
 	targets, eligible, err := repo.Targets(ctx, intent)
 	if err != nil || !eligible || len(targets) != 2 {
 		t.Fatalf("eligible=%t targets=%v err=%v, want the two current registrations", eligible, targets, err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO quiet_periods VALUES($1,now()-interval '2 minutes',now()-interval '30 seconds')`, recipientID); err != nil {
+		t.Fatal(err)
+	}
+	if suppressed, eligible, err := repo.Targets(ctx, intent); err != nil || eligible || len(suppressed) > 0 {
+		t.Fatalf("replayed quiet message eligible=%v err=%v", eligible, err)
+	}
+	if attempt, err := repo.ResolveTarget(ctx, intent, subscriptionID); err != nil || attempt.Eligible || attempt.Found {
+		t.Fatalf("quiet message reached dispatch: eligible=%v found=%v err=%v", attempt.Eligible, attempt.Found, err)
+	}
+	if _, err := db.Exec(ctx, `DELETE FROM quiet_periods`); err != nil {
+		t.Fatal(err)
 	}
 	fingerprints := make(map[uuid.UUID][]byte, len(targets))
 	for _, target := range targets {

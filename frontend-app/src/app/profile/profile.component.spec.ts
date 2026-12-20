@@ -16,7 +16,7 @@ describe('ProfileComponent swipe navigation', () => {
             Object.defineProperty(window, 'innerWidth', {configurable: true, value: 390});
             try {
                 await TestBed.configureTestingModule({imports: [AppModule], providers: [
-                    {provide: HostService, useValue: {isAdminHost: () => admin}},
+                    {provide: HostService, useValue: {isAdminHost: () => admin, authEndpoint: () => '/api/auth/me'}},
                     {provide: AuthService, useValue: {profile: () => of({id: 'user', alert_mode: 'off'})}},
                     {provide: BrowserNotificationService, useValue: {setMode: vi.fn()}},
                     {provide: PushEnrollmentService, useValue: {reconcile: () => Promise.resolve()}},

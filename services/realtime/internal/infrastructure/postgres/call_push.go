@@ -87,7 +87,9 @@ func (r *CallPushRepository) Resolve(ctx context.Context, job callpush.Job, reci
 	}
 	var name string
 	err := r.db.QueryRow(ctx, `SELECT sender.display_name FROM users sender JOIN users recipient ON recipient.id=$2
-		WHERE sender.id=$1 AND recipient.alert_mode='notifications'`, job.StarterID, recipient).Scan(&name)
+		WHERE sender.id=$1 AND recipient.alert_mode='notifications'
+		AND NOT EXISTS (SELECT 1 FROM quiet_periods q WHERE q.user_id=$2 AND q.started_at<=now()
+			AND (q.ended_at IS NULL OR q.ended_at>$3))`, job.StarterID, recipient, job.ExpiresAt.Add(-30*time.Second)).Scan(&name)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", nil, false, nil

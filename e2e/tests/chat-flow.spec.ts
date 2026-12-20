@@ -3095,6 +3095,80 @@ test('direct call offers and answers connect in the browser UI', async ({browser
   }
 });
 
+test('private identity, invisible presence and appearance follow the account', async ({browser}, testInfo) => {
+  test.setTimeout(150_000);
+  const owner = await browser.newPage();
+  const peer = await browser.newPage();
+  const other = await browser.newPage();
+  const email = uniqueEmail('identity-owner');
+  try {
+    await register(owner, email, 'Identity Owner');
+    await register(peer, uniqueEmail('identity-peer'), 'Identity Peer');
+    await other.goto('/login');
+    await login(other, email);
+    await Promise.all([owner, peer, other].map(page => waitForLiveConnection(page)));
+    await owner.getByRole('navigation', {name: 'Workspace'}).getByRole('button', {name: 'Me', exact: true}).click();
+    const edit = owner.locator('summary').filter({hasText: 'Edit profile'});
+    await edit.click();
+    const png = await owner.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 120; canvas.height = 80;
+      const ctx = canvas.getContext('2d')!;
+      ctx.fillStyle = '#008573';
+      ctx.fillRect(0,0,120,80);
+      return canvas.toDataURL().split(',')[1];
+    });
+    const upload = owner.locator('app-avatar.edit input[type=file]');
+    await upload.setInputFiles({name: 'broken.png', mimeType: 'image/png', buffer: Buffer.from('not an image')});
+    await expect(owner.locator('app-avatar.edit [role=alert]')).toBeVisible();
+    await upload.setInputFiles({name: 'portrait.png', mimeType: 'image/png', buffer: Buffer.from(png,'base64')});
+    await expect(owner.locator('app-avatar.edit img')).toBeVisible();
+    await owner.getByLabel('Display name', {exact: true}).fill('Mint Person');
+    await owner.getByLabel('Bio', {exact: true}).fill('Shared with contacts only');
+    await owner.locator('select[name=status]').selectOption('invisible');
+    await owner.getByRole('button', {name: 'Save profile'}).click();
+    await expect(edit).toContainText('Invisible');
+    await owner.getByText('Chat appearance', {exact: true}).click();
+    await owner.getByRole('button', {name: 'Lilac'}).click();
+    await owner.getByRole('button', {name: 'Mist', exact: true}).click();
+    await expect(other.locator('html')).toHaveAttribute('data-bubble','Lilac',{timeout: 22000});
+    await expect(other.locator('html')).toHaveAttribute('data-background','Mist');
+    const request = peer.waitForResponse(response => response.url().endsWith('/api/chat/pictures') && response.request().method() === 'POST');
+    await peer.getByPlaceholder('Name or email').fill(email);
+    await expect(peer.locator('.search-result')).toContainText('Mint Person');
+    expect(await (await request).json()).toEqual([]);
+    await peer.locator('.search-result').click();
+    await expect(peer.locator('.chat-presence')).toHaveText('Offline');
+    await peer.getByRole('button', {name: 'Contact details'}).click();
+    const card = peer.getByRole('region', {name: 'Contact details'});
+    await expect(card).toContainText('Shared with contacts only');
+    await expect.poll(() => card.locator('img').evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(512);
+    await peer.getByRole('button', {name: 'Contact details'}).click();
+    await owner.getByText('Chat appearance', {exact: true}).click();
+    await edit.click();
+    await owner.locator('select[name=status]').selectOption('dnd');
+    await owner.locator('select[name=duration]').selectOption({label: '30 minutes'});
+    for (const width of [390, 1024, 1440, 2560]) {
+      await owner.setViewportSize({width,height:width===390 ? 844 : 960});
+      for (const theme of ['light','dark'] as const) {
+        await setTheme(owner,theme);
+        await edit.scrollIntoViewIfNeeded();
+        const editor = owner.locator('app-browser-settings details').first();
+        expect(await editor.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        expect((await measureRenderedTextContrastAtSurface(edit)).ratio).toBeGreaterThanOrEqual(4.5);
+        await owner.screenshot({path:testInfo.outputPath(`identity-${theme}-${width}.png`)});
+      }
+    }
+    await owner.getByRole('button', {name: 'Save profile'}).click();
+    await expect(peer.locator('.chat-presence')).toHaveText('Do not disturb', {timeout: 20000});
+    await peer.getByRole('button', {name: 'Start audio call'}).click();
+    await expect(owner.getByRole('button', {name: 'Accept', exact: true})).toBeVisible();
+    await owner.getByRole('button', {name: 'Decline'}).click();
+  } finally {
+    await Promise.allSettled([owner.close(), peer.close(), other.close()]);
+  }
+});
+
 test('call history persists missed calls and clears the badge on sibling devices', async ({browser}, testInfo) => {
   test.setTimeout(120_000);
   const caller = await browser.newPage();
