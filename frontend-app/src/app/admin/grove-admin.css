@@ -1,0 +1,81 @@
+:host main.admin-page[aria-labelledby] {
+    background: var(--grove-paper);
+    padding: clamp(12px, 2vw, 32px);
+    font-family: var(--zwei-font);
+}
+:host main.admin-page section.admin-card {
+    width: min(100%, 1480px);
+    display: grid;
+    grid-template-columns: 196px minmax(0, 1fr);
+    gap: 24px;
+    padding: clamp(16px, 2vw, 32px);
+    border-color: var(--chat-line);
+    background: var(--grove-panel);
+    box-shadow: 0 8px 32px #153d2910;
+}
+.admin-card .admin-heading {
+    grid-column: 1 / -1;
+    align-items: center;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--chat-line);
+}
+.admin-brand {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    color: var(--zwei-brand-text);
+    font-size: 14px;
+    font-weight: 800;
+}
+.admin-brand img { width: 32px; border-radius: 10px; }
+.admin-page .admin-card :is(h1, h2) { font-family: var(--zwei-font); color: var(--chat-text-strong); }
+.admin-content section h2 { margin-top: 0; }
+.admin-content .action-button { min-width: 44px; min-height: 44px; }
+.admin-content { min-width: 0; overflow-wrap: anywhere; }
+.admin-card .admin-nav {
+    display: grid;
+    align-self: start;
+    gap: 8px;
+    margin: 0;
+    padding: 8px;
+    border: 0;
+    border-radius: 18px;
+    background: var(--grove-paper);
+}
+.admin-card .admin-nav button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    min-height: 46px;
+    border: 0;
+    border-radius: 12px;
+    padding: 8px 12px;
+    font: 700 14px var(--zwei-font);
+}
+.admin-card .admin-nav button:not(.active):hover {
+    box-shadow: inset 0 0 0 1px var(--zwei-brand-edge);
+}
+.admin-card .admin-nav button.active {
+    background: var(--zwei-mint);
+    color: var(--zwei-mint-ink);
+}
+.admin-nav .pending-count {
+    border-radius: 12px;
+    background: var(--grove-panel);
+    color: var(--zwei-brand-text);
+    padding: 2px 7px;
+}
+.admin-card .admin-nav button:focus-visible { outline: 2px solid currentColor; outline-offset: -4px; }
+.admin-card .admin-heading button { min-height: 44px; }
+.admin-card .admin-content .table-wrap { border-radius: 16px; }
+@media (max-width: 900px) {
+    :host main.admin-page section.admin-card { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+    .admin-card .admin-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .admin-card .admin-nav button { padding: 6px; justify-content: center; }
+    .admin-card .admin-heading > div { flex: 1 1 160px; }
+    .admin-card .admin-heading p { display: none; }
+}

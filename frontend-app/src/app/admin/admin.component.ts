@@ -7,10 +7,12 @@ import {finalize} from 'rxjs/operators';
     standalone: false,
     selector: 'app-admin',
     templateUrl: './admin.component.html',
-    styleUrls: ['./admin.component.css'],
+    styleUrls: ['./admin.component.css', './grove-admin.css'],
 })
 export class AdminComponent implements OnInit {
-    public activeView: 'accounts' | 'invitations' | 'media' = 'accounts';
+    public activeView: 'approvals' | 'accounts' | 'invitations' | 'media' = 'accounts';
+    public pendingUsers: AdminUser[] = [];
+    public accountsFailed = false;
     public giphyMediaSource?: GiphyMediaSource;
     public mediaLoading = false;
     public mediaSaving = false;
@@ -32,7 +34,7 @@ export class AdminComponent implements OnInit {
         this.reload();
     }
 
-    public selectView(view: 'accounts' | 'invitations' | 'media'): void {
+    public selectView(view: AdminComponent['activeView']): void {
         this.activeView = view;
     }
 
@@ -81,10 +83,14 @@ export class AdminComponent implements OnInit {
             next: users => {
                 if (generation !== this.reloadGeneration) return;
                 this.users = users;
+                this.pendingUsers = users.filter(user => user.kyc_status === 2);
+                this.accountsFailed = false;
                 this.changeDetector.markForCheck();
             },
             error: () => {
-                if (generation === this.reloadGeneration) this.showError('Could not load accounts.');
+                if (generation !== this.reloadGeneration) return;
+                this.accountsFailed = true;
+                this.changeDetector.markForCheck();
             },
         });
         this.admins.invitations().subscribe({next: invitations => {
