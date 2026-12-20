@@ -15,7 +15,7 @@ import { AuthService } from '../auth/auth.service';
 import { ConversationService, GroupProjectionFailureError, InvalidConversationProjectionError, InvalidGroupProjectionError } from './conversation.service';
 import { Conversation, GroupConversation, GroupMember } from './conversation.model';
 import { isValidMessageMentions, Message, MessageHistory } from './message.model';
-import { ConnectionState, WEBSOCKET_PROTOCOL_VERSION } from './data-provider.service';
+import { ClientSocketEvent, ConnectionState, MessagePayload, MessageSocketEvent, WEBSOCKET_PROTOCOL_VERSION } from './data-provider.service';
 import { DataProviderService } from './data-provider.service';
 import { CallFacade, CallState } from './call-facade.service';
 import { GroupCallFacade, GroupCallPeer, GroupCallState } from './group-call-facade.service';
@@ -1067,7 +1067,7 @@ describe('HomeComponent', () => {
         home.ngOnDestroy();
     });
 
-    it('sends selected formatting with its marker and retains it for uncertain retries', () => {
+    it('sends selected formatting with its marker and retains it for uncertain retries', fakeAsync(async () => {
         const send = vi.fn().mockReturnValue(true);
         const home = createHomeComponent({} as ConversationService, {} as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {send, close: () => undefined} as unknown as DataProviderService, {close: () => undefined} as CallFacade);
         home.selectedConversation = conversation('selected');
@@ -1084,15 +1084,14 @@ describe('HomeComponent', () => {
         expect(sent?.payload.body).toBe('literal \\*x\\* **hello**');
         expect(sent?.payload.body_format).toBe('basic_v1');
         expect(home.messages[0].bodyFormat).toBe('basic_v1');
-        home.messages = home.messages.map(message => ({...message, pending: false, uncertain: true}));
-        (home as unknown as {replayUncertainMessages: () => void}).replayUncertainMessages();
+        await tick(11_000);
         const retried = send.mock.calls.map(([event]) => event).filter(event => event.type === 'message.formatted.send');
         expect(retried).toHaveLength(2);
         expect(retried[1].payload.client_message_id).toBe(retried[0].payload.client_message_id);
         expect(retried[1].payload.body_format).toBe('basic_v1');
         expect(retried[1].request_id).not.toBe(retried[0].request_id);
         home.ngOnDestroy();
-    });
+    }));
 
     it('reports multiline style rejection and rejects backtick edits without changing code', () => {
         const send = vi.fn().mockReturnValue(true);
@@ -4192,8 +4191,7 @@ describe('HomeComponent', () => {
         home.draft = 'Answer';
         home.sendMessage();
         const first = send.mock.calls[0][0];
-        await tick(10000);
-        (home as unknown as {replayUncertainMessages(): void}).replayUncertainMessages();
+        await tick(11_000);
         const retry = send.mock.calls[1][0];
         expect(retry).toMatchObject({type: 'message.reply.send', payload: {client_message_id: first.payload.client_message_id, reply_to_message_id: target.id}});
         expect(retry.request_id).not.toBe(first.request_id);
@@ -4542,7 +4540,7 @@ describe('HomeComponent', () => {
         const [firstSend, secondSend] = messageRequests();
         expect(firstSend?.payload.mentions).toEqual([{user_id: 'user-2', start: 0, end: 6}]);
 
-        await tick(10000);
+        await tick(11_000);
         connectionStateChanges.next('ready');
         const [, , firstReplay, secondReplay] = messageRequests();
         expect(firstSend).toBeDefined();
@@ -4561,6 +4559,274 @@ describe('HomeComponent', () => {
         expect(historyComponent.messages.some(message => message.pending || message.uncertain)).toBe(false);
         historyComponent.ngOnDestroy();
     }));
+
+    describe('outgoing message recovery', () => {
+        const selectedConversationKey = 'zwei_selected_conversation';
+
+        beforeEach(() => window.localStorage.removeItem(selectedConversationKey));
+        afterEach(() => window.localStorage.removeItem(selectedConversationKey));
+
+        function startHome(selected: Conversation = {...conversation('selected'), otherUserId: 'user-2', otherDisplayName: 'Alice'}) {
+            const other = conversation('other');
+            const state = new BehaviorSubject<ConnectionState>('offline');
+            const events = new Subject<MessageSocketEvent>();
+            const sessionChanges = new Subject<void>();
+            const send = vi.fn<(event: ClientSocketEvent) => boolean>().mockReturnValue(true);
+            const recover = vi.fn<(conversationID: string, afterSequence: number, requestID: string) => boolean>().mockReturnValue(true);
+            const history = vi.fn<() => Observable<MessageHistory>>().mockReturnValue(of({messages: []}));
+            const service = {history, list: () => of([selected, other]), message: () => EMPTY} as unknown as ConversationService;
+            const auth = {profile: () => of({id: 'user-1'}), sessionChanges} as unknown as AuthService;
+            const transport = {getObservable: () => events, connectionStateChanges: state, send, recover, finishRecovery: () => undefined, close: () => undefined} as unknown as DataProviderService;
+            const home = createHomeComponent(service, auth, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, transport, {state$: of({phase: 'idle'}), close: () => undefined} as unknown as CallFacade);
+            home.ngOnInit();
+            state.next('ready');
+            home.selectConversation(selected);
+            const messageSends = () => send.mock.calls.map(([event]) => event).filter(event =>
+                event.type === 'message.send' || event.type === 'message.reply.send' || event.type === 'message.formatted.send' || event.type === 'message.formatted.reply.send');
+            const openRecovery = () => {
+                state.next('failed');
+                state.next('recovering');
+                const request = recover.mock.lastCall;
+                if (!request) throw new Error('Expected the selected conversation to reconcile before ready.');
+                return request;
+            };
+            const reconnect = (messages: MessagePayload[] = []) => {
+                const [conversationID, , requestID] = openRecovery();
+                events.next({version: WEBSOCKET_PROTOCOL_VERSION, type: 'conversation.reconciled', request_id: requestID, payload: {
+                    ...reconciliationPayload(conversationID, 1), messages, has_more: false,
+                }});
+                state.next('ready');
+            };
+            return {home, other, state, events, sessionChanges, history, messageSends, reconnect, openRecovery};
+        }
+
+        it.each([0, 10_000])('replays the original command after full recovery at %i ms', delay => fakeAsync(async () => {
+            const {home, reconnect, messageSends} = startHome();
+            const target = {...ownMessage('selected', 1), id: '00000000-0000-4000-8000-000000000001'};
+            home.startReply(target);
+            home.draft = '  @Al';
+            home.onDraftChange();
+            home.selectMention();
+            home.draft += '**hello**';
+            home.draftFormatted = true;
+            home.sendMessage();
+            const [original] = messageSends();
+            expect(original).toMatchObject({type: 'message.formatted.reply.send', payload: {
+                body: '@Alice **hello**', body_format: 'basic_v1', reply_to_message_id: target.id,
+                mentions: [{user_id: 'user-2', start: 0, end: 6}],
+            }});
+            expect(home.draft).toBe('');
+
+            await tick(delay);
+            reconnect();
+
+            expect(messageSends()).toHaveLength(2);
+            const [, replay] = messageSends();
+            expect(replay.payload).toEqual(original.payload);
+            expect(replay.request_id).not.toBe(original.request_id);
+            expect(home.messages).toEqual([expect.objectContaining({body: '@Alice **hello**', pending: true})]);
+            home.ngOnDestroy();
+        })());
+
+        it.each(['history', 'reconciliation'])('settles a committed message from %s before replay', source => {
+            const {home, history, reconnect, messageSends} = startHome();
+            home.draft = 'Stored, but the reply was lost';
+            home.sendMessage();
+            const [original] = messageSends();
+            const durable = socketMessage('durable', original.payload.client_message_id, original.payload.body);
+            if (source === 'history') {
+                history.mockReturnValueOnce(of({messages: [{...ownMessage('selected', 1), id: durable.id, senderId: durable.sender_id,
+                    clientMessageId: durable.client_message_id, body: durable.body}]}));
+            }
+            reconnect(source === 'reconciliation' ? [durable] : []);
+
+            expect(messageSends()).toHaveLength(1);
+            expect(home.messages.map(message => message.id)).toEqual([durable.id]);
+            home.ngOnDestroy();
+        });
+
+        it.each(['committed', 'failed', 'timed out'])('handles %s fallback history after rejected reconciliation', outcome => fakeAsync(async () => {
+            const {home, other, state, events, history, messageSends, openRecovery} = startHome();
+            home.draft = 'Message whose acknowledgement was lost';
+            home.sendMessage();
+            const [original] = messageSends();
+            const [, , requestID] = openRecovery();
+            const fallback = new Subject<MessageHistory>();
+            history.mockReturnValueOnce(fallback);
+            events.next({version: WEBSOCKET_PROTOCOL_VERSION, type: 'message.rejected', request_id: requestID, payload: {error: 'reconciliation rate limit exceeded'}});
+            state.next('ready');
+            expect(messageSends()).toHaveLength(1);
+
+            home.selectConversation(other);
+            home.draft = 'Other conversation remains usable';
+            home.sendMessage();
+            expect(messageSends().map(send => send.payload.conversation_id)).toEqual(['selected', 'other']);
+
+            if (outcome === 'committed') {
+                fallback.next({messages: [{...ownMessage('selected', 1), senderId: 'user-1', clientMessageId: original.payload.client_message_id, body: original.payload.body}]});
+                fallback.complete();
+                await tick(10_000);
+                expect(messageSends()).toHaveLength(2);
+            } else {
+                if (outcome === 'failed') fallback.error(new Error('History unavailable'));
+                else {
+                    await tick(9_999);
+                    expect(messageSends()).toHaveLength(2);
+                    await tick(1);
+                }
+                expect(messageSends()).toHaveLength(3);
+                expect(messageSends()[2].payload).toEqual(original.payload);
+                expect(messageSends()[2].request_id).not.toBe(original.request_id);
+            }
+            home.ngOnDestroy();
+        })());
+
+        it('confirms only the matching outgoing row from fallback after returning to a chat', fakeAsync(async () => {
+            const selected = conversation('selected');
+            const {home, other, state, events, history, messageSends, openRecovery} = startHome(selected);
+            home.draft = 'Stored during the interruption';
+            home.sendMessage();
+            const [original] = messageSends();
+            const [, , requestID] = openRecovery();
+            const fallback = new Subject<MessageHistory>();
+            history.mockReturnValueOnce(fallback);
+            events.next({version: WEBSOCKET_PROTOCOL_VERSION, type: 'message.rejected', request_id: requestID, payload: {error: 'reconciliation rate limit exceeded'}});
+            state.next('ready');
+            home.selectConversation(other);
+            const currentHistory = new Subject<MessageHistory>();
+            history.mockReturnValueOnce(currentHistory);
+            home.selectConversation(selected);
+            expect(home.messages).toEqual([expect.objectContaining({body: original.payload.body, uncertain: true})]);
+
+            const durable = {...ownMessage(selected.id, 2), senderId: 'user-1', clientMessageId: original.payload.client_message_id, body: original.payload.body};
+            const oldPeerMessage = {...ownMessage(selected.id, 1), senderId: selected.otherUserId};
+            fallback.next({messages: [durable, oldPeerMessage], nextCursor: 'old-cursor'});
+            fallback.complete();
+            expect(home.messages).toEqual([durable]);
+            expect(home.historyCursor).toBeUndefined();
+            expect(home.isHistoryLoading).toBe(true);
+            await tick(10_000);
+            expect(messageSends()).toHaveLength(1);
+
+            const newPeerMessage = {...ownMessage(selected.id, 3), senderId: selected.otherUserId};
+            currentHistory.next({messages: [newPeerMessage], nextCursor: 'current-cursor'});
+            currentHistory.complete();
+            expect(home.messages).toEqual([durable, newPeerMessage]);
+            expect(home.historyCursor).toBe('current-cursor');
+            home.ngOnDestroy();
+        }));
+
+        it('recovers a send while a different conversation is selected', () => {
+            const {home, other, reconnect, messageSends} = startHome();
+            const selected = home.selectedConversation;
+            if (!selected) throw new Error('Expected a selected conversation.');
+            home.draft = 'Message for the first conversation';
+            home.sendMessage();
+            home.selectConversation(other);
+            reconnect();
+
+            expect(home.messages).toEqual([]);
+            expect(messageSends()).toHaveLength(2);
+            expect(messageSends()[1].payload).toEqual(messageSends()[0].payload);
+            home.selectConversation(selected);
+            expect(home.messages).toEqual([expect.objectContaining({conversationId: selected.id, body: 'Message for the first conversation', pending: true})]);
+            home.ngOnDestroy();
+        });
+
+        it('backs off after a busy rejection across reconnect and ignores a stale rejection after replay', fakeAsync(async () => {
+            const {home, events, reconnect, messageSends} = startHome();
+            home.draft = 'Keep this';
+            home.sendMessage();
+            const [original] = messageSends();
+            events.next({version: WEBSOCKET_PROTOCOL_VERSION, type: 'message.rejected', request_id: original.request_id, payload: {error: 'server busy; retry'}});
+            reconnect();
+            expect(messageSends()).toHaveLength(1);
+            expect(home.messages).toEqual([expect.objectContaining({body: 'Keep this', uncertain: true})]);
+
+            await tick(1_000);
+            expect(messageSends()).toHaveLength(2);
+            const [, replay] = messageSends();
+            expect(replay.payload).toEqual(original.payload);
+            expect(replay.request_id).not.toBe(original.request_id);
+            events.next({version: WEBSOCKET_PROTOCOL_VERSION, type: 'message.rejected', request_id: original.request_id, payload: {error: 'invalid message'}});
+            expect(home.messages[0]).toMatchObject({body: 'Keep this', pending: true});
+            home.ngOnDestroy();
+        }));
+
+        it('discards a removed group send while another conversation is selected', fakeAsync(async () => {
+            const group = groupConversation('group');
+            const {home, other, events, reconnect, messageSends} = startHome(group);
+            home.draft = 'Do not send on rejoin';
+            home.sendMessage();
+            home.selectConversation(other);
+            events.next({version: WEBSOCKET_PROTOCOL_VERSION, type: 'group.membership.changed', payload: {
+                conversation_id: group.id, membership_revision: 2, deleted: true,
+            }});
+            reconnect();
+            await tick(20_000);
+            expect(messageSends()).toHaveLength(1);
+            expect(home.sendStatus).toContain('discarded');
+            home.ngOnDestroy();
+        }));
+
+        it.each(['session change', 'teardown'])('cancels retries and clears optimistic rows on %s', outcome => fakeAsync(async () => {
+            const {home, reconnect, sessionChanges, messageSends} = startHome();
+            home.draft = 'Private text';
+            home.sendMessage();
+            await tick(10_000);
+            if (outcome === 'session change') {
+                sessionChanges.next();
+                reconnect();
+            } else home.ngOnDestroy();
+            await tick(60_000);
+            expect(home.messages).toEqual([]);
+            expect(messageSends()).toHaveLength(1);
+            if (outcome === 'session change') home.ngOnDestroy();
+        })());
+
+        it('bounds the queue and admits a waiting command when an acknowledgement arrives', () => {
+            const {home, events, messageSends} = startHome();
+            for (let index = 0; index < 51; index++) {
+                home.draft = `Message ${index + 1}`;
+                home.sendMessage();
+            }
+            expect(home.messages).toHaveLength(50);
+            expect(home.draft).toBe('Message 51');
+            expect(messageSends()).toHaveLength(4);
+            const [first] = messageSends();
+            events.next({version: WEBSOCKET_PROTOCOL_VERSION, type: 'message.accepted', request_id: first.request_id,
+                payload: socketMessage('durable', first.payload.client_message_id, first.payload.body)});
+            expect(messageSends().map(send => send.payload.body)).toEqual(['Message 1', 'Message 2', 'Message 3', 'Message 4', 'Message 5']);
+            home.ngOnDestroy();
+        });
+
+        it.each(['reply', 'mentions'])('preserves a draft with invalid %s when all send slots are full', invalid => {
+            const {home, events, messageSends} = startHome();
+            for (let index = 0; index < 4; index++) {
+                home.draft = `In flight ${index + 1}`;
+                home.sendMessage();
+            }
+            const target = {...ownMessage('selected', 1), id: 'invalid-reply-id'};
+            if (invalid === 'reply') home.startReply(target);
+            else home['draftMentions'].push({userId: 'user-2', start: 0, end: 4});
+            home.draft = 'Unsent draft';
+            home.sendMessage();
+            expect(home.draft).toBe('Unsent draft');
+            expect(home.messages).toHaveLength(4);
+            expect(home.socketReady).toBe(true);
+            if (invalid === 'reply') expect(home.replyTarget).toEqual(target);
+
+            home.replyTarget = undefined;
+            home['draftMentions'].splice(0);
+            home.sendMessage();
+            const [first] = messageSends();
+            events.next({version: WEBSOCKET_PROTOCOL_VERSION, type: 'message.accepted', request_id: first.request_id,
+                payload: socketMessage('durable', first.payload.client_message_id, first.payload.body)});
+            expect(messageSends()).toHaveLength(5);
+            expect(messageSends()[4]).toMatchObject({type: 'message.send', payload: {body: 'Unsent draft'}});
+            home.ngOnDestroy();
+        });
+    });
 
     it('applies only the current selected conversation reconciliation response', () => {
         const selected = conversation('selected');
