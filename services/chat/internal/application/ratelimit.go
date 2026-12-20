@@ -7,6 +7,10 @@ import (
 )
 
 const (
+	RateBucketMessageMutation    = "message-mutation"
+	RateBucketMessageChanges     = "message-changes"
+	RateBucketReceiptDetails     = "receipt-details"
+	RateBucketReceiptSync        = "receipt-sync"
 	RateBucketSearch             = "search"
 	RateBucketConversationList   = "conversation-list"
 	RateBucketConversationCreate = "conversation-create"

@@ -104,6 +104,11 @@ func TestGroupReadsRateLimitBeforeQuery(t *testing.T) {
 		bucket string
 	}{
 		{name: "list", method: http.MethodGet, path: "/api/chat/groups", bucket: application.RateBucketGroupList},
+		{name: "receipt details", method: http.MethodGet, path: "/api/chat/conversations/" + uuid.NewString() + "/messages/" + uuid.NewString() + "/receipts", bucket: "receipt-details"},
+		{name: "receipt sync", method: http.MethodPost, path: "/api/chat/conversations/" + uuid.NewString() + "/receipts", bucket: "receipt-sync"},
+		{name: "edit", method: http.MethodPost, path: "/api/chat/conversations/" + uuid.NewString() + "/messages/" + uuid.NewString() + "/edit", bucket: "message-mutation"},
+		{name: "delete", method: http.MethodPost, path: "/api/chat/conversations/" + uuid.NewString() + "/messages/" + uuid.NewString() + "/delete", bucket: "message-mutation"},
+		{name: "changes", method: http.MethodGet, path: "/api/chat/conversations/" + uuid.NewString() + "/changes?after=0", bucket: "message-changes"},
 		{name: "get", method: http.MethodGet, path: "/api/chat/groups/" + uuid.NewString(), bucket: application.RateBucketGroupGet},
 	}
 	for _, test := range tests {

@@ -17,6 +17,8 @@ type policy struct {
 }
 
 var policies = map[string]policy{
+	application.RateBucketMessageMutation:    {window: time.Minute, limit: 60},
+	application.RateBucketMessageChanges:     {window: time.Minute, limit: 120},
 	application.RateBucketSearch:             {window: time.Minute, limit: 60},
 	application.RateBucketConversationList:   {window: time.Minute, limit: 120},
 	application.RateBucketConversationCreate: {window: time.Minute, limit: 20},
@@ -27,6 +29,8 @@ var policies = map[string]policy{
 	application.RateBucketGroupGet:           {window: time.Minute, limit: 120},
 	application.RateBucketGroupMutation:      {window: time.Minute, limit: 30},
 	application.RateBucketHistory:            {window: time.Minute, limit: 120},
+	application.RateBucketReceiptDetails:     {window: time.Minute, limit: 60},
+	application.RateBucketReceiptSync:        {window: time.Minute, limit: 120},
 	application.RateBucketCallHistory:        {window: time.Minute, limit: 240},
 	application.RateBucketPicture:            {window: time.Minute, limit: 600},
 	application.RateBucketPictureChange:      {window: time.Minute, limit: 10},

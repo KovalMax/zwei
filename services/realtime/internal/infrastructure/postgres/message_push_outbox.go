@@ -114,7 +114,7 @@ func (r *MessagePushOutbox) PurgeProcessed(ctx context.Context, limit int) (int6
 // subscription eligibility rules.
 const messagePushPolicy = `WITH policy AS (
 	SELECT sender.display_name,
-		(m.expires_at IS NULL OR m.expires_at > now())
+		m.deleted_at IS NULL AND (m.expires_at IS NULL OR m.expires_at > now())
 		AND recipient.alert_mode = 'notifications'
 		AND NOT EXISTS (SELECT 1 FROM quiet_periods q WHERE q.user_id=$2 AND q.started_at<=now()
 			AND (q.ended_at IS NULL OR q.ended_at>m.created_at))

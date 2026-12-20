@@ -97,6 +97,16 @@ func TestReconciliationRepositoryReturnsAuthorizedForwardBoundedMessages(t *test
 	if _, err := repository.Reconcile(ctx, outsiderID, conversationID, 0, 1); err == nil {
 		t.Fatal("unauthorized reconciliation succeeded")
 	}
+	if result.Messages[0].Revision != 1 || result.Messages[0].EditedAt != nil || result.Messages[0].DeletedAt != nil {
+		t.Fatal("unexpected initial reconciliation revision")
+	}
+	if _, err := db.Exec(ctx, `UPDATE messages SET revision=2, edited_at=now(), expires_at=now()+interval '1 hour' WHERE id=$1`, result.Messages[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := repository.Reconcile(ctx, peerID, conversationID, 1, 1)
+	if err != nil || len(updated.Messages) != 1 || updated.Messages[0].Revision != 2 || updated.Messages[0].EditedAt == nil || updated.Messages[0].ExpiresAt == nil {
+		t.Fatalf("reconciliation lost revision metadata: %v", err)
+	}
 
 	// Hold the messages relation so reconciliation pauses before reading it.
 	// Revoke membership while it is paused, then release it. With separate

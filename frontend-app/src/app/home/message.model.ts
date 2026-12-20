@@ -1,6 +1,10 @@
 import {DraftEditRange, draftChangeRange} from './draft-edit';
 
 export interface Message {
+    revision?: number;
+    editedAt?: string;
+    deletedAt?: string;
+    expiresAt?: string;
     id: string;
     conversationId: string;
     senderId: string;

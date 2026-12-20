@@ -20,6 +20,8 @@ import (
 )
 
 type Handler struct {
+	changes       application.MessageChangeStore
+	receipts      application.ReceiptStore
 	sender        *messaging.Sender
 	sessions      *sharedauth.SessionValidator
 	conversations *postgres.Repository
@@ -40,7 +42,7 @@ type archiveService interface {
 }
 
 func NewHandler(sender *messaging.Sender, sessions *sharedauth.SessionValidator, conversations *postgres.Repository, history historyStore, groups *application.Groups, archive archiveService, organizer *application.Organizer, limiter application.RequestLimiter) *Handler {
-	return &Handler{sender: sender, sessions: sessions, conversations: conversations, history: history, groups: groups, archive: archive, organizer: organizer, limiter: limiter}
+	return &Handler{sender: sender, sessions: sessions, conversations: conversations, receipts: conversations, changes: conversations, history: history, groups: groups, archive: archive, organizer: organizer, limiter: limiter}
 }
 
 func (h *Handler) Register(mux *http.ServeMux) {
@@ -67,6 +69,11 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	// the retired write endpoint's unsupported-path contract as a plain 404.
 	mux.HandleFunc("POST /api/chat/conversations/{id}/messages", http.NotFound)
 	mux.HandleFunc("GET /api/chat/conversations/{id}/messages/{messageID}", h.getHistoryMessage)
+	mux.HandleFunc("GET /api/chat/conversations/{id}/messages/{messageID}/receipts", h.messageReceipts)
+	mux.HandleFunc("POST /api/chat/conversations/{id}/receipts", h.syncReceipts)
+	mux.HandleFunc("POST /api/chat/conversations/{id}/messages/{messageID}/edit", h.mutateMessage(false))
+	mux.HandleFunc("POST /api/chat/conversations/{id}/messages/{messageID}/delete", h.mutateMessage(true))
+	mux.HandleFunc("GET /api/chat/conversations/{id}/changes", h.messageChanges)
 	mux.HandleFunc("POST /api/chat/groups", h.createGroup)
 	mux.HandleFunc("GET /api/chat/groups", h.listGroups)
 	mux.HandleFunc("GET /api/chat/groups/{id}", h.getGroup)

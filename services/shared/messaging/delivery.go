@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	sharedmessage "github.com/KovalMax/zwei/services/shared/message"
@@ -28,55 +30,101 @@ func NewDeliveryRepository(db *pgxpool.Pool, encryptionSecret string) *DeliveryR
 	return &DeliveryRepository{db: db, key: key[:]}
 }
 
-func (r *DeliveryRepository) Pending(ctx context.Context, deviceID uuid.UUID, limit int) ([]Message, error) {
-	// Delivery rows are created at send time, but group membership and history
-	// visibility can change before a device reconnects. Re-check the current
-	// authoritative membership here so an old pending row cannot disclose a
-	// message to a removed member (or one from before a later rejoin).
-	rows, err := r.db.Query(ctx, `SELECT m.id, m.conversation_id, m.sender_id, m.client_message_id, m.sequence, m.ciphertext, m.nonce, m.created_at, m.kind, m.content_type, m.mentions_ciphertext, m.mentions_nonce, m.reply_to_message_id, m.body_format
+const pendingColumns = `m.id, m.conversation_id, m.sender_id, m.client_message_id, m.sequence, m.ciphertext, m.nonce,
+		m.created_at, m.kind, m.content_type, m.mentions_ciphertext, m.mentions_nonce, m.reply_to_message_id,
+		m.body_format, m.revision, m.edited_at, m.deleted_at, m.expires_at`
+const pendingFrom = `
 		FROM message_delivery d
 		JOIN devices device ON device.id = d.device_id
 		JOIN messages m ON m.id = d.message_id
-		JOIN conversation_members member ON `+visibleMembershipJoin+` AND member.user_id = device.user_id
-		WHERE d.device_id = $1 AND d.delivered_at IS NULL AND device.revoked_at IS NULL AND `+unexpiredMessage+`
-		ORDER BY m.created_at, m.id LIMIT $2`, deviceID, limit)
+		JOIN conversation_members member ON ` + visibleMembershipJoin + ` AND member.user_id = device.user_id
+		WHERE d.device_id = $1 AND d.delivered_at IS NULL AND device.revoked_at IS NULL AND ` + unexpiredMessage
+
+// PendingIDs is a work list, not authorization to deliver its contents.
+func (r *DeliveryRepository) PendingIDs(ctx context.Context, deviceID uuid.UUID, limit int) ([]uuid.UUID, error) {
+	rows, err := r.db.Query(ctx, `SELECT m.id `+pendingFrom+` ORDER BY m.created_at,m.id LIMIT $2`, deviceID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+}
+
+// AdmitPending pins the current projection and authorization through one
+// nonblocking enqueue. A false result means backpressure: release all locks
+// before waiting, then call again. Missing/ineligible rows are already done.
+func (r *DeliveryRepository) AdmitPending(ctx context.Context, deviceID, messageID uuid.UUID, try func(Message) bool) (bool, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	row := tx.QueryRow(ctx, `SELECT `+pendingColumns+pendingFrom+`
+		AND m.id=$2 FOR UPDATE OF d FOR SHARE OF device,m,member`, deviceID, messageID)
+	message, err := r.scanPending(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if message.ExpiresAt != nil && !time.Now().Before(*message.ExpiresAt) {
+		return true, nil
+	}
+	if !try(message) {
+		return message.ExpiresAt != nil && !time.Now().Before(*message.ExpiresAt), nil
+	}
+	_, err = tx.Exec(ctx, `UPDATE message_delivery d SET delivered_at=clock_timestamp()
+		FROM messages m WHERE d.device_id=$1 AND d.message_id=$2 AND m.id=d.message_id
+		AND m.revision=$3 AND (m.expires_at IS NULL OR m.expires_at>clock_timestamp())`,
+		deviceID, messageID, message.Revision)
+	if err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
+}
+
+func (r *DeliveryRepository) Pending(ctx context.Context, deviceID uuid.UUID, limit int) ([]Message, error) {
+	rows, err := r.db.Query(ctx, `SELECT `+pendingColumns+pendingFrom+` ORDER BY m.created_at, m.id LIMIT $2`, deviceID, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	messages := make([]Message, 0)
-	for rows.Next() {
-		var message Message
-		var ciphertext, nonce, mentionsCiphertext, mentionsNonce []byte
-		if err := rows.Scan(&message.ID, &message.ConversationID, &message.SenderID, &message.ClientMessageID, &message.Sequence, &ciphertext, &nonce, &message.CreatedAt, &message.Kind, &message.ContentType, &mentionsCiphertext, &mentionsNonce, &message.ReplyToMessageID, &message.BodyFormat); err != nil {
-			return nil, err
-		}
-		body, err := sharedmessage.Decrypt(r.key, ciphertext, nonce)
-		if err != nil {
-			return nil, errors.New("could not decrypt pending message")
-		}
-		message.Body = body
-		if len(mentionsCiphertext) > 0 {
-			mentionJSON, err := sharedmessage.Decrypt(r.key, mentionsCiphertext, mentionsNonce)
-			if err != nil || json.Unmarshal([]byte(mentionJSON), &message.Mentions) != nil {
-				return nil, errors.New("could not decode pending message mentions")
-			}
-		}
-		messages = append(messages, message)
-	}
-	return messages, rows.Err()
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Message, error) { return r.scanPending(row) })
 }
 
-// MessageVisibleTo returns the candidate users allowed to see the persisted
-// message under the same membership and expiry rules as pending replay.
+func (r *DeliveryRepository) scanPending(rows pgx.Row) (Message, error) {
+	var message Message
+	var ciphertext, nonce, mentionsCiphertext, mentionsNonce []byte
+	if err := rows.Scan(&message.ID, &message.ConversationID, &message.SenderID, &message.ClientMessageID, &message.Sequence, &ciphertext, &nonce, &message.CreatedAt, &message.Kind, &message.ContentType, &mentionsCiphertext, &mentionsNonce, &message.ReplyToMessageID, &message.BodyFormat, &message.Revision, &message.EditedAt, &message.DeletedAt, &message.ExpiresAt); err != nil {
+		return Message{}, err
+	}
+	body, err := sharedmessage.Decrypt(r.key, ciphertext, nonce)
+	if err != nil {
+		return Message{}, errors.New("could not decrypt pending message")
+	}
+	message.Body = body
+	if len(mentionsCiphertext) > 0 {
+		mentionJSON, err := sharedmessage.Decrypt(r.key, mentionsCiphertext, mentionsNonce)
+		if err != nil || json.Unmarshal([]byte(mentionJSON), &message.Mentions) != nil {
+			return Message{}, errors.New("could not decode pending message mentions")
+		}
+	}
+	return message, nil
+}
+
+// MessageVisibleTo authorizes the original live creation event only. A delayed
+// publication after a mutation must leave delivery pending for current replay.
 func (r *DeliveryRepository) MessageVisibleTo(ctx context.Context, messageID uuid.UUID, userIDs []uuid.UUID) ([]uuid.UUID, error) {
 	if len(userIDs) == 0 {
 		return nil, nil
 	}
 	rows, err := r.db.Query(ctx, `SELECT member.user_id FROM messages m
 		JOIN conversation_members member ON `+visibleMembershipJoin+`
-		WHERE m.id = $1 AND member.user_id = ANY($2) AND `+unexpiredMessage, messageID, userIDs)
+		WHERE m.id = $1 AND m.revision = 1 AND member.user_id = ANY($2) AND `+unexpiredMessage, messageID, userIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -97,6 +145,13 @@ func (r *DeliveryRepository) MarkDelivered(ctx context.Context, deviceID uuid.UU
 	if len(messageIDs) == 0 {
 		return nil
 	}
-	_, err := r.db.Exec(ctx, `UPDATE message_delivery SET delivered_at = now() WHERE device_id = $1 AND message_id = ANY($2) AND delivered_at IS NULL`, deviceID, messageIDs)
+	// Only live, original creation events use this path. Never mark a later
+	// revision delivered on the strength of the earlier visibility check.
+	_, err := r.db.Exec(ctx, `WITH valid AS (
+		SELECT d.message_id,m.expires_at `+pendingFrom+` AND m.id=ANY($2) AND m.revision=1
+		ORDER BY m.id FOR UPDATE OF d FOR SHARE OF device,m,member
+	) UPDATE message_delivery d SET delivered_at=clock_timestamp()
+		FROM valid WHERE d.device_id=$1 AND d.message_id=valid.message_id
+		AND (valid.expires_at IS NULL OR valid.expires_at>clock_timestamp())`, deviceID, messageIDs)
 	return err
 }

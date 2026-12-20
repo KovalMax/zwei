@@ -1,3 +1,41 @@
+<dialog #editDialog class="receipt-dialog" aria-labelledby="change-heading" (cancel)="changes?.close()">
+    @if (changes && changes.target(); as target) {
+        <form (ngSubmit)="changes.save()">
+            @if (changes.action === 'edit') {
+                <h2 id="change-heading">Edit message</h2>
+                <textarea aria-label="Edit message" autofocus name="editedMessage" maxlength="4096" rows="5"
+                    [ngModel]="changes.body" (ngModelChange)="changes.update($event)" [disabled]="changes.saving()"
+                    (keydown)="changes.keydown($event)"></textarea>
+                <button class="delete-link" type="button" [disabled]="changes.saving()" (click)="changes.confirmDelete()">Delete for everyone</button>
+            } @else {
+                <h2 id="change-heading">Delete for everyone?</h2>
+                <p>This message will be replaced with “Message deleted” for everyone. You can’t undo this.</p>
+            }
+            @if (changes.error()) { <p role="alert">{{ changes.error() }}</p> }
+            <footer>
+                <button type="button" (click)="changes.close()">Cancel</button>
+                <button type="submit" [disabled]="changes.saving() || (changes.action === 'edit' && (!changes.body.trim() || changes.body === target.body))">
+                    {{ changes.saving() ? 'Saving…' : changes.action === 'edit' ? 'Save changes' : 'Delete for everyone' }}
+                </button>
+            </footer>
+        </form>
+    }
+</dialog>
+<dialog #receiptDialog class="receipt-dialog" aria-labelledby="receipt-heading" (cancel)="receipts?.close()">
+    <header><h2 id="receipt-heading">Message details</h2><button type="button" autofocus (click)="receipts?.close()">Close</button></header>
+    @if (receipts?.unavailable()) {
+        <app-notice kind="error" message="Message details unavailable." actionLabel="Retry" (action)="receipts?.loadDetails()"></app-notice>
+    } @else if (receipts?.members(); as members) {
+        <ul>
+            @for (member of members; track member.user_id) {
+                <li><strong>{{ member.display_name }}</strong>
+                    <span>{{ member.read === true ? 'Read' : member.read === false ? 'Unread' : 'Read status unavailable' }}</span>
+                    @if (member.read !== true) { <small>{{ member.delivered ? 'Delivered' : 'Delivery unconfirmed' }}</small> }
+                </li>
+            } @empty { <li>No other current members can see this message.</li> }
+        </ul>
+    } @else { <p role="status"><app-loading-spinner></app-loading-spinner> Loading receipts…</p> }
+</dialog>
 <section class="workspace" [class.video-stage]="videoStage" [class.stage-messages]="showingStageMessages" [class.inbox-collapsed]="videoStage && inboxCollapsed" [class.conversation-open]="selectedConversation || isCreatingGroup || (groupRefreshStatusVisible() && showDepartedGroupStatus)" aria-label="Chat workspace">
     <app-workspace-navigation [section]="section" [pending]="callHistory?.pending() ?? 0" [minimized]="isCallMinimized() || !!(groupCall?.isOngoing && groupCallMinimized)"
         (navigate)="changeSection($event)" (resume)="isCallMinimized() ? restoreCall() : restoreGroupCall()"></app-workspace-navigation>
@@ -308,6 +346,7 @@
         <section #messageHistory class="message-history" *ngIf="selectedConversation && !(selectedConversation.kind === 'group' && selectedConversation.accessNeedsVerification) && !isCreatingGroup" [class.call-surface-hidden]="threadHidden" aria-label="Message history" [zweiPullToRefresh]="!threadHidden" [pullToRefreshBusy]="historyPullRefreshing || isHistoryLoading" (pullToRefresh)="refreshSelectedHistory()" (scroll)="trackHistoryScroll(messageHistory)">
             <button class="pull-refresh-control" type="button" [disabled]="historyPullRefreshing || isHistoryLoading" (click)="refreshSelectedHistory()">{{ historyPullRefreshing ? 'Refreshing messages…' : 'Refresh messages' }}</button>
             <app-notice *ngIf="historyLoadError" kind="error" message="Could not load messages. Try again." actionLabel="Retry" (action)="retrySelectedHistoryLoad()"></app-notice>
+            @if (changes?.failed()) { <app-notice kind="error" message="Message updates may be delayed." actionLabel="Retry" (action)="changes?.refresh()"></app-notice> }
             <app-notice *ngIf="historyPullError" kind="error" message="Could not refresh messages. Your current history is unchanged." actionLabel="Retry" (action)="refreshSelectedHistory()"></app-notice>
             <button class="load-older" *ngIf="historyCursor" mat-stroked-button (click)="loadOlderMessages()" [disabled]="isHistoryLoading">
                 <zwei-icon *ngIf="isHistoryLoading" name="hourglass_top"></zwei-icon>{{ isHistoryLoading ? 'Loading…' : 'Load older messages' }}
@@ -331,11 +370,14 @@
                 <div class="unread-divider" *ngIf="message.id === unreadMessageID" role="separator" aria-label="New messages">New messages</div>
                 <article class="message-bubble" [id]="'message-' + message.id" [class.message-highlight]="highlightedMessageID === message.id" [class.message-own]="message.kind !== 'system' && isOwnMessage(message)" [class.message-system]="message.kind === 'system'" [class.message-giphy]="isGiphyMessage(message)" [class.message-pending]="message.pending">
                     <div class="message-heading" *ngIf="message.kind !== 'system'">
-                        <button type="button" class="reply-action" *ngIf="!message.pending && !message.uncertain && message.sequence > 0" aria-label="Reply to message" title="Reply" (click)="startReply(message)">↩</button>
+                        <button type="button" class="reply-action" *ngIf="!message.deletedAt && !message.pending && !message.uncertain && message.sequence > 0" aria-label="Reply to message" title="Reply" (click)="startReply(message)">↩</button>
                         <span class="message-sender">{{ senderName(message) }}</span>
-                        <button class="copy-message" type="button" aria-label="Copy message" title="Copy message" (click)="copyCode(message.body, 'Message')"><zwei-icon name="content_copy"></zwei-icon></button>
+                        @if (isOwnMessage(message) && changes && changes.canChange(message,'delete')) {
+                            <button type="button" class="copy-message" aria-label="Edit or delete message" title="Edit or delete message" (click)="changes.open(editDialog,message)"><zwei-icon name="edit"></zwei-icon></button>
+                        }
+                        <button *ngIf="!message.deletedAt" class="copy-message" type="button" aria-label="Copy message" title="Copy message" (click)="copyCode(message.body, 'Message')"><zwei-icon name="content_copy"></zwei-icon></button>
                     </div>
-                    <ng-container *ngIf="message.replyToMessageId as targetID">
+                    <ng-container *ngIf="!message.deletedAt && message.replyToMessageId as targetID">
                         <button type="button" class="reply-quote" *ngIf="replyQuotes.get(targetID) as quote" [disabled]="quote.state !== 'available' && quote.state !== 'error'" (click)="quote.state === 'error' ? retryReplyQuote(targetID) : jumpToReply(targetID)">
                             <strong>{{ quote.state === 'available' && quote.message ? senderName(quote.message) : 'Reply' }}</strong>
                             <span>{{ quote.state === 'loading' ? 'Loading message…' : quote.state === 'unavailable' ? 'Message unavailable' : quote.state === 'error' ? 'Could not load message. Try again.' : quote.message?.body }}</span>
@@ -350,7 +392,29 @@
                             </ng-container>
                         </p>
                     </ng-template>
-                    <div class="message-meta"><time [attr.datetime]="message.createdAt" [attr.title]="messageDateTimeLabel(message)">{{ messageDateLabel(message) }} · {{ message.createdAt | date:'shortTime' }}</time><span class="message-read" *ngIf="isLatestReadMessage(message)" role="img" [attr.aria-label]="readReceiptLabel(message)"><zwei-icon name="done_all"></zwei-icon></span></div><span class="message-pending-label" *ngIf="message.pending">Sending…</span><span class="message-pending-label" *ngIf="!message.pending && message.uncertain">Delivery uncertain</span>
+                    <div class="message-meta">
+                        @if (message.editedAt && !message.deletedAt) { <small>Edited</small> }
+                        <time [attr.datetime]="message.createdAt" [attr.title]="messageDateTimeLabel(message)">{{ messageDateLabel(message) }} · {{ message.createdAt | date:'shortTime' }}</time>
+                        @if (isOwnMessage(message) && message.kind !== 'system' && !message.uncertain && !message.deletedAt) {
+                            @let read = hasBeenRead(message);
+                            @let delivered = receipts?.delivered()?.has(message.id);
+                            @let group = selectedConversation?.kind === 'group';
+                            @let label = read ? readReceiptLabel(message) : delivered ? (group ? 'Delivered to at least one member' : 'Delivered') : 'Sent';
+                            @if (message.pending) {
+                                <zwei-icon name="clock"></zwei-icon>
+                            } @else if (group) {
+                                <button type="button" class="receipt-action" [class.message-read]="read" [attr.aria-label]="label + '. Message details'"
+                                    aria-haspopup="dialog" (click)="receipts?.open(receiptDialog,message)">
+                                    <zwei-icon [name]="read || delivered ? 'done_all' : 'check'"></zwei-icon>
+                                </button>
+                            } @else {
+                                <span class="receipt-mark" [class.message-read]="read" role="img" [attr.aria-label]="label">
+                                    <zwei-icon [name]="read || delivered ? 'done_all' : 'check'"></zwei-icon>
+                                </span>
+                            }
+                        }
+                    </div>
+                    <span class="message-pending-label" *ngIf="message.pending">Sending…</span><span class="message-pending-label" *ngIf="!message.pending && message.uncertain">Delivery uncertain</span>
                 </article>
                 }
                 }

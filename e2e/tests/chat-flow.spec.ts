@@ -3095,6 +3095,135 @@ test('direct call offers and answers connect in the browser UI', async ({browser
   }
 });
 
+test('message changes sync replies and deletion without losing a later draft', async ({browser}, testInfo) => {
+  test.setTimeout(150_000);
+  const author = await browser.newPage();
+  const peer = await browser.newPage();
+  const email = uniqueEmail('edit-author');
+  const contact = uniqueEmail('edit-contact');
+  try {
+    await register(author, email, 'Edit Author');
+    await register(peer, contact, 'Edit Contact');
+    await Promise.all([waitForLiveConnection(author),waitForLiveConnection(peer)]);
+    for (const [page, other] of [[author,contact],[peer,email]] as const) {
+      await page.getByPlaceholder('Name or email').fill(other);
+      await page.locator('.search-result').filter({hasText:other}).click();
+    }
+    const compose = (page:Page) => page.getByPlaceholder('Write a message…');
+    const original = 'Original message before editing';
+    const edited = 'Updated content after editing';
+    await compose(author).fill(original);
+    await compose(author).press('Enter');
+    const incoming = peer.locator('.message-bubble').filter({hasText:original});
+    await incoming.getByRole('button',{name:'Reply to message'}).click();
+    await expect(incoming.getByRole('button',{name:'Edit or delete message'})).toHaveCount(0);
+    await compose(peer).fill('My reply');
+    await compose(peer).press('Enter');
+    await expect(author.locator('.reply-quote')).toContainText(original);
+    await compose(author).fill('A different unsent draft');
+    const manage = author.getByRole('button',{name:'Edit or delete message'});
+    const editor = author.getByRole('dialog',{name:'Edit message'});
+    for (const width of [390,1024,1440,2560]) {
+      await author.setViewportSize({width,height:width===390 ? 844 : 960});
+      for (const theme of ['light','dark'] as const) {
+        await setTheme(author,theme);
+        await manage.click();
+        await expect(editor.getByRole('textbox')).toBeFocused();
+        await expect(editor.getByRole('textbox')).toHaveValue(original);
+        expect(await editor.evaluate(el => {
+          const buttons = Array.from(el.querySelectorAll('button'), b => b.getBoundingClientRect());
+          return el.scrollWidth <= el.clientWidth + 1 && buttons.every((rect,i) => rect.height >= 44 &&
+            rect.left >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight &&
+            buttons.slice(0,i).every(other => other.bottom <= rect.top || other.right <= rect.left));
+        })).toBe(true);
+        await author.screenshot({path:testInfo.outputPath(`editor-${theme}-${width}.png`)});
+        await author.keyboard.press('Escape');
+        await expect(manage).toBeFocused();
+      }
+    }
+    await manage.click();
+    await editor.getByRole('textbox').fill(edited);
+    await editor.getByRole('textbox').press('Enter');
+    await expect(editor).toBeHidden();
+    await expect(author.locator('.message-own')).toContainText('Edited');
+    await expect(peer.locator('.reply-quote')).toContainText(edited,{timeout:10000});
+    await expect(peer.getByText(original,{exact:true})).toHaveCount(0);
+    await expect(compose(author)).toHaveValue('A different unsent draft');
+    await manage.click();
+    await editor.getByRole('button',{name:'Delete for everyone'}).click();
+    await expect(author.getByRole('dialog',{name:'Delete for everyone?'}).getByRole('button',{name:'Cancel'})).toBeFocused();
+    await author.getByRole('dialog',{name:'Delete for everyone?'}).getByRole('button',{name:'Delete for everyone'}).click();
+    await expect(author.getByText('Message deleted',{exact:true})).toBeVisible();
+    await expect(compose(author)).toHaveValue('A different unsent draft');
+    await expect(peer.locator('.reply-quote')).toContainText('Message unavailable',{timeout:10000});
+    await reloadSession(peer);
+    await peer.locator('.person-option[aria-label="Edit Author"]').click();
+    await expect(peer.getByText('Message deleted',{exact:true})).toBeVisible();
+    await expect(peer.locator('.message-list')).not.toContainText(edited);
+    await expect(peer.locator('.reply-quote')).toBeDisabled();
+  } finally { await Promise.allSettled([author.close(),peer.close()]); }
+});
+
+test('group receipts distinguish device delivery from read and count eligible people', async ({browser}, testInfo) => {
+  test.setTimeout(120_000);
+  const author = await browser.newPage();
+  const reader = await browser.newPage();
+  const authorEmail = uniqueEmail('receipt-author');
+  const readerEmail = uniqueEmail('receipt-reader');
+  try {
+    await register(author, authorEmail, 'Receipt Author');
+    await register(reader, readerEmail, 'Receipt Reader');
+    const token = await authenticatedToken(author.context(), authorEmail, 'receipts');
+    const member = await userID(author.context(), token, readerEmail);
+    const created = await author.request.post(`${chatBase}/api/chat/groups`, {
+      headers: {Authorization:`${token.token_type} ${token.access_token}`},
+      data:{name:'Receipt group', member_ids:[member]},
+    });
+    expect(created.status()).toBe(201);
+    for (const page of [author,reader]) await reloadSession(page);
+    const open = (page: Page) => page.locator('.person-option[aria-label="Receipt group"]').click();
+    await open(author);
+    await reader.route('**/conversations/*/receipts', route => route.abort());
+    const draft = author.locator('textarea[name=message]');
+    await draft.fill('Receipt test message');
+    await draft.press('Enter');
+    const message = author.locator('.message-bubble').filter({hasText:'Receipt test message'});
+    const details = message.getByRole('button',{name:/Message details/});
+    await expect(details).toHaveAccessibleName('Sent. Message details');
+    await reader.unroute('**/conversations/*/receipts');
+    await expect(details).toHaveAccessibleName('Delivered to at least one member. Message details',{timeout:20000});
+    await details.click();
+    const dialog = author.getByRole('dialog',{name:'Message details'});
+    await expect(dialog.getByRole('listitem')).toHaveCount(1);
+    await expect(dialog).toContainText('Receipt Reader');
+    await expect(dialog).toContainText('Delivered');
+    await open(reader);
+    await expect(dialog.locator('li span')).toHaveText('Read',{timeout:15000});
+    await expect(details).toHaveAccessibleName('Read by at least one member. Message details');
+    await author.keyboard.press('Escape');
+    await expect(details).toBeFocused();
+    for (const width of [390,1024,1440,2560]) {
+      await author.setViewportSize({width,height:width===390 ? 844 : 960});
+      for (const theme of ['light','dark'] as const) {
+        await setTheme(author,theme);
+        await details.click();
+        await expect(dialog.locator('li span')).toHaveText('Read');
+        expect(await dialog.evaluate(el => {
+          const box = el.getBoundingClientRect();
+          const close = el.querySelector('button')!.getBoundingClientRect();
+          return el.scrollWidth <= el.clientWidth + 1 && box.left >= 0 && box.right <= innerWidth &&
+            box.bottom <= innerHeight && close.height >= 44 && close.left >= el.querySelector('h2')!.getBoundingClientRect().right;
+        })).toBe(true);
+        expect((await measureRenderedTextContrastAtSurface(dialog.locator('strong'))).ratio).toBeGreaterThanOrEqual(4.5);
+        await author.screenshot({path:testInfo.outputPath(`receipts-${theme}-${width}.png`)});
+        await author.keyboard.press('Escape');
+        await expect(dialog).toBeHidden();
+      }
+    }
+    await expect(details).toBeFocused();
+  } finally { await Promise.allSettled([author.close(),reader.close()]); }
+});
+
 test('favorites stay independent when archiving unpins a synchronized chat', async ({browser}, testInfo) => {
   test.setTimeout(150_000);
   const owner = await browser.newPage();
@@ -5596,14 +5725,17 @@ test('register, create conversation, and deliver a message', async ({ browser },
   await alice.getByPlaceholder('Write a message…').press('Enter');
    await expect(alice.getByText(messages[0])).toBeVisible({ timeout: 5_000 });
    await expect(bob.getByText(messages[0])).toBeVisible({ timeout: 5_000 });
-   await expect(alice.getByText(messages[0]).locator('xpath=ancestor::article').locator('time')).toContainText('Today');
-   await expect(alice.getByRole('img', {name: 'Read by peer'})).toBeVisible({ timeout: 5_000 });
+  const sentBubble = (text: string) => alice.locator('article.message-own').filter({has: alice.getByText(text, {exact: true})});
+  await expect(sentBubble(messages[0]).locator('time')).toContainText('Today');
+  await expect(sentBubble(messages[0]).getByRole('img', {name: 'Read by peer'})).toBeVisible();
 
   await alice.getByPlaceholder('Write a message…').fill(messages[1]);
   await expect(alice.getByRole('button', { name: 'Send message' })).toBeEnabled();
   await alice.getByRole('button', { name: 'Send message' }).click();
   await expect(alice.getByText(messages[1])).toBeVisible({ timeout: 5_000 });
   await expect(bob.getByText(messages[1])).toBeVisible({ timeout: 5_000 });
+  await expect(sentBubble(messages[1]).getByRole('img', {name: 'Read by peer'})).toBeVisible();
+  await expect(sentBubble(messages[0]).getByRole('img', {name: 'Read by peer'})).toBeVisible();
 
   const reply = `reply-${Date.now()}`;
   await alice.setViewportSize({ width: 390, height: 844 });

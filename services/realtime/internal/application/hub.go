@@ -27,9 +27,12 @@ type Client interface {
 	Close()
 }
 
-// replayClient can wait briefly for queue capacity without changing live fan-out behavior.
+// ReplayAttempt obtains a fresh authorized projection for one nonblocking try.
+// Returning false without an error lets the socket wait outside database locks.
+type ReplayAttempt func(try func(any, *time.Time) bool) (bool, error)
+
 type replayClient interface {
-	SendReplayJSON(context.Context, any) bool
+	SendReplay(context.Context, ReplayAttempt) bool
 }
 
 type connectionIdentified interface {
@@ -142,7 +145,8 @@ type ConnectionBudget interface {
 
 type DeliveryRepository interface {
 	MessageVisibleTo(context.Context, uuid.UUID, []uuid.UUID) ([]uuid.UUID, error)
-	Pending(context.Context, uuid.UUID, int) ([]messaging.Message, error)
+	PendingIDs(context.Context, uuid.UUID, int) ([]uuid.UUID, error)
+	AdmitPending(context.Context, uuid.UUID, uuid.UUID, func(messaging.Message) bool) (bool, error)
 	MarkDelivered(context.Context, uuid.UUID, []uuid.UUID) error
 }
 
@@ -1489,6 +1493,10 @@ func (h *Hub) DeliverMessageFanout(ctx context.Context, message messaging.Messag
 	if h.delivery == nil || ctx.Err() != nil {
 		return
 	}
+	// Older publishers omit revision on the original creation event.
+	if message.Revision == 0 {
+		message.Revision = 1
+	}
 	userIDs := message.RecipientIDs
 	if len(userIDs) == 0 && message.RecipientID != uuid.Nil {
 		userIDs = []uuid.UUID{message.RecipientID}
@@ -2600,30 +2608,35 @@ func (h *Hub) replayPending(ctx context.Context, client Client) {
 		return
 	}
 	for {
-		messages, err := h.delivery.Pending(ctx, deviceID, 100)
-		if err != nil || len(messages) == 0 {
+		ids, err := h.delivery.PendingIDs(ctx, deviceID, 100)
+		if err != nil || len(ids) == 0 {
 			return
 		}
-		messageIDs := make([]uuid.UUID, 0, len(messages))
-		for _, message := range messages {
-			event := serverEvent{Version: ProtocolVersion, Type: "message.created", Payload: message}
-			var accepted bool
-			if replay, ok := client.(replayClient); ok {
-				accepted = replay.SendReplayJSON(ctx, event)
-			} else {
-				accepted = client.SendJSON(event)
-			}
-			if !accepted {
-				if len(messageIDs) > 0 {
-					if err := h.markDelivered(ctx, client, messageIDs); err != nil {
-						return
+		for _, id := range ids {
+			attempt := func(try func(any, *time.Time) bool) (bool, error) {
+				attemptCtx, cancel := context.WithTimeout(ctx, messageVisibilityTimeout)
+				defer cancel()
+				return h.delivery.AdmitPending(attemptCtx, deviceID, id, func(message messaging.Message) bool {
+					if attemptCtx.Err() != nil {
+						return false
 					}
+					return try(serverEvent{Version: ProtocolVersion, Type: "message.created", Payload: message}, message.ExpiresAt)
+				})
+			}
+			if replay, ok := client.(replayClient); ok {
+				if !replay.SendReplay(ctx, attempt) {
+					return
 				}
+				continue
+			}
+			done, err := attempt(func(event any, expires *time.Time) bool {
+				return ctx.Err() == nil && (expires == nil || time.Now().Before(*expires)) && client.SendJSON(event)
+			})
+			if err != nil || !done {
 				return
 			}
-			messageIDs = append(messageIDs, message.ID)
 		}
-		if h.markDelivered(ctx, client, messageIDs) != nil || len(messages) < 100 {
+		if len(ids) < 100 {
 			return
 		}
 	}

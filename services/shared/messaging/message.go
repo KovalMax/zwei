@@ -12,6 +12,10 @@ import (
 
 // Message is the transport-neutral result of an accepted message submission.
 type Message struct {
+	Revision         int64       `json:"revision"`
+	EditedAt         *time.Time  `json:"edited_at"`
+	DeletedAt        *time.Time  `json:"deleted_at"`
+	ExpiresAt        *time.Time  `json:"expires_at"`
 	ID               uuid.UUID   `json:"id"`
 	ConversationID   uuid.UUID   `json:"conversation_id"`
 	SenderID         uuid.UUID   `json:"sender_id"`
