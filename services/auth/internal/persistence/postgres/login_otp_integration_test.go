@@ -57,7 +57,11 @@ func (*otpFailCancelRepo) CancelLoginOTPReservation(context.Context, []byte) err
 type otpBlockingSender struct{ started chan struct{} }
 
 func (s otpBlockingSender) SendLoginCode(ctx context.Context, _, _ string) error {
-	close(s.started)
+	select {
+	case s.started <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	<-ctx.Done()
 	return ctx.Err()
 }
@@ -3027,10 +3031,7 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 		if _, err := pool.Exec(ctx, `DELETE FROM login_otp_budget_events; DELETE FROM login_otp_delivery_events; DELETE FROM login_otp_recipient_events`); err != nil {
 			t.Fatal(err)
 		}
-		var first, real string
-		if err := pool.QueryRow(ctx, `INSERT INTO users(email_verified_at) VALUES(now()) RETURNING email`).Scan(&first); err != nil {
-			t.Fatal(err)
-		}
+		var real string
 		if err := pool.QueryRow(ctx, `INSERT INTO users(email_verified_at) VALUES(now()) RETURNING email`).Scan(&real); err != nil {
 			t.Fatal(err)
 		}
@@ -3038,19 +3039,28 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 		if err != nil {
 			t.Fatal(err)
 		}
-		started := make(chan struct{})
-		dispatcher, err := email.NewLoginDispatcher(otpBlockingSender{started: started}, 1, 3)
+		// Keep three workers occupied so all three queued jobs would
+		// normally start in the next occupancy window.
+		started := make(chan struct{}, 3)
+		dispatcher, err := email.NewLoginDispatcher(otpBlockingSender{started: started}, 3, 3)
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer dispatcher.Close(ctx)
 		service := application.NewLoginOTP(repo, nil, crypt, dispatcher)
-		if _, _, err = service.Request(ctx, first, "198.51.100.101", "device-one", ""); err != nil {
-			t.Fatal(err)
-		}
-		select {
-		case <-started:
-		case <-time.After(3 * time.Second):
-			t.Fatal("worker did not begin sending")
+		for i := range 3 {
+			var first string
+			if err := pool.QueryRow(ctx, `INSERT INTO users(email_verified_at) VALUES(now()) RETURNING email`).Scan(&first); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err = service.Request(ctx, first, fmt.Sprintf("198.51.100.%d", 91+i), "device-one", ""); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-started:
+			case <-time.After(3 * time.Second):
+				t.Fatalf("worker %d did not begin sending", i+1)
+			}
 		}
 		addresses := []string{real, "shutdown-decoy-a@example.test", "shutdown-decoy-b@example.test"}
 		ids := make([][]byte, 3)
@@ -4361,7 +4371,9 @@ CREATE TABLE browser_logout_receipts(receipt_hash bytea PRIMARY KEY,browser_id u
 			t.Fatal(err)
 		}
 		sender := otpCaptureSender{recipients: make(chan otpCapturedCode, 8)}
-		dispatch, err := email.NewLoginDispatcher(sender, 2, 16)
+		// Six admissions must fit within two occupancy windows while
+		// preparation for account A waits on its lock.
+		dispatch, err := email.NewLoginDispatcher(sender, 3, 16)
 		if err != nil {
 			t.Fatal(err)
 		}
