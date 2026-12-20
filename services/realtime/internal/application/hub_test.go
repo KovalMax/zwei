@@ -561,10 +561,19 @@ func TestHubMarksOnlyAdmittedPrefixWhenReplayClientRejects(t *testing.T) {
 	deviceID := uuid.New()
 	const count, accepted = 25, 17
 	messages := make([]messaging.Message, count)
+	ids := make([]uuid.UUID, count)
 	for i := range messages {
 		messages[i].ID = uuid.New()
+		ids[i] = messages[i].ID
 	}
-	delivery := &fakeDelivery{pending: messages}
+	reads := 0
+	delivery := &fakeDelivery{pending: messages, pendingPage: func(_ context.Context, _ uuid.UUID, _ messaging.PendingCursor, _ int) (messaging.PendingPage, error) {
+		reads++
+		if reads > 1 {
+			t.Fatal("replay continued after a rejected enqueue")
+		}
+		return messaging.PendingPage{IDs: ids, Next: messaging.PendingCursor{Order: count, MessageID: ids[count-1]}}, nil
+	}}
 	client := &replayRecordingClient{recordingClient: recordingClient{identity: sharedauth.Identity{DeviceID: deviceID.String()}, sendLimit: accepted}}
 	hub := NewHub(nil, nil, nil, delivery, nil, nil, nil)
 
@@ -577,6 +586,106 @@ func TestHubMarksOnlyAdmittedPrefixWhenReplayClientRejects(t *testing.T) {
 		if id != messages[i].ID {
 			t.Fatalf("marked[%d] = %s, want %s", i, id, messages[i].ID)
 		}
+	}
+}
+
+func TestHubReplayCarriesCursorAndChecksForLateCommits(t *testing.T) {
+	deviceID := uuid.New()
+	hidden := messaging.PendingCursor{Order: 20, MessageID: uuid.New()}
+	visible := messaging.PendingCursor{Order: 30, MessageID: uuid.New()}
+	late := messaging.PendingCursor{Order: 10, MessageID: uuid.New()}
+	newHidden := messaging.PendingCursor{Order: 40, MessageID: uuid.New()}
+	steps := []struct {
+		after messaging.PendingCursor
+		page  messaging.PendingPage
+	}{
+		{page: messaging.PendingPage{Next: hidden}},
+		{after: hidden, page: messaging.PendingPage{IDs: []uuid.UUID{visible.MessageID}, Next: visible}},
+		{after: visible, page: messaging.PendingPage{Next: visible, Done: true}},
+		// A send in another conversation committed with an earlier key.
+		{page: messaging.PendingPage{IDs: []uuid.UUID{late.MessageID}, Next: late}},
+		{after: late, page: messaging.PendingPage{Next: hidden}},
+		{after: hidden, page: messaging.PendingPage{Next: newHidden}},
+	}
+	reads := 0
+	delivery := &fakeDelivery{pending: []messaging.Message{{ID: visible.MessageID}, {ID: late.MessageID}}}
+	delivery.pendingPage = func(_ context.Context, device uuid.UUID, after messaging.PendingCursor, limit int) (messaging.PendingPage, error) {
+		if reads >= len(steps) {
+			t.Fatal("replay exceeded its catch-up budget")
+		}
+		step := steps[reads]
+		if device != deviceID || after != step.after || limit != 100 {
+			t.Fatalf("read %d used device %s, cursor %+v and limit %d, want %s, %+v and 100", reads, device, after, limit, deviceID, step.after)
+		}
+		reads++
+		return step.page, nil
+	}
+	client := &recordingClient{identity: sharedauth.Identity{DeviceID: deviceID.String()}}
+	hub := NewHub(nil, nil, nil, delivery, nil, nil, nil)
+
+	hub.replayPending(t.Context(), client)
+
+	if reads != len(steps) || len(client.events) != 2 || len(delivery.markedMessageIDs) != 2 {
+		t.Fatalf("reads = %d, events = %d, marks = %v, want %d reads and two events and marks", reads, len(client.events), delivery.markedMessageIDs, len(steps))
+	}
+	for i, want := range []uuid.UUID{visible.MessageID, late.MessageID} {
+		if event := client.events[i].(serverEvent); event.Type != "message.created" || event.Payload.(messaging.Message).ID != want || delivery.markedMessageIDs[i] != want {
+			t.Fatalf("event %d = %#v, marked %s, want message.created and mark for %s", i, event, delivery.markedMessageIDs[i], want)
+		}
+	}
+}
+
+func TestHubReplayChecksForLateCommitsAfterListedCandidateGoesStale(t *testing.T) {
+	stale := messaging.PendingCursor{Order: 20, MessageID: uuid.New()}
+	late := messaging.PendingCursor{Order: 10, MessageID: uuid.New()}
+	steps := []struct {
+		after messaging.PendingCursor
+		page  messaging.PendingPage
+	}{
+		{page: messaging.PendingPage{IDs: []uuid.UUID{stale.MessageID}, Next: stale}},
+		{after: stale, page: messaging.PendingPage{Next: stale, Done: true}},
+		{page: messaging.PendingPage{IDs: []uuid.UUID{late.MessageID}, Next: late, Done: true}},
+	}
+	reads := 0
+	// The listed stale ID is already ineligible by the time AdmitPending runs.
+	delivery := &fakeDelivery{pending: []messaging.Message{{ID: late.MessageID}}}
+	delivery.pendingPage = func(_ context.Context, _ uuid.UUID, after messaging.PendingCursor, _ int) (messaging.PendingPage, error) {
+		if reads >= len(steps) {
+			t.Fatal("replay continued after the catch-up pass")
+		}
+		step := steps[reads]
+		if after != step.after {
+			t.Fatalf("read %d used cursor %+v, want %+v", reads, after, step.after)
+		}
+		reads++
+		return step.page, nil
+	}
+	client := &recordingClient{identity: sharedauth.Identity{DeviceID: uuid.NewString()}}
+	hub := NewHub(nil, nil, nil, delivery, nil, nil, nil)
+
+	hub.replayPending(t.Context(), client)
+
+	if reads != len(steps) || len(client.events) != 1 || len(delivery.markedMessageIDs) != 1 || delivery.markedMessageIDs[0] != late.MessageID {
+		t.Fatalf("reads = %d, events = %d, marks = %v, want %d reads and only delivery %s", reads, len(client.events), delivery.markedMessageIDs, len(steps), late.MessageID)
+	}
+}
+
+func TestHubReplayStopsWhenPendingCursorDoesNotAdvance(t *testing.T) {
+	reads := 0
+	delivery := &fakeDelivery{pendingPage: func(_ context.Context, _ uuid.UUID, after messaging.PendingCursor, _ int) (messaging.PendingPage, error) {
+		reads++
+		if reads > 1 {
+			t.Fatal("replay reread a page whose cursor did not advance")
+		}
+		return messaging.PendingPage{Next: after}, nil
+	}}
+	client := &recordingClient{identity: sharedauth.Identity{DeviceID: uuid.NewString()}}
+	hub := NewHub(nil, nil, nil, delivery, nil, nil, nil)
+
+	hub.replayPending(t.Context(), client)
+
+	if reads != 1 || len(client.events) != 0 || len(delivery.markedMessageIDs) != 0 {
+		t.Fatalf("reads = %d, events = %d, marks = %v, want one read with no events or marks", reads, len(client.events), delivery.markedMessageIDs)
 	}
 }
 
@@ -624,16 +733,16 @@ type blockedPresenceReplay struct {
 func (*blockedPresenceReplay) AdmitPending(context.Context, uuid.UUID, uuid.UUID, func(messaging.Message) bool) (bool, error) {
 	panic("no pending rows")
 }
-func (r *blockedPresenceReplay) PendingIDs(ctx context.Context, device uuid.UUID, _ int) ([]uuid.UUID, error) {
+func (r *blockedPresenceReplay) PendingIDs(ctx context.Context, device uuid.UUID, _ messaging.PendingCursor, _ int) (messaging.PendingPage, error) {
 	if device == r.device {
 		close(r.entered)
 		select {
 		case <-r.release:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return messaging.PendingPage{}, ctx.Err()
 		}
 	}
-	return nil, nil
+	return messaging.PendingPage{Done: true}, nil
 }
 func (*blockedPresenceReplay) MarkDelivered(context.Context, uuid.UUID, []uuid.UUID) error {
 	return nil
@@ -2014,16 +2123,20 @@ func (*recordingClient) Close() {}
 
 type fakeDelivery struct {
 	pending          []messaging.Message
+	pendingPage      func(context.Context, uuid.UUID, messaging.PendingCursor, int) (messaging.PendingPage, error)
 	markedDeviceID   uuid.UUID
 	markedMessageIDs []uuid.UUID
 }
 
-func (f *fakeDelivery) PendingIDs(context.Context, uuid.UUID, int) ([]uuid.UUID, error) {
+func (f *fakeDelivery) PendingIDs(ctx context.Context, deviceID uuid.UUID, after messaging.PendingCursor, limit int) (messaging.PendingPage, error) {
+	if f.pendingPage != nil {
+		return f.pendingPage(ctx, deviceID, after, limit)
+	}
 	ids := make([]uuid.UUID, len(f.pending))
 	for i, m := range f.pending {
 		ids[i] = m.ID
 	}
-	return ids, nil
+	return messaging.PendingPage{IDs: ids, Done: true}, nil
 }
 func (f *fakeDelivery) AdmitPending(_ context.Context, device, id uuid.UUID, try func(messaging.Message) bool) (bool, error) {
 	for _, m := range f.pending {

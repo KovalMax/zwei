@@ -26,8 +26,8 @@ func (d *liveVisibilityDelivery) MessageVisibleTo(ctx context.Context, messageID
 func (*liveVisibilityDelivery) AdmitPending(context.Context, uuid.UUID, uuid.UUID, func(messaging.Message) bool) (bool, error) {
 	panic("no pending rows")
 }
-func (*liveVisibilityDelivery) PendingIDs(context.Context, uuid.UUID, int) ([]uuid.UUID, error) {
-	return nil, nil
+func (*liveVisibilityDelivery) PendingIDs(context.Context, uuid.UUID, messaging.PendingCursor, int) (messaging.PendingPage, error) {
+	return messaging.PendingPage{Done: true}, nil
 }
 
 func (d *liveVisibilityDelivery) MarkDelivered(_ context.Context, deviceID uuid.UUID, ids []uuid.UUID) error {

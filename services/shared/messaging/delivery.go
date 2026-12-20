@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"math"
 	"time"
 
 	"github.com/google/uuid"
@@ -40,13 +41,86 @@ const pendingFrom = `
 		JOIN conversation_members member ON ` + visibleMembershipJoin + ` AND member.user_id = device.user_id
 		WHERE d.device_id = $1 AND d.delivered_at IS NULL AND device.revoked_at IS NULL AND ` + unexpiredMessage
 
-// PendingIDs is a work list, not authorization to deliver its contents.
-func (r *DeliveryRepository) PendingIDs(ctx context.Context, deviceID uuid.UUID, limit int) ([]uuid.UUID, error) {
-	rows, err := r.db.Query(ctx, `SELECT m.id `+pendingFrom+` ORDER BY m.created_at,m.id LIMIT $2`, deviceID, limit)
-	if err != nil {
-		return nil, err
+// PendingCursor carries the position and upper bound of a device's replay
+// pass. The zero value starts a fresh pass before the oldest pending row.
+type PendingCursor struct {
+	Order     int64
+	MessageID uuid.UUID
+
+	upperOrder     int64
+	upperMessageID uuid.UUID
+}
+
+// PendingPage reports the last examined row in Next, including on pages where
+// every row was hidden or expired.
+type PendingPage struct {
+	IDs  []uuid.UUID
+	Next PendingCursor
+	Done bool
+}
+
+// PendingIDs lists candidates from the device's current replay pass.
+// AdmitPending rechecks visibility and loads the latest message revision.
+func (r *DeliveryRepository) PendingIDs(ctx context.Context, deviceID uuid.UUID, after PendingCursor, limit int) (PendingPage, error) {
+	page := PendingPage{Next: after}
+	if limit <= 0 {
+		page.Done = true
+		return page, nil
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	startOrder := after.Order
+	if after == (PendingCursor{}) {
+		// Migrated pending rows have negative replay positions.
+		startOrder = math.MinInt64
+	}
+
+	// Capture the bound in the first page's snapshot. A message sent after a
+	// concurrent writer commits behind the cursor belongs to the next pass.
+	boundSQL := `SELECT queued.replay_order, queued.message_id FROM message_delivery queued
+		WHERE queued.device_id = device.id AND queued.delivered_at IS NULL AND queued.replay_order IS NOT NULL
+		ORDER BY queued.replay_order DESC, queued.message_id DESC
+		LIMIT 1`
+	args := []any{deviceID, startOrder, after.MessageID, limit}
+	if after.upperOrder != 0 || after.upperMessageID != uuid.Nil {
+		boundSQL = `SELECT $5::bigint AS replay_order, $6::uuid AS message_id`
+		args = append(args, after.upperOrder, after.upperMessageID)
+	}
+
+	rows, err := r.db.Query(ctx, `SELECT d.replay_order, d.message_id, boundary.replay_order, boundary.message_id,
+		member.user_id IS NOT NULL AND `+unexpiredMessage+`
+		FROM devices device
+		CROSS JOIN LATERAL (`+boundSQL+`) boundary
+		CROSS JOIN LATERAL (
+			SELECT queued.replay_order, queued.message_id FROM message_delivery queued
+			WHERE queued.device_id = device.id AND queued.delivered_at IS NULL AND (queued.replay_order, queued.message_id) > ($2, $3)
+				AND (queued.replay_order, queued.message_id) <= (boundary.replay_order, boundary.message_id)
+			ORDER BY queued.replay_order, queued.message_id
+			LIMIT $4
+		) d
+		JOIN messages m ON m.id = d.message_id
+		LEFT JOIN conversation_members member ON `+visibleMembershipJoin+` AND member.user_id = device.user_id
+		WHERE device.id = $1 AND device.revoked_at IS NULL
+		ORDER BY d.replay_order, d.message_id`, args...)
+	if err != nil {
+		return PendingPage{}, err
+	}
+	defer rows.Close()
+
+	examined := 0
+	for rows.Next() {
+		var visible bool
+		if err := rows.Scan(&page.Next.Order, &page.Next.MessageID, &page.Next.upperOrder, &page.Next.upperMessageID, &visible); err != nil {
+			return PendingPage{}, err
+		}
+		examined++
+		if visible {
+			page.IDs = append(page.IDs, page.Next.MessageID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return PendingPage{}, err
+	}
+	page.Done = examined < limit
+	return page, nil
 }
 
 // AdmitPending pins the current projection and authorization through one
