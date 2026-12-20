@@ -36,6 +36,14 @@ func (d *liveVisibilityDelivery) MarkDelivered(_ context.Context, deviceID uuid.
 	return nil
 }
 
+func (d *liveVisibilityDelivery) MarkDeliveredBatch(_ context.Context, marks []messaging.DeliveryMark) error {
+	for _, mark := range marks {
+		d.markedDeviceIDs = append(d.markedDeviceIDs, mark.DeviceID)
+		d.markedMessageIDs = append(d.markedMessageIDs, mark.MessageID)
+	}
+	return nil
+}
+
 func TestHubChecksCurrentVisibilityBeforeLiveDelivery(t *testing.T) {
 	stayed, rejoined, remote := uuid.New(), uuid.New(), uuid.New()
 	message := messaging.Message{ID: uuid.New(), RecipientIDs: []uuid.UUID{stayed, rejoined, remote}}
@@ -61,6 +69,7 @@ func TestHubChecksCurrentVisibilityBeforeLiveDelivery(t *testing.T) {
 	}
 
 	hub.DeliverMessageCreated(message)
+	drainLiveDeliveryMarks(t, hub, delivery)
 
 	if len(excluded.events) != 0 {
 		t.Fatalf("socket outside the current history boundary received %d events", len(excluded.events))
@@ -91,6 +100,7 @@ func TestHubRetainsLiveDeliveryOnVisibilityError(t *testing.T) {
 	}
 
 	hub.DeliverMessageCreated(messaging.Message{ID: uuid.New(), RecipientID: recipientID})
+	drainLiveDeliveryMarks(t, hub, delivery)
 
 	if len(client.events) != 0 || client.closeRequests != 0 || len(delivery.markedMessageIDs) != 0 {
 		t.Fatalf("failed lookup produced %d events, %d close requests and %d marks, want zero of each", len(client.events), client.closeRequests, len(delivery.markedMessageIDs))
@@ -108,4 +118,24 @@ func TestHubSkipsLiveVisibilityLookupWithoutLocalRecipients(t *testing.T) {
 		t.Fatal("register unrelated socket")
 	}
 	hub.DeliverMessageCreated(messaging.Message{ID: uuid.New(), RecipientID: uuid.New()})
+}
+
+func TestHubRejectsLaterRevisionsOnLiveCreation(t *testing.T) {
+	recipientID := uuid.New()
+	delivery := &liveVisibilityDelivery{lookup: func(context.Context, uuid.UUID, []uuid.UUID) ([]uuid.UUID, error) {
+		t.Error("attempted visibility lookup for a later revision on the live creation channel")
+		return []uuid.UUID{recipientID}, nil
+	}}
+	hub := NewHub(nil, nil, nil, delivery, nil, nil, nil)
+	client := &recordingClient{identity: sharedauth.Identity{UserID: recipientID, DeviceID: uuid.NewString()}}
+	if hub.Register(t.Context(), client) == nil {
+		t.Fatal("register recipient socket")
+	}
+
+	hub.DeliverMessageFanout(t.Context(), messaging.Message{ID: uuid.New(), RecipientID: recipientID, Revision: 2})
+	drainLiveDeliveryMarks(t, hub, delivery)
+
+	if len(client.events) != 0 || len(delivery.markedMessageIDs) != 0 {
+		t.Fatalf("later revision produced %d events and %d marks, want zero", len(client.events), len(delivery.markedMessageIDs))
+	}
 }
