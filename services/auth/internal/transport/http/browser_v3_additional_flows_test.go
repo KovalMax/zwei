@@ -121,6 +121,13 @@ func TestBrowserV3EnrollmentOTPAndLogoutWire(t *testing.T) {
 		!strings.Contains(r.Body.String(), challengeID) {
 		t.Fatal("OTP request must publish only the challenge selector")
 	}
+	requester.err = application.ErrLoginOTPUnavailable
+	r = browserV3TestHTTP(t, trustedProxy, "login/code/request", startOTP, http.StatusServiceUnavailable, scopeCookie)
+	if r.Body.String() != "{\"error\":\"login code unavailable\"}\n" ||
+		r.Header().Get("Retry-After") != "" || len(r.Result().Cookies()) != 0 {
+		t.Fatal("OTP admission refusal must return only generic unavailability")
+	}
+	requester.err = nil
 	r = browserV3TestHTTP(t, trustedProxy, "login/code/verify", otp, 422, scopeCookie)
 	if len(r.Result().Cookies()) != 0 || sessions.request.Purpose != application.BrowserCookieOTP ||
 		sessions.otpProof != requester.proof || !strings.Contains(r.Body.String(), `"reason":"wrong_code"`) {
@@ -150,11 +157,12 @@ type testV3OTPCrypto struct{ application.LoginOTPCrypto }
 type testV3OTPRequester struct {
 	challenge [32]byte
 	proof     string
+	err       error
 }
 
 func (s *testV3OTPRequester) RequestWithProofs(_ context.Context, _, _, _, proof string, _ []string) ([]byte, string, error) {
 	s.proof = proof
-	return s.challenge[:], proof, nil
+	return s.challenge[:], proof, s.err
 }
 
 type testBrowserV3AdditionalFlows struct {

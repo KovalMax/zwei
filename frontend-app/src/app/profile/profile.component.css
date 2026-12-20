@@ -24,6 +24,34 @@
 :host-context(.dark-theme) .profile-card h1, :host-context(.dark-theme) .profile-details dd { color: #edf2fa; }
 :host-context(.dark-theme) .profile-description, :host-context(.dark-theme) .profile-loading, :host-context(.dark-theme) .profile-details dt { color: #aebdd0; }
 :host-context(.dark-theme) .profile-details div { border-color: #30465e; }
+
+:host main.profile-page {
+    background: radial-gradient(var(--grove-dots) 1px, transparent 1px) 0 0 / 19px 19px var(--grove-paper);
+    align-items: start;
+    font-family: var(--zwei-font);
+}
+:host .profile-page .profile-card {
+    background: var(--grove-panel);
+    border-color: var(--chat-line);
+    overflow-wrap: anywhere;
+    min-width: 0;
+}
+.profile-mark { float: right; width: 52px; border-radius: 16px; }
+.profile-navigation { flex-wrap: wrap; margin-bottom: 18px; }
+.profile-card .profile-details { clear: both; gap: 0; margin-top: 16px; }
+.profile-card .profile-details div { padding: 9px 0; }
+.profile-card .alert-settings { margin-top: 14px; padding-top: 14px; }
+.profile-page .profile-card :is(h1, h2) { font-family: var(--zwei-font); color: var(--chat-text-strong); }
+.profile-page .profile-card :is(.eyebrow, .back-link) { color: var(--zwei-brand-text); }
+.profile-page .profile-card :is(dt, .alert-settings p, .alert-options small) { color: var(--chat-muted); }
+.profile-page .profile-card .alert-options button.selected, .profile-page .profile-card .profile-refresh {
+    background: var(--zwei-brand-surface);
+    border-color: var(--zwei-brand-edge);
+    color: var(--zwei-brand-text);
+    min-height: 44px;
+}
+.profile-page .profile-card .alert-options button.selected .radio-dot { border-color: currentColor; }
+.profile-loading { display: flex; gap: 16px; align-items: center; }
 :host-context(.dark-theme) .alert-settings { border-color: #30465e; }:host-context(.dark-theme) .alert-settings h2 { color: #edf2fa; }:host-context(.dark-theme) .alert-settings > p, :host-context(.dark-theme) .alert-options small { color: #aebdd0; }:host-context(.dark-theme) .alert-options button { border-color: #46627e; background: #263546; color: #edf2fa; }:host-context(.dark-theme) .alert-options button.selected { border-color: #71a9e9; background: #293e55; }:host-context(.dark-theme) .radio-dot { border-color: #9ab0c8; }:host-context(.dark-theme) .selected .radio-dot { border-color: #85b9ef; }:host-context(.dark-theme) .selected .radio-dot::after { background: #85b9ef; }
 .media-disclosure-row { display: flex; align-items: center; gap: 8px; margin: 6px 0 14px; }
 .media-disclosure-row p { min-width: 0; margin: 0; color: var(--zwei-muted); font-size: 13px; line-height: 1.45; }

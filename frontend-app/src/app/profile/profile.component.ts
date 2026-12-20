@@ -9,10 +9,11 @@ import {HostService} from '../auth/host.service';
 import {AlertMode, BrowserNotificationService} from '../notifications/notification.service';
 import {firstValueFrom} from 'rxjs';
 import {PushEnrollmentService} from '../pwa/push-enrollment.service';
+import {BrowserSettingsComponent} from './browser-settings.component';
 
 @Component({
     standalone: true,
-    imports: [CommonModule, RouterLink, MatTooltipModule, SharedModule],
+    imports: [CommonModule, RouterLink, MatTooltipModule, SharedModule, BrowserSettingsComponent],
     changeDetection: ChangeDetectionStrategy.OnPush,
     selector: 'app-profile',
     templateUrl: './profile.component.html',

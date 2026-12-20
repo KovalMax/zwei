@@ -1,3 +1,5 @@
+import {preferredCapture} from '../shared/browser-preferences';
+
 /** The group initial offer reserves its presentation slot before its camera slot. */
 export function cameraTransceiver(connection: RTCPeerConnection, kind: 'direct' | 'group' = 'direct'): RTCRtpTransceiver | undefined {
     const sdp = connection.remoteDescription?.sdp ?? connection.localDescription?.sdp;
@@ -84,7 +86,7 @@ export class CallCamera {
         try {
             const stream = await navigator.mediaDevices.getUserMedia({
                 audio: false,
-                video: {width: {ideal: 640, max: 640}, height: {ideal: 360, max: 360}, frameRate: {ideal: 15, max: 15}},
+                video: {...preferredCapture('videoinput'), width: {ideal: 640, max: 640}, height: {ideal: 360, max: 360}, frameRate: {ideal: 15, max: 15}},
             });
             if (generation !== this.generation) {
                 stream.getTracks().forEach(track => track.stop());

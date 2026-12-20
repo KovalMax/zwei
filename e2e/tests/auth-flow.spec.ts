@@ -1603,9 +1603,43 @@ test('registers, rejects duplicate and invalid login, then exposes profile and s
   await expect(page.getByRole('radio', {name: /Off/})).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByRole('link', {name: 'Back to chats'})).toBeVisible();
   const soundsOnly = page.getByRole('radio', {name: /Sounds only/});
+  await page.getByText('Chat appearance', {exact: true}).click();
+  for (const color of ['Mint', 'Sky', 'Lilac', 'Sand', 'Stone']) {
+    const option = page.getByRole('button', {name: color, exact: true});
+    await option.click();
+    await expect(option).toHaveAttribute('aria-pressed', 'true');
+  }
+  for (const style of ['Dots', 'Plain', 'Mist']) {
+    await page.getByRole('button', {name: style, exact: true}).click();
+    await expect(page.locator('html')).toHaveAttribute('data-background', style);
+    await expect(page.locator('html')).toHaveAttribute('data-bubble', 'Stone');
+  }
+  await page.getByText('Chat appearance', {exact: true}).click();
+  await page.evaluate(() => {
+    const media = navigator.mediaDevices;
+    Object.defineProperty(media, 'getUserMedia', {value: () => { throw new Error('Settings must not capture media'); }});
+    Object.defineProperty(media, 'enumerateDevices', {configurable: true, value: async () => [
+      {kind: 'videoinput', deviceId: 'desk', label: 'Desk camera'},
+    ]});
+  });
+  await page.locator('app-browser-settings summary').filter({hasText: 'Calls'}).click();
+  const camera = page.getByRole('combobox', {name: 'Camera'});
+  await camera.selectOption('desk');
+  await page.evaluate(() => {
+    Object.defineProperty(navigator.mediaDevices, 'enumerateDevices', {value: async () => []});
+    navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
+  });
+  await expect(camera).toContainText('Unavailable');
+  await camera.selectOption('');
+  await expect(camera).toHaveValue('');
+  await page.screenshot({path: testInfo.outputPath('profile-call-defaults.png')});
   await soundsOnly.click();
   await expect(soundsOnly).toHaveAttribute('aria-checked', 'true');
   await restoreSession(page, () => page.reload(), 'profile');
+  await page.getByText('Chat appearance', {exact: true}).click();
+  await expect(page.getByRole('button', {name: 'Mist', exact: true})).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', {name: 'Stone', exact: true})).toHaveAttribute('aria-pressed', 'true');
+  await page.getByText('Chat appearance', {exact: true}).click();
   await expect(page.getByRole('radio', {name: /Sounds only/})).toHaveAttribute('aria-checked', 'true');
   const separateBrowser = await browser.newContext();
   try {

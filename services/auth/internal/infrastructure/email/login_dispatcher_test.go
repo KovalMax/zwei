@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -12,76 +13,49 @@ type blockingLoginSender struct{ started chan struct{} }
 
 type quickLoginSender struct{ sent chan struct{} }
 
-type gateLoginSender struct{ started, release chan struct{} }
-
-func (s gateLoginSender) SendLoginCode(ctx context.Context, _, _ string) error {
-	close(s.started)
-	select {
-	case <-s.release:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
 func TestLoginDispatcherDropsAgedRealAndDecoyJobs(t *testing.T) {
-	sender := gateLoginSender{started: make(chan struct{}), release: make(chan struct{})}
-	d, err := newLoginDispatcher(sender, 1, 3, time.Millisecond)
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := time.Now()
-	var offset atomic.Int64
-	d.now = func() time.Time { return base.Add(time.Duration(offset.Load())) }
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	defer d.Close(ctx)
-	if !d.Submit("a@example.test", "12345678") {
-		t.Fatal("first job rejected")
-	}
-	select {
-	case <-sender.started:
-	case <-ctx.Done():
-		t.Fatal("sender did not start")
-	}
-	var prepared atomic.Int32
-	for i := 0; i < 3; i++ {
-		r, ok := d.Reserve()
-		if !ok {
-			t.Fatal("queue reservation rejected")
+	synctest.Test(t, func(t *testing.T) {
+		d, err := newLoginDispatcher(quickLoginSender{sent: make(chan struct{}, 3)}, 1, 3, time.Millisecond)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if !r.Submit("ignored@example.test", "12345678", func(context.Context) (bool, error) { prepared.Add(1); return false, nil }) {
-			t.Fatal("queue submit rejected")
-		}
-	}
-	offset.Store(int64(21 * time.Second))
-	close(sender.release)
-	// Wait for workers to discard all queued jobs, then enqueue an unexpired
-	// sentinel. A completed sentinel proves every older entry was processed.
-	for {
-		r, ok := d.Reserve()
-		if ok {
-			done := make(chan struct{})
-			if !r.Submit("", "", func(context.Context) (bool, error) { close(done); return false, nil }) {
-				t.Fatal("sentinel rejected")
+		defer d.Close(t.Context())
+		submit := func(prepare func(context.Context) (bool, error)) {
+			t.Helper()
+			r, ok := d.Reserve()
+			if !ok || !r.Submit("person@example.test", "12345678", prepare) {
+				t.Fatal("job rejected")
 			}
-			select {
-			case <-done:
-			case <-ctx.Done():
-				t.Fatal("queue did not drain")
-			}
-			break
 		}
-		select {
-		case <-ctx.Done():
+		// Hold the worker beyond both its preparation timeout and occupancy
+		// to exercise the age backstop when predicted starts are missed.
+		submit(func(context.Context) (bool, error) {
+			time.Sleep(21 * time.Second)
+			return false, nil
+		})
+		synctest.Wait()
+		prepared := 0
+		for _, deliver := range []bool{true, false, false} {
+			submit(func(context.Context) (bool, error) {
+				prepared++
+				return deliver, nil
+			})
+		}
+		time.Sleep(21 * time.Second)
+		synctest.Wait()
+		sentinel := false
+		submit(func(context.Context) (bool, error) {
+			sentinel = true
+			return false, nil
+		})
+		synctest.Wait()
+		if !sentinel {
 			t.Fatal("aged jobs did not release queue")
-		default:
-			time.Sleep(time.Millisecond)
 		}
-	}
-	if prepared.Load() != 0 {
-		t.Fatal("aged queued job reached preparation")
-	}
+		if prepared != 0 {
+			t.Fatalf("prepared %d aged jobs", prepared)
+		}
+	})
 }
 
 func (s quickLoginSender) SendLoginCode(context.Context, string, string) error {
@@ -156,54 +130,52 @@ func (s blockingLoginSender) SendLoginCode(ctx context.Context, _, _ string) err
 }
 
 func TestLoginDispatcherReservesCapacityBeforeLookup(t *testing.T) {
-	d, err := NewLoginDispatcher(blockingLoginSender{started: make(chan struct{}, 1)}, 1, 3)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var accepted atomic.Int32
-	var attempted atomic.Int32
-	var group sync.WaitGroup
-	start := make(chan struct{})
-	release := make(chan struct{})
-	for range 32 {
-		group.Add(1)
-		go func() {
-			defer group.Done()
-			<-start
-			reservation, ok := d.Reserve()
-			attempted.Add(1)
-			if !ok {
-				return
-			}
-			accepted.Add(1)
-			<-release
-			reservation.Cancel()
-			reservation.Cancel()
-		}()
-	}
-	close(start)
-	// Wait for all concurrent attempts without releasing the held reservations.
-	deadline := time.Now().Add(time.Second)
-	for attempted.Load() < 32 {
-		if time.Now().After(deadline) {
-			t.Fatal("reservations stalled")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	close(release)
-	group.Wait()
-	if accepted.Load() != 3 {
-		t.Fatalf("reservations=%d", accepted.Load())
-	}
-	r, ok := d.Reserve()
-	if !ok {
-		t.Fatal("cancel leaked capacity")
-	}
-	r.Cancel()
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	if err := d.Close(ctx); err != nil {
-		t.Fatal(err)
+	for _, tt := range []struct {
+		name        string
+		workers     int
+		wantReserve int32
+	}{
+		{"queue capacity", 2, 3},
+		{"start deadline", 1, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d, err := NewLoginDispatcher(blockingLoginSender{started: make(chan struct{}, 1)}, tt.workers, 3)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer d.Close(t.Context())
+				var accepted atomic.Int32
+				var group sync.WaitGroup
+				start := make(chan struct{})
+				release := make(chan struct{})
+				for range 32 {
+					group.Go(func() {
+						<-start
+						reservation, ok := d.Reserve()
+						if !ok {
+							return
+						}
+						accepted.Add(1)
+						<-release
+						reservation.Cancel()
+						reservation.Cancel()
+					})
+				}
+				close(start)
+				synctest.Wait()
+				close(release)
+				group.Wait()
+				if got := accepted.Load(); got != tt.wantReserve {
+					t.Fatalf("reservations=%d, want %d", got, tt.wantReserve)
+				}
+				r, ok := d.Reserve()
+				if !ok {
+					t.Fatal("cancel leaked capacity")
+				}
+				r.Cancel()
+			})
+		})
 	}
 }
 

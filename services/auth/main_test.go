@@ -92,8 +92,17 @@ func TestLoginDispatcherIsComposedWithoutRegisteringLegacyHandlers(t *testing.T)
 	if err != nil || dispatcher == nil {
 		t.Fatalf("ready OTP dispatcher=%v err=%v", dispatcher, err)
 	}
-	if err := dispatcher.Close(t.Context()); err != nil {
-		t.Fatalf("close dispatcher: %v", err)
+	defer func() {
+		if err := dispatcher.Close(t.Context()); err != nil {
+			t.Errorf("close dispatcher: %v", err)
+		}
+	}()
+	for request := range 25 {
+		reservation, ok := dispatcher.Reserve()
+		if !ok {
+			t.Fatalf("composed dispatcher refused request %d before the database budget check", request+1)
+		}
+		defer reservation.Cancel()
 	}
 
 	if _, err := newLoginDispatcher(cfg, nil); err == nil {

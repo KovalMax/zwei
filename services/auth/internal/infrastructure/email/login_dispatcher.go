@@ -16,36 +16,52 @@ type loginCodeSender interface {
 type loginCodeMessage struct {
 	recipient, code string
 	prepare         func(context.Context) (bool, error)
-	queuedAt        time.Time
+	startDeadline   time.Time
 }
 
 // LoginDispatcher owns a fixed number of workers and a bounded in-memory
-// queue. It is a best-effort, non-durable delivery mechanism.
+// queue. It is a best-effort, non-durable delivery mechanism that refuses
+// work if the worker schedule cannot fit it before its start deadline.
 type LoginDispatcher struct {
-	mu     sync.Mutex
-	closed bool
-	queue  chan loginCodeMessage
-	slots  chan struct{}
-	cancel context.CancelFunc
-	done   chan struct{}
-	now    func() time.Time
+	mu        sync.Mutex
+	closed    bool
+	reserved  int
+	queued    int // includes jobs received by a worker that has yet to record its start
+	busyUntil []time.Time
+
+	queue     chan loginCodeMessage
+	occupancy time.Duration
+	cancel    context.CancelFunc
+	done      chan struct{}
 }
 
-const loginQueueMaxAge = 20 * time.Second
+const (
+	loginWorkerOccupancy = 15 * time.Second
+	// The database holds an undelivered reservation for 25 seconds, with
+	// up to five seconds needed for preparation once a worker starts.
+	loginQueueMaxAge = 20 * time.Second
+	loginStartMargin = time.Second
+)
 
 func NewLoginDispatcher(sender loginCodeSender, workers, capacity int) (*LoginDispatcher, error) {
-	return newLoginDispatcher(sender, workers, capacity, 15*time.Second)
+	return newLoginDispatcher(sender, workers, capacity, loginWorkerOccupancy)
 }
 
 func newLoginDispatcher(sender loginCodeSender, workers, capacity int, occupancy time.Duration) (*LoginDispatcher, error) {
-	if sender == nil || workers < 1 || workers > 16 || capacity < 1 || capacity > 256 {
+	if sender == nil || workers < 1 || workers > 16 || capacity < 1 || capacity > 256 || occupancy <= 0 {
 		return nil, errors.New("invalid login email dispatcher configuration")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	d := &LoginDispatcher{queue: make(chan loginCodeMessage, capacity), slots: make(chan struct{}, capacity), cancel: cancel, done: make(chan struct{}), now: time.Now}
+	d := &LoginDispatcher{
+		queue:     make(chan loginCodeMessage, capacity),
+		busyUntil: make([]time.Time, workers),
+		occupancy: occupancy,
+		cancel:    cancel,
+		done:      make(chan struct{}),
+	}
 	var wg sync.WaitGroup
 	wg.Add(workers)
-	for range workers {
+	for worker := range workers {
 		go func() {
 			defer wg.Done()
 			for {
@@ -53,18 +69,16 @@ func newLoginDispatcher(sender loginCodeSender, workers, capacity int, occupancy
 				case <-ctx.Done():
 					return
 				case job := <-d.queue:
-					<-d.slots
+					until, current := d.begin(worker, job.startDeadline)
 					if ctx.Err() != nil {
 						return
 					}
-					// No queued code may begin preparation after its queue-age
-					// limit, for eligible and decoy jobs alike.
-					if d.now().Sub(job.queuedAt) >= loginQueueMaxAge {
+					// Keep the age check as a backstop if a worker runs late.
+					if !current {
 						continue
 					}
 					// SMTP errors can contain private information in other
 					// implementations. Never log the error or message.
-					until := time.Now().Add(occupancy)
 					prepareCtx, prepareCancel := context.WithTimeout(ctx, 5*time.Second)
 					deliver, err := job.prepare(prepareCtx)
 					prepareCancel()
@@ -83,9 +97,7 @@ func newLoginDispatcher(sender loginCodeSender, workers, capacity int, occupancy
 						select {
 						case <-timer.C:
 						case <-ctx.Done():
-							if !timer.Stop() {
-								<-timer.C
-							}
+							timer.Stop()
 							return
 						}
 					}
@@ -96,17 +108,47 @@ func newLoginDispatcher(sender loginCodeSender, workers, capacity int, occupancy
 	go func() {
 		wg.Wait()
 		// Release queued credentials once no worker can receive them.
-		for {
-			select {
-			case <-d.queue:
-				<-d.slots
-			default:
-				close(d.done)
-				return
-			}
+		d.mu.Lock()
+		for d.queued > 0 {
+			<-d.queue
+			d.queued--
 		}
+		d.mu.Unlock()
+		close(d.done)
 	}()
 	return d, nil
+}
+
+// begin releases the queued job and records its occupancy under the same lock
+// that admission uses to read the worker schedule.
+func (d *LoginDispatcher) begin(worker int, deadline time.Time) (time.Time, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.queued--
+	now := time.Now()
+	if !now.Before(deadline) {
+		return time.Time{}, false
+	}
+	until := now.Add(d.occupancy)
+	d.busyUntil[worker] = until
+	return until, true
+}
+
+// startsBy estimates worker starts in queue order. Every job uses the same
+// occupancy regardless of eligibility. The caller holds mu.
+func (d *LoginDispatcher) startsBy(now, deadline time.Time) int {
+	latest := deadline.Add(-loginStartMargin)
+	starts := 0
+	for _, busyUntil := range d.busyUntil {
+		free := now
+		if busyUntil.After(free) {
+			free = busyUntil
+		}
+		if !free.After(latest) {
+			starts += 1 + int(latest.Sub(free)/d.occupancy)
+		}
+	}
+	return starts
 }
 
 // Submit never blocks and reports only queue admission, not delivery.
@@ -120,26 +162,33 @@ func (d *LoginDispatcher) Submit(recipient, code string) bool {
 }
 
 type loginReservation struct {
-	dispatcher *LoginDispatcher
-	once       sync.Once
+	dispatcher    *LoginDispatcher
+	startDeadline time.Time
+	once          sync.Once
 }
 
+// Reserve claims capacity before database work. The start deadline is measured
+// from this point since the database may create a pending code before Submit.
 func (d *LoginDispatcher) Reserve() (application.LoginOTPReservation, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.closed {
+	outstanding := d.reserved + d.queued
+	now := time.Now()
+	deadline := now.Add(loginQueueMaxAge)
+	if d.closed || outstanding >= cap(d.queue) || outstanding >= d.startsBy(now, deadline) {
 		return nil, false
 	}
-	select {
-	case d.slots <- struct{}{}:
-		return &loginReservation{dispatcher: d}, true
-	default:
-		return nil, false
-	}
+	d.reserved++
+	return &loginReservation{dispatcher: d, startDeadline: deadline}, true
 }
 
 func (r *loginReservation) Cancel() {
-	r.once.Do(func() { <-r.dispatcher.slots })
+	r.once.Do(func() {
+		d := r.dispatcher
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.reserved--
+	})
 }
 
 func (r *loginReservation) Submit(recipient, code string, prepare func(context.Context) (bool, error)) bool {
@@ -148,12 +197,15 @@ func (r *loginReservation) Submit(recipient, code string, prepare func(context.C
 		d := r.dispatcher
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		if d.closed || prepare == nil {
-			<-d.slots
+		d.reserved--
+		// Submissions can arrive out of reservation order. Recheck against
+		// queued jobs ahead of this one without restarting its deadline.
+		if d.closed || prepare == nil || d.queued >= d.startsBy(time.Now(), r.startDeadline) {
 			return
 		}
-		// A reservation owns a slot, so this send cannot block.
-		d.queue <- loginCodeMessage{recipient: recipient, code: code, prepare: prepare, queuedAt: d.now()}
+		// The reservation already owns space in the queue.
+		d.queued++
+		d.queue <- loginCodeMessage{recipient: recipient, code: code, prepare: prepare, startDeadline: r.startDeadline}
 		accepted = true
 	})
 	return accepted

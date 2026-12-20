@@ -221,7 +221,9 @@ func newLoginDispatcher(cfg config.Config, sender application.EmailSender) (*ema
 			return nil, errors.New("login SMTP unavailable")
 		}
 		var err error
-		dispatcher, err = email.NewLoginDispatcher(loginSender, 8, 32)
+		// Each worker can start two jobs within the age limit. Leave room
+		// for a 24-request burst and the next request's database budget check.
+		dispatcher, err = email.NewLoginDispatcher(loginSender, 16, 32)
 		if err != nil {
 			return nil, err
 		}

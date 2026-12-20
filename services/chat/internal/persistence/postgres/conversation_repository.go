@@ -16,6 +16,7 @@ import (
 	"github.com/KovalMax/zwei/services/chat/internal/application"
 	"github.com/KovalMax/zwei/services/chat/internal/domain/conversation"
 	sharedmessage "github.com/KovalMax/zwei/services/shared/message"
+	"github.com/KovalMax/zwei/services/shared/messaging"
 )
 
 var ErrNotFound = errors.New("conversation or user not found")
@@ -665,8 +666,8 @@ func (r *Repository) writeGroupEvent(ctx context.Context, tx pgx.Tx, eventType s
 
 // writeGroupSystemEntry makes membership activity visible only from each member's join boundary.
 func (r *Repository) writeGroupSystemEntry(ctx context.Context, tx pgx.Tx, groupID, actorID uuid.UUID, body string) error {
-	sequence := int64(0)
-	if err := tx.QueryRow(ctx, `UPDATE conversations SET next_sequence = next_sequence + 1, last_message_at = now() WHERE id = $1 RETURNING next_sequence - 1`, groupID).Scan(&sequence); err != nil {
+	sequence, createdAt, err := messaging.AllocateMessageSequence(ctx, tx, groupID)
+	if err != nil {
 		return err
 	}
 	ciphertext, nonce, err := sharedmessage.Encrypt(r.key, []byte(body))
@@ -674,7 +675,11 @@ func (r *Repository) writeGroupSystemEntry(ctx context.Context, tx pgx.Tx, group
 		return err
 	}
 	var messageID uuid.UUID
-	if err = tx.QueryRow(ctx, `INSERT INTO messages (conversation_id, sender_id, client_message_id, sequence, ciphertext, nonce, encryption_key_version, kind) VALUES ($1, $2, $3, $4, $5, $6, 'v1', 'system') RETURNING id`, groupID, actorID, "group-system-"+uuid.NewString(), sequence, ciphertext, nonce).Scan(&messageID); err != nil {
+	if err = tx.QueryRow(ctx, `INSERT INTO messages
+		(conversation_id, sender_id, client_message_id, sequence, ciphertext, nonce, encryption_key_version, kind, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, 'v1', 'system', $7) RETURNING id`,
+		groupID, actorID, "group-system-"+uuid.NewString(), sequence, ciphertext, nonce, createdAt,
+	).Scan(&messageID); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO message_delivery (message_id, device_id) SELECT $1, d.id FROM devices d JOIN conversation_members m ON m.user_id = d.user_id WHERE m.conversation_id = $2 AND m.active AND m.user_id <> $3 AND d.revoked_at IS NULL`, messageID, groupID, actorID); err != nil {
