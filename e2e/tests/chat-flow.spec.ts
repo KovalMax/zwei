@@ -995,19 +995,27 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
     requestAnimationFrame(sample);
   }), before);
   const cycleKeyboardFocus = async (button: typeof actionButtons[number]['button']): Promise<void> => {
-    await page.keyboard.press('Shift+Tab');
+    // The control before the first action is outside the nested member list.
+    // Cycling through it scrolls the settings panel on narrow screens, which
+    // correctly dismisses the tooltip even on the return Tab. Keep the
+    // keyboard transition within the fully visible action row instead.
+    const first = button === actionButtons[0].button;
+    const away = first ? 'Tab' : 'Shift+Tab';
+    const back = first ? 'Shift+Tab' : 'Tab';
+    await page.keyboard.press(away);
+    if (first) await expect(actionButtons[1].button).toBeFocused();
     await waitForFocusScroll();
     // Chromium can finish scrolling synchronously inside the Tab press.
     const before = await panel.evaluate(settings => [settings.scrollTop, settings.querySelector('.group-members')!.scrollTop]);
-    await page.keyboard.press('Tab');
+    await page.keyboard.press(back);
     const targetScrolled = await waitForFocusScroll(before);
     await expect(button).toBeFocused();
     // Scrolling dismisses the tooltip even though focus remains. Once the
     // target is settled, a fresh keyboard focus transition reopens it.
     if (targetScrolled) {
-      await page.keyboard.press('Shift+Tab');
+      await page.keyboard.press(away);
       await waitForFocusScroll();
-      await page.keyboard.press('Tab');
+      await page.keyboard.press(back);
       await waitForFocusScroll();
       await expect(button).toBeFocused();
     }
