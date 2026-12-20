@@ -171,8 +171,9 @@ export class HomeComponent implements OnInit, OnDestroy {
     public section: WorkspaceSection = 'chats';
     public profileOpened = false;
 
-    public changeSection(section: WorkspaceSection): void {
+    public changeSection(section: WorkspaceSection, preservePush = false): void {
         if (section === this.section) return;
+        if (!preservePush) this.cancelPushNavigation();
         if (this.contactPending || this.section === 'calls' || this.section === 'people') this.navigationIntentVersion++;
         this.contactError = false;
         if (section === 'people') this.organization?.reload();
@@ -379,15 +380,24 @@ export class HomeComponent implements OnInit, OnDestroy {
         }
     }
 
-    private handlePushClickIntent(intent: PushClickIntent): void {
+    private cancelPushNavigation(): void {
         this.pushIntentGeneration++;
         this.replyJumpID = undefined;
+        this.pendingPushMessageID = undefined;
         this.clearPendingPushCallRequests();
         this.pushConversationLoadGeneration++;
         this.pendingPushConversationLoadID = undefined;
-        this.pendingPushIntent = intent;
+        this.pendingPushIntent = undefined;
         if (this.pendingPushCallTimeout !== undefined) window.clearTimeout(this.pendingPushCallTimeout);
         this.pendingPushCallTimeout = undefined;
+        window.clearTimeout(this.pushMessageScrollTimer);
+        window.clearTimeout(this.pushMessageClearTimer);
+        this.highlightedMessageID = undefined;
+    }
+
+    private handlePushClickIntent(intent: PushClickIntent): void {
+        this.cancelPushNavigation();
+        this.pendingPushIntent = intent;
         if (intent.kind !== 'message') this.pendingPushCallTimeout = window.setTimeout(() => {
             if (this.pendingPushIntent !== intent) return;
             this.pendingPushIntent = undefined;
@@ -421,19 +431,19 @@ export class HomeComponent implements OnInit, OnDestroy {
             this.socketSubscriptions.add(merge(fromEvent(viewport, 'resize'), fromEvent(viewport, 'scroll'))
                 .subscribe(() => this.updateTypingViewport()));
         }
-        this.authService.profile().subscribe({next: profile => {
+        this.socketSubscriptions.add(this.authService.profile().subscribe({next: profile => {
             this.profile = profile;
             this.receipts?.applied(this.messages, profile.id);
             this.resolveUnreadBoundary();
             this.notifications?.setUserID(profile.id);
             this.notifications?.setAlertMode(profile.alert_mode ?? 'off');
             this.changeDetector.markForCheck();
-        }});
-        if (typeof this.authService.mediaPolicy === 'function') this.authService.mediaPolicy().subscribe({next: policy => {
+        }, error: () => { this.profile = undefined; this.changeDetector.markForCheck(); }}));
+        if (typeof this.authService.mediaPolicy === 'function') this.socketSubscriptions.add(this.authService.mediaPolicy().subscribe({next: policy => {
             this.giphyEnabled = policy.giphy_enabled === true;
             if (!this.giphyEnabled) { this.giphyPickerOpen = false; this.clearGiphyPicker(); }
             this.changeDetector.markForCheck();
-        }, error: () => { this.giphyEnabled = false; this.giphyPickerOpen = false; this.clearGiphyPicker(); this.changeDetector.markForCheck(); }});
+        }, error: () => { this.giphyEnabled = false; this.giphyPickerOpen = false; this.clearGiphyPicker(); this.changeDetector.markForCheck(); }}));
         this.startInitialConversationLoad(2);
         this.socketSubscriptions.add(this.dataProvider.getObservable().subscribe({
             next: event => this.handleSocketEvent(event),
@@ -475,6 +485,8 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public ngOnDestroy(): void {
+        this.historyLoadID++;
+        this.cancelPushNavigation();
         this.resetTimeline(0);
         this.cancelDraftComposition();
         this.resetReplyLookups();
@@ -484,9 +496,6 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.recoveryGeneration++;
         this.conversationSnapshot.unsubscribe();
         this.listRequests.unsubscribe();
-        if (this.pushMessageScrollTimer !== undefined) window.clearTimeout(this.pushMessageScrollTimer);
-        if (this.pushMessageClearTimer !== undefined) window.clearTimeout(this.pushMessageClearTimer);
-        if (this.pendingPushCallTimeout !== undefined) window.clearTimeout(this.pendingPushCallTimeout);
         this.groupPageRequest?.unsubscribe();
         this.groupMemberSearchGeneration++;
         this.groupMemberSearchRequest?.unsubscribe();
@@ -556,6 +565,7 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     public restoreGroupCall(): void {
         if (!this.groupCall?.isOngoing) return;
+        this.cancelPushNavigation();
         this.groupCallMinimized = false;
         const conversationID = this.groupCall.state.room?.conversation_id;
         const conversation = this.conversations.getValue().find(item => item.id === conversationID);
@@ -709,6 +719,7 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     public restoreCall(): void {
         if (!this.isOngoingCall()) return;
+        this.cancelPushNavigation();
         this.callMinimized = false;
         const conversation = this.callConversation();
         if (conversation && this.selectedConversation?.id !== conversation.id) this.selectConversation(conversation, true);
@@ -991,6 +1002,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     public openPastCall(row: CallRecord, video?: boolean): void {
         const history = this.callHistory;
         if (!history || (video !== undefined && this.callEntryDisabled)) return;
+        this.cancelPushNavigation();
         const intent = ++this.navigationIntentVersion;
         const current = () => intent === this.navigationIntentVersion && this.section === 'calls';
         history.unavailable.set(false);
@@ -1109,6 +1121,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                 : 'Select text without partial mentions, backticks, or existing formatting to apply this style.';
             return;
         }
+        if (this.pendingPushIntent) this.cancelPushNavigation();
         this.draft = result.body;
         this.draftSnapshot = result.body;
         this.draftMentions.splice(0, this.draftMentions.length, ...result.mentions);
@@ -1330,6 +1343,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public onDraftCompositionStart(): void {
+        if (this.pendingPushIntent) this.cancelPushNavigation();
         this.pendingDraftEdit = undefined;
         this.draftComposing = true;
         this.draftCompositionGeneration++;
@@ -1368,6 +1382,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public onDraftChange(edit?: DraftEditRange, textarea = this.messageDraft?.nativeElement): void {
+        if (this.pendingPushIntent) this.cancelPushNavigation();
         this.pendingDraftEdit = undefined;
         const previous = this.draftSnapshot;
         const inlineLineBreak = this.draftFormatted && hasUnsafeInlineLineBreak(previous, this.draft, edit);
@@ -1552,6 +1567,7 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     public startConversation(user: Pick<UserSearchResult, 'id'>, video?: boolean): void {
         if (this.contactPending || (video !== undefined && this.callEntryDisabled)) return;
+        this.cancelPushNavigation();
         const intent = ++this.navigationIntentVersion;
         this.contactPending = true;
         this.contactError = false;
@@ -1742,7 +1758,8 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public selectConversation(conversation: Conversation, preserveCallSurface = false): void {
-        this.changeSection('chats');
+        if (!preserveCallSurface) this.cancelPushNavigation();
+        this.changeSection('chats', true);
         this.navigationIntentVersion++;
         this.selectConversationInternal(conversation, preserveCallSurface);
     }
@@ -1807,7 +1824,10 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.clearReplies();
         this.giphyPickerOpen = false;
         this.clearGiphyPicker();
-        if (trackNavigationIntent) this.navigationIntentVersion++;
+        if (trackNavigationIntent) {
+            this.cancelPushNavigation();
+            this.navigationIntentVersion++;
+        }
         this.showDepartedGroupStatus = false;
         this.showGroupPresence = false;
         this.stopTyping();
@@ -2285,9 +2305,6 @@ export class HomeComponent implements OnInit, OnDestroy {
             this.changeDetector.markForCheck();
             return;
         }
-        if (this.pushMessageScrollTimer !== undefined) window.clearTimeout(this.pushMessageScrollTimer);
-        if (this.pushMessageClearTimer !== undefined) window.clearTimeout(this.pushMessageClearTimer);
-        this.highlightedMessageID = undefined;
         this.pendingPushMessageID = intent.kind === 'message' ? intent.messageID : undefined;
         this.selectConversation(conversation, true);
         if (intent.kind === 'message') return;
@@ -2343,7 +2360,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                     return;
                 }
                 this.pendingPushConversationLoadID = undefined;
-                if (this.archiveMode !== 'archived') this.changeArchiveMode('archived', false);
+                if (this.archiveMode !== 'archived') this.changeArchiveMode('archived', false, true);
                 else this.startInitialConversationLoad(0);
             },
             error: () => {
@@ -2617,13 +2634,14 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.changeArchiveMode(mode, true);
     }
 
-    private changeArchiveMode(mode: 'active' | 'archived', clearActionError: boolean): void {
+    private changeArchiveMode(mode: 'active' | 'archived', clearActionError: boolean, fromPush = false): void {
         if (this.archiveMode === mode) return;
         this.archiveMode = mode;
         this.chatFilter = 'All';
         this.organization?.reload();
         if (clearActionError) this.archiveActionError = '';
-        this.closeConversation();
+        if (fromPush) this.navigationIntentVersion++;
+        this.closeConversation(!fromPush);
         this.showGroupManager = false;
         this.conversations.next([]);
         this.groupNextCursor = null;
@@ -3054,7 +3072,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     public jumpToReply(messageID: string): void {
         if (!this.selectedConversation || this.replyQuotes.get(messageID)?.state !== 'available') return;
         this.pushCallNotice = '';
-        this.pushIntentGeneration++;
+        this.cancelPushNavigation();
         this.replyJumpID = messageID;
         this.enqueueReplyQuote(messageID, true);
     }
@@ -3184,7 +3202,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         const pendingPush = pushPagination ?? (this.pendingPushMessageID ? {messageID: this.pendingPushMessageID, generation: this.pushIntentGeneration, requestedCursors: new Set<string>()} : undefined);
         if (before && pendingPush) pendingPush.requestedCursors.add(before);
         this.isHistoryLoading = true;
-        this.conversationService.history(conversationID, before).pipe(finalize(() => {
+        this.socketSubscriptions.add(this.conversationService.history(conversationID, before).pipe(finalize(() => {
             if (recoveryFallback) this.releaseOutgoingHistoryWait(historyLoadID);
         })).subscribe({
             next: history => {
@@ -3247,7 +3265,7 @@ export class HomeComponent implements OnInit, OnDestroy {
             complete: () => {
                 if (this.isCurrentHistoryLoad(historyLoadID, conversationID)) this.isHistoryLoading = false;
             },
-        });
+        }));
     }
 
     private highlightPushMessage(messageID: string): void {
