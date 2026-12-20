@@ -305,6 +305,51 @@ func TestSenderPersistsAuthorizedMentionsAndReturnsThemOnRetryAndDelivery(t *tes
 	}
 }
 
+func TestSenderActivityTimeNeverMovesBackward(t *testing.T) {
+	databaseURL := os.Getenv("ZWEI_TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("set ZWEI_TEST_DATABASE_URL to run PostgreSQL integration tests")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	db, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	t.Cleanup(db.Close)
+	request := insertGroupForMembershipSend(t, ctx, db)
+	sender := NewSender(db, "message-activity-integration-key")
+	first, created, err := sender.Send(ctx, request)
+	if err != nil || !created {
+		t.Fatalf("first send: created = %t, error = %v", created, err)
+	}
+
+	// Move the prior message and its recorded activity ahead of the database
+	// clock, as they would be immediately after the clock moved backward.
+	var previousAt time.Time
+	if err := db.QueryRow(ctx, `UPDATE messages SET created_at = clock_timestamp() + interval '1 hour' WHERE id = $1 RETURNING created_at`, first.ID).Scan(&previousAt); err != nil {
+		t.Fatalf("set previous message timestamp: %v", err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE conversations SET last_message_at = $2 WHERE id = $1`, request.ConversationID, previousAt); err != nil {
+		t.Fatalf("set previous conversation activity: %v", err)
+	}
+	request.ClientMessageID = "activity-after-clock-step"
+	second, created, err := sender.Send(ctx, request)
+	if err != nil || !created {
+		t.Fatalf("second send: created = %t, error = %v", created, err)
+	}
+	var storedAt, activityAt time.Time
+	if err := db.QueryRow(ctx, `SELECT m.created_at, c.last_message_at FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE m.id = $1`, second.ID).Scan(&storedAt, &activityAt); err != nil {
+		t.Fatalf("read stored message and conversation timestamps: %v", err)
+	}
+	if second.Sequence != first.Sequence+1 || !storedAt.After(previousAt) {
+		t.Fatalf("message sequence = %d, created_at = %s, want sequence %d and time strictly after %s", second.Sequence, storedAt, first.Sequence+1, previousAt)
+	}
+	if !second.CreatedAt.Equal(storedAt) || !activityAt.Equal(storedAt) {
+		t.Fatalf("send returned %s and conversation activity = %s, want stored message timestamp %s", second.CreatedAt, activityAt, storedAt)
+	}
+}
+
 func TestSenderRechecksMembershipAfterConversationLock(t *testing.T) {
 	databaseURL := os.Getenv("ZWEI_TEST_DATABASE_URL")
 	if databaseURL == "" {
