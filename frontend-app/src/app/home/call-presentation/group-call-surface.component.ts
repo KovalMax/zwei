@@ -4,7 +4,7 @@ import {CallCameraTile, CallPresentationAction, CallPresentationActionID, CallPr
 
 export type GroupCallSurfaceIntent =
     | {readonly type: 'collapse'}
-    | {readonly type: 'join'}
+    | {readonly type: 'join'; readonly video?: boolean}
     | {readonly type: 'stay'}
     | {readonly type: 'enable-sound'}
     | {readonly type: 'action'; readonly actionID: CallPresentationActionID}

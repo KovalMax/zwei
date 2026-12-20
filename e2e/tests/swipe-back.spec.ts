@@ -180,6 +180,7 @@ test('mobile edge swipe returns selected chat and profile without replacing back
   await expect(page.locator('.conversation-rail')).toBeVisible();
   await expect.poll(tracks).toContain('live');
   await page.getByRole('button', {name: 'Swipe test group', exact: true}).click();
+  page.once('dialog', dialog => dialog.accept());
   await page.locator('.chat-panel app-minimized-call-banner').getByRole('button', {name: 'End group call for everyone'}).click();
   await expect.poll(tracks).not.toContain('live');
 });

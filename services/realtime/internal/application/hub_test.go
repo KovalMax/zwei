@@ -52,6 +52,7 @@ func TestCallRecoverProjectsOnlyRecipientRingingCall(t *testing.T) {
 	userID := uuid.New()
 	now := time.Date(2026, 10, 23, 12, 0, 0, 0, time.UTC)
 	call := Call{ID: uuid.New(), SupportRef: uuid.New(), ConversationID: uuid.New(), CallerID: uuid.New(), RecipientID: userID, CallerDeviceID: "caller-device-secret", AcceptedDeviceID: "accepted-device-secret", CallerConnectionID: "caller-connection-secret", AcceptedConnectionID: "accepted-connection-secret", Status: CallRinging, ExpiresAt: now.Add(time.Minute)}
+	call.Video = true
 	calls := &fakeCalls{call: call}
 	client := &recordingClient{identity: sharedauth.Identity{UserID: userID, DeviceID: "notification-device"}}
 	hub := NewHub(nil, authorizedPresence{}, onlinePresence{}, nil, nil, calls, nil)
@@ -87,6 +88,10 @@ func TestCallRecoverProjectsOnlyRecipientRingingCall(t *testing.T) {
 	}
 	if len(fields) != 5 {
 		t.Fatalf("projection fields = %v, want exactly the five public fields", fields)
+	}
+	err = hub.HandleVersion(context.Background(), client, 4, []byte(`{"version":4,"type":"call.recover","request_id":"recover-2","payload":{"supports_video":true,"call_id":"`+call.ID.String()+`"}}`))
+	if err != nil || len(client.events) != 2 || !client.events[1].(serverEvent).Payload.(CallRecovery).Call.Video {
+		t.Fatalf("video-aware recovery lost intent: %v", err)
 	}
 	for _, sensitive := range []string{"device_id", "connection_id", "support_ref", "ice_servers", "credential"} {
 		if bytes.Contains(encoded, []byte(sensitive)) {
@@ -1438,12 +1443,15 @@ func TestHubStartsCallForOnlineConversationPeer(t *testing.T) {
 	caller.events = nil
 	recipient.events = nil
 
-	err := hub.Handle(context.Background(), caller, []byte(`{"version":4,"type":"call.start","request_id":"call-1","payload":{"conversation_id":"`+conversationID.String()+`"}}`))
+	err := hub.Handle(context.Background(), caller, []byte(`{"version":4,"type":"call.start","request_id":"call-1","payload":{"video":true,"conversation_id":"`+conversationID.String()+`"}}`))
 	if err != nil {
 		t.Fatalf("Handle() error = %v", err)
 	}
 	if len(recipient.events) != 1 || recipient.events[0].(serverEvent).Type != "call.incoming" {
 		t.Fatalf("recipient events = %#v", recipient.events)
+	}
+	if !calls.started.Video || !recipient.events[0].(serverEvent).Payload.(Call).Video {
+		t.Fatal("video intent lost between start and invitation")
 	}
 	if len(caller.events) != 1 || caller.events[0].(serverEvent).Type != "call.ringing" {
 		t.Fatalf("caller events = %#v", caller.events)

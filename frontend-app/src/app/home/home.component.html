@@ -8,7 +8,7 @@
         </div>
         <app-notice *ngIf="departedGroupRefreshFailed && !showDepartedGroupStatus" kind="error" [message]="(groupMembershipRefreshError || 'Could not refresh group membership.') + ' The group is hidden until access is verified.'" actionLabel="Refresh chats" (action)="refreshChats()"></app-notice>
         <app-minimized-call-banner *ngIf="isCallMinimized() && !selectedConversation" variant="rail" [title]="'Call with ' + callDisplayName()" [detail]="callDurationLabel()" [restoreLabel]="'Return to call with ' + callDisplayName()" [endLabel]="'End ongoing call'" [supportReference]="call.state.supportRef || ''" [sharing]="!!(call.state.screenShareStream || call.state.remoteScreenStream)" [cameraOn]="!!call.state.cameraStream" (restore)="restoreCall()" (end)="call.end()"></app-minimized-call-banner>
-        <app-minimized-call-banner *ngIf="groupCall?.isOngoing && groupCallMinimized && !selectedConversation" variant="rail" [title]="groupCallProfile().name" [detail]="groupCall.state.statusLabel" restoreLabel="Return to group call" endLabel="End group call for everyone" endText="End call" [supportReference]="groupCall.state.supportRef || ''" [sharing]="groupCall.state.sharing" [cameraOn]="!!groupCall.state.cameraStream" (restore)="restoreGroupCall()" (end)="onGroupCallSurfaceIntent({type: 'end'})"></app-minimized-call-banner>
+        <app-minimized-call-banner *ngIf="groupCall?.isOngoing && groupCallMinimized && !selectedConversation" variant="rail" [title]="groupCallProfile().name" [detail]="groupCall.state.statusLabel" restoreLabel="Return to group call" [canEnd]="groupCall.state.phase === 'active'" endLabel="End group call for everyone" endText="End call" [supportReference]="groupCall.state.supportRef || ''" [sharing]="groupCall.state.sharing" [cameraOn]="!!groupCall.state.cameraStream" (restore)="restoreGroupCall()" (end)="onGroupCallSurfaceIntent({type: 'end'})"></app-minimized-call-banner>
         <ng-container *ngIf="groupCall && !selectedConversation">
             <ng-container *ngIf="groupCall.state$ | async as groupCallState">
                 <app-call-terminal-notice *ngIf="showGroupCallTerminalNotice(groupCallState)" [message]="groupCallState.statusLabel" [error]="!!groupCallState.errorLabel" [group]="true" [supportRef]="groupCallState.supportRef"></app-call-terminal-notice>
@@ -88,8 +88,12 @@
                 <div class="hero-avatar">{{ headerInitials() }}</div>
                 <div><span class="group-title-row"><h2>{{ headerDisplayName() }}</h2><button #groupManagerTrigger class="group-manage-trigger" *ngIf="selectedConversation?.kind === 'group' && !selectedConversation.accessNeedsVerification && canManageGroup()" type="button" [attr.aria-label]="showGroupManager ? 'Close group settings' : 'Manage group'" [attr.aria-expanded]="showGroupManager" aria-controls="group-settings-panel" (click)="toggleGroupManager()"><zwei-icon name="edit"></zwei-icon></button></span><button #groupPresenceTrigger *ngIf="selectedConversation?.kind === 'group' && !selectedConversation.accessNeedsVerification; else staticPresence" type="button" class="chat-presence group-presence-trigger" [class.connecting]="!socketReady || !presenceReady" [class.offline]="isSelectedPresenceNeutral()" [attr.aria-expanded]="showGroupPresence" aria-controls="group-presence-panel" aria-label="Show group member online status" (click)="toggleGroupPresence()">{{ peerPresenceLabel() }}</button><ng-template #staticPresence><span class="chat-presence" [class.connecting]="!socketReady || !presenceReady" [class.offline]="isSelectedPresenceNeutral()" role="status" aria-live="polite">{{ peerPresenceLabel() }}</span></ng-template><span class="typing-indicator" *ngIf="typingIndicatorText() as typingText">{{ typingText }}</span></div>
             </div>
-            <button class="call-button" *ngIf="selectedConversation?.kind === 'direct'" mat-icon-button type="button" aria-label="Start audio call" (click)="startCall()" [disabled]="!selectedConversation || !socketReady || (call.state$ | async)?.phase === 'connecting' || (call.state$ | async)?.phase === 'active'"><zwei-icon name="call"></zwei-icon></button>
-            <button class="call-button" *ngIf="selectedConversation?.kind === 'group' && !selectedConversation.accessNeedsVerification" mat-icon-button type="button" aria-label="Join or start group audio call" (click)="startGroupCall()" [disabled]="!socketReady || groupCall?.isOngoing || groupCall?.state.phase === 'requesting' || groupCall?.state.phase === 'joining'"><zwei-icon name="group"></zwei-icon></button>
+            <button class="call-button video-entry" *ngIf="selectedConversation as chat" mat-icon-button type="button"
+                [attr.aria-label]="chat.kind === 'group' ? 'Start group video call' : 'Start video call'"
+                [disabled]="callEntryDisabled || (chat.kind === 'group' && chat.accessNeedsVerification)"
+                (click)="chat.kind === 'group' ? startGroupCall(true) : startCall(true)"><zwei-icon name="videocam"></zwei-icon></button>
+            <button class="call-button" *ngIf="selectedConversation?.kind === 'direct'" mat-icon-button type="button" aria-label="Start audio call" (click)="startCall()" [disabled]="callEntryDisabled"><zwei-icon name="call"></zwei-icon></button>
+            <button class="call-button" *ngIf="selectedConversation?.kind === 'group' && !selectedConversation.accessNeedsVerification" mat-icon-button type="button" aria-label="Join or start group audio call" (click)="startGroupCall()" [disabled]="callEntryDisabled"><zwei-icon name="group"></zwei-icon></button>
         </header>
         <section #groupPresencePanel class="group-presence-panel" id="group-presence-panel" *ngIf="showGroupPresence && groupSelected as group" aria-label="Group members online status">
             <div class="group-presence-heading">
@@ -117,7 +121,7 @@
                 <app-notice *ngIf="groupError" kind="error" [message]="groupError"></app-notice><span class="group-settings-loading" *ngIf="groupLoading" role="status">Saving group settings…</span><section class="group-settings-section group-danger-zone"><div><h3>Group access</h3><p>Leaving removes this group from your chat list. Deleting removes it for everyone.</p></div><div class="group-danger-actions"><button type="button" (click)="leaveGroup()" [disabled]="groupLoading">Leave group</button><button type="button" *ngIf="canDeleteGroup()" (click)="deleteGroup()" [disabled]="groupLoading">Delete group</button></div></section>
             </div>
         </section>
-        <app-minimized-call-banner *ngIf="groupCall?.isOngoing && groupCallMinimized" variant="group" [title]="'Group call in progress'" [detail]="groupCall.state.statusLabel" restoreLabel="Return to group call" endLabel="End group call for everyone" endText="End group call" [supportReference]="groupCall.state.supportRef || ''" [sharing]="groupCall.state.sharing" [cameraOn]="!!groupCall.state.cameraStream" (restore)="restoreGroupCall()" (end)="onGroupCallSurfaceIntent({type: 'end'})"></app-minimized-call-banner>
+        <app-minimized-call-banner *ngIf="groupCall?.isOngoing && groupCallMinimized" variant="group" [title]="'Group call in progress'" [detail]="groupCall.state.statusLabel" restoreLabel="Return to group call" [canEnd]="groupCall.state.phase === 'active'" endLabel="End group call for everyone" endText="End group call" [supportReference]="groupCall.state.supportRef || ''" [sharing]="groupCall.state.sharing" [cameraOn]="!!groupCall.state.cameraStream" (restore)="restoreGroupCall()" (end)="onGroupCallSurfaceIntent({type: 'end'})"></app-minimized-call-banner>
         @if (videoStage) {
             <header class="video-toolbar">
                 <button type="button" class="inbox-toggle" (click)="inboxCollapsed = !inboxCollapsed"
@@ -147,6 +151,9 @@
         </ng-container>
         </ng-container>
         <ng-container *ngIf="call.state$ | async as directCallState">
+            @if (directCallState.phase === 'incoming' && directCallState.video) {
+                <p class="camera-disclosure" role="status">Accept turns on your camera and microphone.</p>
+            }
             <app-call-terminal-notice *ngIf="directCallState.phase === 'ended' || directCallState.phase === 'error'" [message]="directCallProfile().status" [error]="!!directCallState.errorLabel" [supportRef]="directCallState.supportRef"></app-call-terminal-notice>
             <app-direct-call-surface
                 *ngIf="shouldRenderDirectCallSurface(directCallState.phase)"
@@ -164,7 +171,7 @@
                 [outputSelectionSupported]="call.outputSelectionSupported"
                 [screenShareSupported]="call.screenShareSupported()"
                 aria-live="polite"
-                aria-label="Audio call"
+                [attr.aria-label]="call.state.video ? 'Video call' : 'Audio call'"
                 (intent)="onDirectCallSurfaceIntent($event)">
             </app-direct-call-surface>
         </ng-container>

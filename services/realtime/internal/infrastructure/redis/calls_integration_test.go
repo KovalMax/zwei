@@ -64,6 +64,7 @@ func TestCallReservationIntegration(t *testing.T) {
 	}
 
 	first, err := startAdmittedCall(ctx, coordinator, application.Call{
+		Video:              true,
 		ID:                 firstCallID,
 		SupportRef:         uuid.New(),
 		ConversationID:     conversationID,
@@ -76,6 +77,9 @@ func TestCallReservationIntegration(t *testing.T) {
 		t.Fatalf("start first call: %v", err)
 	}
 	fromRedis, err := replica.Get(ctx, firstCallID)
+	if !first.Video || !fromRedis.Video {
+		t.Fatal("video intent missing from shared reservation")
+	}
 	if err != nil || fromRedis.SupportRef != first.SupportRef || fromRedis.SupportRef == uuid.Nil {
 		t.Fatalf("call support_ref from shared state = %s, start=%s, err=%v", fromRedis.SupportRef, first.SupportRef, err)
 	}

@@ -161,12 +161,13 @@ export class GroupCallFacade implements OnDestroy {
     private startAttempt?: {conversationID: string; attemptID: string};
     private readonly startCancellations = new Map<string, {conversationID: string; requestID: string; sends: number; deadline: number; timer?: number}>();
     private startJoinTimeout?: number;
-    private pendingDiscovery?: {requestID: string; generation: number; conversationID: string; selfID: string; endedRooms: Set<string>; room?: {room_id: string; generation: number}};
+    private pendingDiscovery?: {requestID: string; generation: number; conversationID: string; selfID: string; video: boolean; endedRooms: Set<string>; room?: {room_id: string; generation: number}};
+    private videoGeneration?: number;
     private observerTimer?: number;
     private observerPending?: {requestID: string; generation: number; conversationID: string; roomID: string; roomGeneration: number; revision: number};
     private observerFailures = 0;
     private observerUnknown = false;
-    private deferredIntent?: {generation: number; conversationID: string; selfID: string; room?: {room_id: string; generation: number}};
+    private deferredIntent?: {generation: number; conversationID: string; selfID: string; video: boolean; room?: {room_id: string; generation: number}};
     private discoveryTimeout?: number;
     private screenShareAudioEnabled = false;
     private pendingControl?: PendingGroupCallControl;
@@ -211,9 +212,10 @@ export class GroupCallFacade implements OnDestroy {
     }
     public canRejoin(conversationID: string): boolean { return (this.state.phase === 'left' || this.state.phase === 'idle') && !this.pendingControlReconciliation && !this.controlStateUncertain && this.rejoinableRoom?.conversation_id === conversationID; }
 
-    public async start(conversationID: string, selfID: string): Promise<void> {
+    public async start(conversationID: string, selfID: string, video = false): Promise<void> {
         if (!this.canStart()) return;
         const generation = this.beginGeneration(selfID, conversationID);
+        this.videoGeneration = video ? generation : undefined;
         this.rejoinableRoom = undefined;
         this.rejoinableStateRevision = -1;
         this.setState({...idleState, phase: 'requesting', statusLabel: 'Preparing group call...'});
@@ -242,13 +244,13 @@ export class GroupCallFacade implements OnDestroy {
     }
 
     /** Discover first so only an authorized, current room can be joined. */
-    public discoverAndStart(conversationID: string, selfID: string): void {
-        this.discover(conversationID, selfID);
+    public discoverAndStart(conversationID: string, selfID: string, video = false): void {
+        this.discover(conversationID, selfID, undefined, video);
     }
 
-    private discover(conversationID: string, selfID: string, room?: {room_id: string; generation: number}): void {
+    private discover(conversationID: string, selfID: string, room?: {room_id: string; generation: number}, video = false): void {
         if ((this.uncertainCleanup || this.pendingControl || this.pendingControlReconciliation) && this.dataProvider.ready) {
-            this.deferredIntent = {generation: this.generation, conversationID, selfID, room};
+            this.deferredIntent = {generation: this.generation, conversationID, selfID, room, video};
         }
         // A call attempt is also the explicit retry for an uncertain cleanup.
         // Never continue into discovery until a correlated absence is confirmed.
@@ -263,7 +265,7 @@ export class GroupCallFacade implements OnDestroy {
         const generation = this.beginGeneration(selfID, conversationID);
         this.setState({...idleState, phase: 'requesting', statusLabel: 'Checking for an active group call…'});
         const requestID = createRandomID();
-        this.pendingDiscovery = {requestID, generation, conversationID, selfID, endedRooms: new Set(), room};
+        this.pendingDiscovery = {requestID, generation, conversationID, selfID, endedRooms: new Set(), room, video};
         this.discoveryTimeout = window.setTimeout(() => {
             if (this.pendingDiscovery?.requestID !== requestID) return;
             this.pendingDiscovery = undefined;
@@ -276,12 +278,13 @@ export class GroupCallFacade implements OnDestroy {
         }
     }
 
-    public async join(room: GroupCallRoomPayload, selfID: string): Promise<void> {
+    public async join(room: GroupCallRoomPayload, selfID: string, video = false): Promise<void> {
         if (!this.canStart() || room.status === 'ended' || !isPositiveGeneration(room.generation)) return;
         const rejoinRevision = this.state.phase === 'left' && this.rejoinableRoom?.room_id === room.room_id && this.rejoinableRoom.generation === room.generation
             ? this.rejoinableStateRevision
             : -1;
         const generation = this.beginGeneration(selfID, room.conversation_id);
+        this.videoGeneration = video ? generation : undefined;
         this.lastAppliedStateRevision = 'state_revision' in room && typeof room.state_revision === 'number' ? room.state_revision : rejoinRevision;
         this.setState({...idleState, phase: 'requesting', room, statusLabel: 'Requesting microphone access...'});
         const stream = await this.microphone(generation);
@@ -743,8 +746,8 @@ export class GroupCallFacade implements OnDestroy {
                 return;
             }
             this.setState(idleState);
-            if (event.payload.room && event.payload.room.status !== 'ended') void this.join(event.payload.room, pending.selfID);
-            else void this.start(pending.conversationID, pending.selfID);
+            if (event.payload.room && event.payload.room.status !== 'ended') void this.join(event.payload.room, pending.selfID, pending.video);
+            else void this.start(pending.conversationID, pending.selfID, pending.video);
             return;
         }
         if (event.type === 'group.call.synced') {
@@ -802,7 +805,7 @@ export class GroupCallFacade implements OnDestroy {
             this.discoveryTimeout = undefined;
             if (!room.participants.some(participant => participant.user_id === discovery.selfID)) {
                 this.setState(idleState);
-                void this.join(room, discovery.selfID);
+                void this.join(room, discovery.selfID, discovery.video);
                 return;
             }
         }
@@ -1799,7 +1802,7 @@ export class GroupCallFacade implements OnDestroy {
     private resumeDeferredIntent(): void {
         const intent = this.deferredIntent;
         this.deferredIntent = undefined;
-        if (intent && this.dataProvider.ready && intent.generation === this.generation) this.discover(intent.conversationID, intent.selfID, intent.room);
+        if (intent && this.dataProvider.ready && intent.generation === this.generation) this.discover(intent.conversationID, intent.selfID, intent.room, intent.video);
     }
     private prepareStart(conversationID: string, generation: number): Promise<string | undefined> {
         const requestID = createRandomID();
@@ -2183,6 +2186,10 @@ export class GroupCallFacade implements OnDestroy {
         }
         const errorLabel = this.failedPeers.size ? iceFailure : this.uncertainPeers.size ? iceUncertainWarning : state.errorLabel === iceFailure || state.errorLabel === iceUncertainWarning ? undefined : state.errorLabel;
         this.stateSubject.next(Object.freeze({...state, statusLabel, errorLabel, peers: [...state.peers]}));
+        if (this.videoGeneration === this.generation && this.state.phase === 'active' && this.state.localStream) {
+            this.videoGeneration = undefined;
+            void this.toggleCamera();
+        }
         const next = this.observerRoom();
         const changed = !!previous && (!next || previous.room_id !== next.room_id || previous.generation !== next.generation || previous.conversation_id !== next.conversation_id);
         if (changed) this.stopObserverDiscovery();

@@ -429,25 +429,30 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.dataProvider.close();
     }
 
-    public startCall(): void {
-        if (this.selectedConversation?.kind === 'direct') void this.call.start(this.selectedConversation.id, this.selectedConversation.otherUserId);
+    public get callEntryDisabled(): boolean {
+        return !this.socketReady || this.shouldRenderDirectCallSurface(this.call.state.phase) ||
+            !!this.groupCall?.isOngoing || this.groupCall?.state.phase === 'requesting';
     }
 
-    public startGroupCall(): void {
+    public startCall(video = false): void {
+        if (this.selectedConversation?.kind === 'direct') void this.call.start(this.selectedConversation.id, this.selectedConversation.otherUserId, video);
+    }
+
+    public startGroupCall(video = false): void {
         if (this.selectedConversation?.kind !== 'group' || !this.profile?.id || !this.groupCall) return;
         this.groupCallNoticeConversationID = this.selectedConversation.id;
         // The facade publishes requesting state before awaiting microphone access.
         // Schedule this OnPush view in the same click turn so the initiator sees
         // the call card before a room event can arrive from the socket.
-        this.groupCall.discoverAndStart(this.selectedConversation.id, this.profile.id);
+        this.groupCall.discoverAndStart(this.selectedConversation.id, this.profile.id, video);
         this.changeDetector.markForCheck();
     }
 
-    public joinGroupCall(): void {
+    public joinGroupCall(video = false): void {
         const room = this.groupCall?.state.room;
         if (room && this.profile?.id) {
             this.groupCallNoticeConversationID = room.conversation_id;
-            void this.groupCall?.join(room, this.profile.id);
+            void this.groupCall?.join(room, this.profile.id, video);
         }
     }
 
@@ -534,14 +539,18 @@ export class HomeComponent implements OnInit, OnDestroy {
     public onGroupCallSurfaceIntent(intent: GroupCallSurfaceIntent): void {
         switch (intent.type) {
             case 'collapse': this.minimizeGroupCall(); break;
-            case 'join': this.joinGroupCall(); break;
+            case 'join': this.joinGroupCall(intent.video); break;
             case 'stay': this.groupCall?.stayInSoloCall(); break;
             case 'enable-sound': this.groupCall?.enableRemoteAudio(); break;
             case 'action': this.onGroupCallAction(intent.actionID); break;
             case 'control-change': this.onGroupCallControlChange(intent.change); break;
             case 'screen-share-audio-change': this.groupCall?.setScreenShareAudioEnabled(intent.enabled); break;
             case 'leave': this.groupCall?.leave(); break;
-            case 'end': this.groupCall?.end(); break;
+            case 'end':
+                if (this.groupCall?.state.phase !== 'active' || window.confirm('End this call for everyone? All participants will be disconnected.')) {
+                    this.groupCall?.end();
+                }
+                break;
             case 'presentation-ready': this.playGroupPresentation(intent.event); break;
         }
     }
@@ -1735,7 +1744,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                 this.pendingPushRecoveryConversationID = undefined;
                 const conversation = callMatchesIntent ? this.conversations.getValue().find(item => item.id === recoveredCall.conversation_id && item.kind === 'direct') : undefined;
                 if (conversation && (!this.profile?.id || recoveredCall.caller_id !== this.profile.id) && Date.parse(recoveredCall.expires_at) > Date.now()) {
-                    this.call.showRecoveredRinging(recoveredCall.call_id, conversation.id, recoveredCall.caller_id);
+                    this.call.showRecoveredRinging(recoveredCall.call_id, conversation.id, recoveredCall.caller_id, recoveredCall.video === true);
                     this.selectConversation(conversation, true);
                     this.pushCallNotice = 'A call is still ringing. Choose Accept if you want to answer.';
                 } else this.pushCallNotice = 'This call is no longer available.';
@@ -2095,7 +2104,7 @@ export class HomeComponent implements OnInit, OnDestroy {
             this.pendingPushRequestGeneration = this.pushIntentGeneration;
             this.pendingPushRecoveryCallID = intent.callID;
             this.pendingPushRecoveryConversationID = intent.conversationID;
-            if (!this.dataProvider.send({type: 'call.recover', request_id: requestID, payload: {call_id: intent.callID}})) {
+            if (!this.dataProvider.send({type: 'call.recover', request_id: requestID, payload: {call_id: intent.callID, supports_video: true}})) {
                 this.pendingPushRecoveryRequest = undefined;
                 this.pendingPushRequestGeneration = undefined;
                 this.pendingPushRecoveryCallID = undefined;

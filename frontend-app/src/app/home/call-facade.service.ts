@@ -9,7 +9,10 @@ export type CallPhase = 'idle' | 'requesting' | 'outgoing' | 'incoming' | 'conne
 export type CallRole = 'caller' | 'recipient';
 export type ScreenShareQuality = '360p' | '720p' | '1080p' | '2k';
 export interface CallDevice { readonly deviceID: string; readonly label: string; }
+const videoInvitation = 'Video call';
+
 export interface CallState extends CameraState {
+    readonly video?: boolean;
     readonly phase: CallPhase;
     readonly role?: CallRole;
     readonly callID?: string;
@@ -112,11 +115,11 @@ export class CallFacade implements OnDestroy {
     public get outputSelectionSupported(): boolean { return this.state.outputSelectionSupported === true; }
 
     /** Displays a server-revalidated ringing projection only; it never accepts or requests media. */
-    public showRecoveredRinging(callID: string, conversationID: string, callerID: string): void {
+    public showRecoveredRinging(callID: string, conversationID: string, callerID: string, video = false): void {
         if (!callID || !conversationID || !callerID || !this.canStart()) return;
         this.beginCallGeneration();
         this.clearDismissTimer();
-        this.setState({...idleState, phase: 'incoming', role: 'recipient', callID, conversationID, peerID: callerID, muted: false, statusLabel: 'Incoming audio call. Choose Accept to answer.'});
+        this.setState({...idleState, phase: 'incoming', role: 'recipient', callID, conversationID, peerID: callerID, video: video === true, muted: false, statusLabel: video === true ? videoInvitation : 'Incoming audio call. Choose Accept to answer.'});
     }
 
     public get screenShareQuality(): ScreenShareQuality { return this.state.screenShareQuality; }
@@ -126,7 +129,7 @@ export class CallFacade implements OnDestroy {
         this.setState({...this.state, screenShareAudioEnabled: enabled, screenShareAudioActive: false});
     }
 
-    public async start(conversationID: string, peerID: string): Promise<void> {
+    public async start(conversationID: string, peerID: string, video = false): Promise<void> {
         if (!this.canStart()) return;
         const generation = this.beginCallGeneration();
         this.clearDismissTimer();
@@ -134,13 +137,15 @@ export class CallFacade implements OnDestroy {
         const stream = await this.requestMicrophone(undefined, true, generation);
         if (!stream) return;
         if (!this.isCurrentGeneration(generation) || this.state.phase !== 'requesting') { this.stopStream(stream); return; }
-        this.setState({...this.state, phase: 'outgoing', role: 'caller', conversationID, peerID, muted: false, localStream: stream, statusLabel: 'Calling...'});
-        if (!this.sendRequest({type: 'call.start', request_id: createRandomID(), payload: {conversation_id: conversationID}}, generation)) { this.stopStream(stream); return; }
+        this.videoGeneration = video ? generation : undefined;
+        this.setState({...this.state, phase: 'outgoing', role: 'caller', conversationID, peerID, video, muted: false, localStream: stream, statusLabel: video ? 'Calling with video…' : 'Calling...'});
+        if (!this.sendRequest({type: 'call.start', request_id: createRandomID(), payload: {conversation_id: conversationID, ...(video ? {video: true} : {})}}, generation)) { this.stopStream(stream); return; }
     }
     public accept(): void {
         const state = this.state;
         if (state.phase !== 'incoming' || !state.callID) return;
         const generation = this.callGeneration;
+        this.videoGeneration = state.video === true ? generation : undefined;
         this.setState({...state, phase: 'connecting', statusLabel: 'Connecting call...'});
         if (!this.sendRequest({type: 'call.accept', request_id: createRandomID(), payload: {call_id: state.callID}}, generation)) return;
     }
@@ -463,7 +468,8 @@ export class CallFacade implements OnDestroy {
     private handleIncoming(payload: CallPayload): void {
         if (!this.canStart()) { this.dataProvider.send({type: 'call.decline', request_id: createRandomID(), payload: {call_id: payload.call_id}}); return; }
         this.clearDismissTimer();
-        this.setState({...this.state, phase: 'incoming', role: 'recipient', callID: payload.call_id, supportRef: payload.support_ref, conversationID: payload.conversation_id, peerID: payload.caller_id, muted: false, statusLabel: 'Incoming audio call.'});
+        const video = payload.video === true;
+        this.setState({...this.state, phase: 'incoming', role: 'recipient', callID: payload.call_id, supportRef: payload.support_ref, conversationID: payload.conversation_id, peerID: payload.caller_id, video, muted: false, statusLabel: video ? videoInvitation : 'Incoming audio call.'});
     }
     private async handleAccepted(event: CallAcceptedSocketEvent): Promise<void> {
         const generation = this.callGeneration;
@@ -634,7 +640,7 @@ export class CallFacade implements OnDestroy {
                     return;
                 }
                 const combinedAudioStream = this.mergeRemoteAudioStream(remoteStream, event.track);
-                this.setState({...this.state, remoteStream: combinedAudioStream, audioPlaybackBlocked: false, phase: 'active', statusLabel: 'Audio call connected.'});
+                this.setState({...this.state, remoteStream: combinedAudioStream, audioPlaybackBlocked: false, phase: 'active', statusLabel: this.state.video ? 'Call connected.' : 'Audio call connected.'});
                 if (this.remoteAudio) {
                     this.remoteAudio.srcObject = combinedAudioStream;
                     void this.tryPlayRemoteAudio(this.remoteAudio, generation);
@@ -903,5 +909,12 @@ export class CallFacade implements OnDestroy {
     }
     private peerFor(payload: CallPayload): string { return this.state.role === 'caller' ? payload.recipient_id : payload.caller_id; }
     private rejectionLabel(error: string): string { const value = error.toLowerCase(); return value.includes('busy') ? 'The recipient is busy.' : value.includes('answer') || value.includes('timeout') ? 'No answer.' : 'Call unavailable.'; }
-    private setState(state: CallState): void { this.stateSubject.next(Object.freeze({...state})); }
+    private videoGeneration?: number;
+    private setState(state: CallState): void {
+        this.stateSubject.next(Object.freeze({...state}));
+        if (this.videoGeneration === this.callGeneration && this.state.phase === 'active' && this.state.cameraReady) {
+            this.videoGeneration = undefined;
+            void this.toggleCamera();
+        }
+    }
 }

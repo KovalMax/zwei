@@ -218,7 +218,7 @@ describe('GroupCallSurfaceComponent', () => {
         }
     });
 
-    it('keeps Join and room End separate before a local participant joins', () => {
+    it('offers audio and video join without end-for-all before admission', () => {
         component.state = { ...activeState(), phase: 'ringing', localStream: undefined };
         component.ongoing = false;
         const intents: unknown[] = [];
@@ -227,12 +227,12 @@ describe('GroupCallSurfaceComponent', () => {
 
         const surface = fixture.nativeElement as HTMLElement;
         expect(surface.querySelector('.group-call-join')?.textContent.trim()).toBe('Join call');
-        expect(surface.querySelector('.group-call-end-button-labeled')?.textContent.trim()).toBe('End call');
+        expect(surface.querySelector('.group-call-end-button')).toBeNull();
         expect(surface.querySelector('.group-call-active-controls')).toBeNull();
         expect(surface.querySelector('.group-call-leave')).toBeNull();
         surface.querySelector<HTMLButtonElement>('.group-call-join')?.click();
-        surface.querySelector<HTMLButtonElement>('.group-call-end-button-labeled')?.click();
-        expect(intents).toEqual([{ type: 'join' }, { type: 'end' }]);
+        surface.querySelectorAll<HTMLButtonElement>('.group-call-join')[1].click();
+        expect(intents).toEqual([{ type: 'join' }, { type: 'join', video: true }]);
     });
 
     it('keeps each active remote audio sink mounted while minimized and removes it on terminal state', () => {

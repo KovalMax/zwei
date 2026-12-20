@@ -30,6 +30,7 @@
              <div call-support *ngIf="ongoing && callState.supportRef" class="group-call-support"><app-copy-support-reference [reference]="callState.supportRef" [compact]="true"></app-copy-support-reference></div>
             <div call-actions class="group-call-actions">
                 <button class="group-call-join" mat-flat-button color="primary" type="button" *ngIf="callState.phase === 'ringing' && !callState.localStream" (click)="emit({type: 'join'})">Join call</button>
+                <button class="group-call-join" mat-flat-button type="button" *ngIf="callState.phase === 'ringing' && !callState.localStream" (click)="emit({type: 'join', video: true})">Join with video</button>
                 <button class="group-call-enable-sound" mat-stroked-button type="button" *ngIf="callState.audioPlaybackBlocked" (click)="emit({type: 'enable-sound'})">Enable sound</button>
                 <div class="group-call-active-controls" *ngIf="callState.localStream" role="group" aria-label="Active group call controls">
                     <app-call-icon-actions class="group-call-action-mute" [actions]="actions | slice:0:1" (action)="emit({type: 'action', actionID: $event})"></app-call-icon-actions>
@@ -37,7 +38,6 @@
                     <app-call-icon-actions class="group-call-action-share" [actions]="actions | slice:1" (action)="emit({type: 'action', actionID: $event})"></app-call-icon-actions>
                 </div>
                  <div class="group-call-supplemental-actions" *ngIf="callState.localStream" role="group" aria-label="Additional group call actions"><button class="group-call-leave" mat-stroked-button type="button" (click)="emit({type: 'leave'})">Leave call</button></div>
-                <button class="group-call-end-button group-call-end-button-labeled" mat-flat-button color="warn" type="button" *ngIf="callState.room && !callState.localStream" (click)="emit({type: 'end'})">End call</button>
             </div>
     </app-call-surface-frame>
 </ng-container>

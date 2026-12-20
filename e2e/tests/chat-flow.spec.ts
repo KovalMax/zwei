@@ -2336,8 +2336,7 @@ test('four group call participants can turn their cameras on independently', asy
     }
     await setTheme(owner, 'dark');
     await setTheme(lateJoiner, 'light');
-    await owner.getByRole('button', {name: 'Join or start group audio call'}).click();
-    await owner.getByRole('button', {name: 'Turn camera on'}).click();
+    await owner.getByRole('button', {name: 'Start group video call'}).click();
     await expectCameraFrame(owner, 'You');
     const previewFits = await owner.locator('app-call-camera-tiles figure').first().evaluate(tile => {
       const scroller = tile.closest('.group-call-content');
@@ -2347,10 +2346,8 @@ test('four group call participants can turn their cameras on independently', asy
       return preview.top >= body.top && preview.bottom <= body.bottom;
     });
     expect(previewFits, 'The entire camera tile should fit above the group call controls').toBe(true);
-    for (const page of pages.slice(1)) await page.getByRole('button', {name: 'Join call'}).click();
+    for (const page of pages.slice(1)) await page.getByRole('button', {name: 'Join with video'}).click();
     await expectCameraFrame(lateJoiner, 'Camera A');
-
-    await Promise.all(pages.slice(1).map(page => page.getByRole('button', {name: 'Turn camera on'}).click()));
     for (const [index, page] of pages.entries()) {
       for (const [peerIndex, person] of people.entries()) await expectCameraFrame(page, peerIndex === index ? 'You' : person.name);
       await expect(page.locator('.group-presentation')).toHaveCount(0);
@@ -2472,6 +2469,7 @@ test('four group call participants can turn their cameras on independently', asy
     await expect(presentation).toBeVisible();
     await expectCameraFrame(lateJoiner, 'Camera B');
     await assertGroupCallAudioConnected(lateJoiner);
+    owner.once('dialog', dialog => dialog.accept());
     await owner.getByRole('button', {name: 'End group call for everyone'}).click();
     await expect(lateJoiner.locator('app-call-camera-tiles video')).toHaveCount(0);
     const terminalNotice = owner.locator('.chat-terminal-notice');
@@ -2486,6 +2484,39 @@ test('four group call participants can turn their cameras on independently', asy
     expect(aligned, 'The ended banner should align with the message composer').toBe(true);
   } finally {
     await Promise.allSettled(contexts.map(context => context.close()));
+  }
+});
+
+test('direct video waits for disclosed acceptance before recipient capture', async ({browser}, testInfo) => {
+  const alice = await browser.newPage();
+  const bob = await browser.newPage({viewport: {width: 390, height: 844}});
+  try {
+    const email = uniqueEmail('video-bob');
+    await register(alice, uniqueEmail('video-alice'), 'Alice');
+    await register(bob, email, 'Bob');
+    await Promise.all([waitForLiveConnection(alice), waitForLiveConnection(bob)]);
+    await bob.evaluate(() => {
+      const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = constraints => {
+        document.body.dataset.capture = 'requested';
+        return capture(constraints);
+      };
+    });
+    await alice.getByPlaceholder('Name or email').fill(email);
+    await alice.locator('.search-result').filter({hasText: email}).click();
+    await alice.getByRole('button', {name: 'Start video call'}).click();
+    await expect(bob.getByText('Accept turns on your camera and microphone.')).toBeInViewport();
+    await expect(bob.locator('body')).not.toHaveAttribute('data-capture', 'requested');
+    await bob.screenshot({path: testInfo.outputPath('incoming-video.png')});
+    await bob.getByRole('button', {name: 'Accept', exact: true}).click();
+    await expectCameraFrame(alice, 'Bob');
+    await expectCameraFrame(bob, 'Alice');
+    await bob.getByRole('button', {name: 'Turn camera off'}).click();
+    await expect(alice.locator('video[aria-label="Bob camera"]')).toHaveCount(0);
+    await alice.getByRole('button', {name: 'End call', exact: true}).click();
+    await expect(bob.locator('.camera-tiles')).toHaveCount(0);
+  } finally {
+    await Promise.allSettled([alice.close(), bob.close()]);
   }
 });
 
@@ -4298,8 +4329,9 @@ test('register, create conversation, and deliver a message', async ({ browser },
         }
       }
       const outgoingCancel = alice.locator('.call-panel:not(.call-panel-full) .call-actions button');
+      await expect(alice.getByRole('button', {name: 'Start video call'})).toBeDisabled();
+      await expect(alice.getByRole('button', {name: 'Start audio call'})).toBeDisabled();
       await alice.getByRole('button', {name: 'Back to chats'}).focus();
-      await alice.keyboard.press('Tab');
       await alice.keyboard.press('Tab');
       await expect(outgoingCancel).toBeFocused();
       expect(await outgoingCancel.evaluate(button => button.matches(':focus-visible'))).toBe(true);
@@ -4338,8 +4370,9 @@ test('register, create conversation, and deliver a message', async ({ browser },
       }
       const incomingAccept = bob.getByRole('button', {name: 'Accept'});
       const incomingDecline = bob.getByRole('button', {name: 'Decline'});
+      await expect(bob.getByRole('button', {name: 'Start video call'})).toBeDisabled();
+      await expect(bob.getByRole('button', {name: 'Start audio call'})).toBeDisabled();
       await bob.getByRole('button', {name: 'Back to chats'}).focus();
-      await bob.keyboard.press('Tab');
       await bob.keyboard.press('Tab');
       await expect(incomingAccept).toBeFocused();
       expect(await incomingAccept.evaluate(button => button.matches(':focus-visible'))).toBe(true);
@@ -6763,6 +6796,7 @@ test('a departed member quarantines private group UI after a newer revision and 
       await expect(page.locator('.group-call-support').getByRole('button', {name: 'Copy support reference'})).toBeVisible();
     }));
     await owner.waitForTimeout(2_000);
+    owner.once('dialog', dialog => dialog.accept());
     await owner.getByRole('button', {name: 'End group call for everyone'}).click({force: true});
     await expect(owner.locator('.group-call-terminal .call-terminal-message')).toHaveText('Group call ended.');
     await expect(member.locator('.group-call-terminal .call-terminal-message')).toHaveText('Group call ended.');
@@ -8263,6 +8297,7 @@ test('hands a three-person group call from A to B to C and lets C leave and rejo
     await setTheme(c, 'light');
     await Promise.all([a, b, c].map(assertGroupCallAudioConnected));
     await a.waitForTimeout(2_000);
+    a.once('dialog', dialog => dialog.accept());
     await a.getByRole('button', {name: 'End group call for everyone'}).click();
      await Promise.all([a, b, c].map(page => expect(page.locator('.group-call-terminal .call-terminal-message')).toHaveText('Group call ended.', {timeout: 10_000})));
     const firstEndPresentation = await Promise.all([a, b, c].map(page => page.evaluate(() => {
@@ -8333,6 +8368,7 @@ test('hands a three-person group call from A to B to C and lets C leave and rejo
     await c.screenshot({path: testInfo.outputPath('handoff-b-c-rejoined-dark-390.png'), fullPage: false});
     await c.getByRole('button', {name: 'Back to chats'}).click();
     await c.locator('.person-option').filter({hasText: 'Person A'}).click();
+    b.once('dialog', dialog => dialog.accept());
     await b.getByRole('button', {name: 'End group call for everyone'}).click();
     await Promise.all([a, b].map(page => expect(page.locator('.group-call-terminal')).toContainText('Group call ended.', {timeout: 10_000})));
     await expect(c.locator('.group-call-terminal')).toHaveCount(0);
@@ -8355,6 +8391,7 @@ test('hands a three-person group call from A to B to C and lets C leave and rejo
     await Promise.all([a, b, c].map(page => expect(page.locator('.group-call-panel')).toContainText('3 participants in the group call.', {timeout: 10_000})));
     await Promise.all([a, b, c].map(assertGroupCallAudioConnected));
     await c.screenshot({path: testInfo.outputPath('handoff-c-active-dark-390.png'), fullPage: false});
+    c.once('dialog', dialog => dialog.accept());
     await c.getByRole('button', {name: 'End group call for everyone'}).click();
     await Promise.all([a, b, c].map(page => expect(page.locator('.group-call-terminal')).toContainText('Group call ended.', {timeout: 10_000})));
     for (const page of [a, b, c]) await expect(page.getByText('Group call unavailable: user is already in a call')).toHaveCount(0);
@@ -8478,6 +8515,7 @@ test('group invitation expires without ending and solo starter can stay or end',
     await member.getByRole('button', {name: 'Join call'}).click();
     await expect(prompt).toHaveCount(0, {timeout: 10_000});
     await expect(owner.locator('.group-call-panel')).toContainText('2 participants in the group call.', {timeout: 10_000});
+    owner.once('dialog', dialog => dialog.accept());
     await owner.getByRole('button', {name: 'End group call for everyone'}).click();
     await expect(member.locator('.group-call-terminal')).toContainText('Group call ended.', {timeout: 10_000});
     await expect(owner.getByRole('button', {name: 'Join or start group audio call'})).toBeEnabled({timeout: 10_000});
@@ -8488,10 +8526,12 @@ test('group invitation expires without ending and solo starter can stay or end',
     await prompt.getByRole('button', {name: 'Stay in call'}).click();
     await expect(prompt).toHaveCount(0);
     await expect(owner.getByRole('button', {name: 'End group call for everyone'})).toBeVisible();
+    owner.once('dialog', dialog => dialog.accept());
     await owner.getByRole('button', {name: 'End group call for everyone'}).click();
     await expect(owner.getByRole('button', {name: 'Join or start group audio call'})).toBeEnabled({timeout: 10_000});
     await owner.getByRole('button', {name: 'Join or start group audio call'}).click();
     await expect(prompt).toBeVisible({timeout: 40_000});
+    owner.once('dialog', dialog => dialog.accept());
     await prompt.getByRole('button', {name: 'End call'}).click();
     await expect(prompt).toHaveCount(0);
     await expect(owner.locator('.group-call-terminal')).toContainText('Group call ended.');
@@ -9412,6 +9452,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     await owner.getByRole('button', {name: 'Back to chats'}).click();
     await expect(mobileCallBanner).toBeVisible();
     await expect(owner.getByRole('button', {name: 'Return to group call'})).toBeVisible();
+    owner.once('dialog', dialog => dialog.accept());
     await owner.getByRole('button', {name: 'End group call for everyone'}).click();
     await expect(owner.getByRole('button', {name: 'Return to group call'})).toHaveCount(0);
     await expect(owner.locator('.call-minimized-banner-rail')).toHaveCount(0);
@@ -9541,6 +9582,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     await expect(owner.locator('.group-call-panel')).toContainText('2 participants in the group call.', {timeout: 10_000});
     await Promise.all([member, owner].map(page => assertGroupCallAudioConnected(page)));
     await member.screenshot({path: testInfo.outputPath('group-call-second-room-active-dark-1440.png'), fullPage: false});
+    member.once('dialog', dialog => dialog.accept());
     await member.getByRole('button', {name: 'End group call for everyone'}).click();
     await expect(owner.locator('.group-call-terminal')).toContainText('Group call ended.', {timeout: 10_000});
     await expect(member.locator('.group-call-terminal')).toContainText('Group call ended.', {timeout: 10_000});
@@ -9549,6 +9591,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     await expect(member.getByRole('button', {name: 'Join call'})).toBeVisible({timeout: 10_000});
     await member.getByRole('button', {name: 'Join call'}).click();
     await expect(owner.locator('.group-call-panel')).toContainText('2 participants in the group call.', {timeout: 10_000});
+    owner.once('dialog', dialog => dialog.accept());
     await owner.getByRole('button', {name: 'End group call for everyone'}).click();
     await expect(member.locator('.group-call-terminal')).toContainText('Group call ended.', {timeout: 10_000});
     await expect(owner.getByText('Group call unavailable: user is already in a call')).toHaveCount(0);

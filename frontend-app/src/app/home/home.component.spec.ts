@@ -765,7 +765,7 @@ describe('HomeComponent', () => {
         expect(request?.type).toBe('call.recover');
         expect(send.mock.calls.some(([event]) => event.type === 'call.accept')).toBe(false);
         home.handleSocketEvent({version: WEBSOCKET_PROTOCOL_VERSION, type: 'call.recovered', request_id: request.request_id, payload: {status: 'ringing', call: {call_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', conversation_id: snapshot.id, caller_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', status: 'ringing', expires_at: '2099-01-01T00:00:00Z'}}});
-        expect(showRecoveredRinging).toHaveBeenCalledWith('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', snapshot.id, 'cccccccc-cccc-4ccc-8ccc-cccccccccccc');
+        expect(showRecoveredRinging).toHaveBeenCalledWith('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', snapshot.id, 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', false);
         expect(send.mock.calls.some(([event]) => event.type === 'call.accept')).toBe(false);
         home.ngOnDestroy();
     });
@@ -2015,11 +2015,14 @@ describe('HomeComponent', () => {
 
     it('routes group-call end through the same typed surface-intent dispatcher', () => {
         const end = vi.fn().mockName('end');
-        const groupCall = { end, close: () => undefined } as unknown as GroupCallFacade;
+        const groupCall = {state: {phase: 'active'}, end, close: () => undefined } as unknown as GroupCallFacade;
+        const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
         const home = createHomeComponent({} as ConversationService, {} as AuthService, { markForCheck: vi.fn().mockName('markForCheck') } as unknown as ChangeDetectorRef, { close: () => undefined } as DataProviderService, { close: () => undefined } as CallFacade, undefined, groupCall);
 
         home.onGroupCallSurfaceIntent({ type: 'end' });
-
+        expect(end).not.toHaveBeenCalled();
+        home.onGroupCallSurfaceIntent({ type: 'end' });
+        confirm.mockRestore();
         expect(end).toHaveBeenCalledTimes(1);
 
         expect(end).toHaveBeenCalledWith();

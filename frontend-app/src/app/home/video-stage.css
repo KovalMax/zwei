@@ -101,3 +101,15 @@
     .stage-messages .stage-column .camera-tiles { --call-camera-max-height: 100px; }
     .stage-messages .stage-column .camera-tiles:has(figure:nth-child(3)):not(.focused) { --call-camera-max-height: 45px; }
 }
+.chat-panel .camera-disclosure {
+    margin: 0;
+    padding: 10px 14px;
+    color: var(--zwei-brand-text);
+    background: var(--zwei-brand-surface);
+    font: 700 14px/1.4 var(--zwei-font);
+}
+.workspace .chat-panel .chat-header button.call-button.video-entry:enabled {
+    background: var(--zwei-mint);
+    color: var(--zwei-mint-ink);
+}
+.workspace .chat-panel .chat-header button.video-entry { margin-left: auto; margin-right: 8px; }

@@ -12,6 +12,7 @@ export class MinimizedCallBannerComponent {
     @Input() public restoreLabel = 'Return to call';
     @Input() public endLabel = 'End ongoing call';
     @Input() public endText = 'End';
+    @Input() public canEnd = true;
     @Input() public supportReference = '';
     @Input() public sharing = false;
     @Input() public cameraOn = false;
