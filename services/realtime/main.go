@@ -335,8 +335,9 @@ func consumeMessagePushIntents(ctx context.Context, dispatcher *messagepush.Disp
 
 type conversationEventOutbox interface {
 	ClaimConversationCreated(context.Context, int) ([]postgresinfra.ConversationCreatedEvent, error)
+	RenewClaim(context.Context, postgresinfra.ConversationCreatedEvent) (bool, error)
 	MarkProcessed(context.Context, postgresinfra.ConversationCreatedEvent) error
-	Release(context.Context, postgresinfra.ConversationCreatedEvent) error
+	Release(context.Context, ...postgresinfra.ConversationCreatedEvent) error
 }
 
 type conversationEventNotifier interface {
@@ -371,38 +372,59 @@ func processConversationEvents(ctx context.Context, outbox conversationEventOutb
 	if err != nil {
 		return
 	}
-	for _, event := range events {
-		if ctx.Err() != nil {
-			_ = releaseConversationEvent(ctx, outbox, event)
-			return
-		}
-		eventCtx, cancelEvent := context.WithTimeout(ctx, conversationOutboxEventTimeout)
-		if event.EventType == "group.membership.changed" {
-			err = hub.NotifyGroupProjection(eventCtx, event.ConversationID, event.MembershipRevision, event.Deleted, event.UserIDs)
-		} else {
-			err = hub.NotifyConversationCreated(eventCtx, event.ConversationID, event.UserIDs)
-		}
-		if err == nil {
-			// This marks the outbox projection, not delivery of an ephemeral
-			// group-call terminal event or its receipt by every client.
-			err = outbox.MarkProcessed(eventCtx, event)
-		}
-		cancelEvent()
-		if err != nil {
-			_ = releaseConversationEvent(ctx, outbox, event)
+	for len(events) > 0 && ctx.Err() == nil {
+		event := events[0]
+		err := processConversationEvent(ctx, outbox, hub, event)
+		if errors.Is(err, postgresinfra.ErrConversationOutboxClaimLost) {
+			slog.WarnContext(ctx, "conversation outbox claim lost after projection", "event_type", event.EventType)
+		} else if err != nil {
 			if ctx.Err() != nil {
-				return
+				break
+			}
+			if err := releaseConversationEvents(ctx, outbox, event); err != nil && ctx.Err() != nil {
+				break
 			}
 		}
+		events = events[1:]
+	}
+	if len(events) > 0 {
+		// Only shutdown cleanup gets a grace period beyond worker cancellation.
+		releaseConversationEvents(context.WithoutCancel(ctx), outbox, events...)
 	}
 }
 
-func releaseConversationEvent(ctx context.Context, outbox conversationEventOutbox, event postgresinfra.ConversationCreatedEvent) error {
-	// Cleanup gets a small bounded grace period even when service shutdown has
-	// canceled the processing context, so the durable claim is promptly reusable.
-	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), conversationOutboxReleaseTimeout)
+func processConversationEvent(ctx context.Context, outbox conversationEventOutbox, hub conversationEventNotifier, event postgresinfra.ConversationCreatedEvent) error {
+	eventCtx, cancel := context.WithTimeout(ctx, conversationOutboxEventTimeout)
 	defer cancel()
-	return outbox.Release(releaseCtx, event)
+	// Events waiting in the batch can outlast the initial claim. Renew each
+	// claim immediately before projection, within the same event deadline.
+	owned, err := outbox.RenewClaim(eventCtx, event)
+	if err != nil || !owned {
+		return err
+	}
+	if err := eventCtx.Err(); err != nil {
+		return err
+	}
+	if event.EventType == "group.membership.changed" {
+		err = hub.NotifyGroupProjection(eventCtx, event.ConversationID, event.MembershipRevision, event.Deleted, event.UserIDs)
+	} else {
+		err = hub.NotifyConversationCreated(eventCtx, event.ConversationID, event.UserIDs)
+	}
+	if err != nil {
+		return err
+	}
+	// Acknowledge the projection. Ephemeral group-call delivery has its own lifecycle.
+	return outbox.MarkProcessed(eventCtx, event)
+}
+
+func releaseConversationEvents(ctx context.Context, outbox conversationEventOutbox, events ...postgresinfra.ConversationCreatedEvent) error {
+	releaseCtx, cancel := context.WithTimeout(ctx, conversationOutboxReleaseTimeout)
+	defer cancel()
+	err := outbox.Release(releaseCtx, events...)
+	if err != nil && ctx.Err() == nil {
+		slog.WarnContext(releaseCtx, "conversation outbox claim release failed", "event_count", len(events))
+	}
+	return err
 }
 
 func superviseRedisSubscription(ctx context.Context, consume func(context.Context) error) {
