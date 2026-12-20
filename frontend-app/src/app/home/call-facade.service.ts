@@ -1,4 +1,5 @@
 import {Injectable, OnDestroy} from '@angular/core';
+import {preferredCapture, readPreference} from '../shared/browser-preferences';
 import {BehaviorSubject, Subscription} from 'rxjs';
 import {CallAcceptedSocketEvent, CallPayload, CallSignal, CallSignalSocketEvent, CallSocketEvent, ClientSocketEvent, DataProviderService, ICEServer} from './data-provider.service';
 import {createRandomID} from '../login/login';
@@ -675,13 +676,14 @@ export class CallFacade implements OnDestroy {
         if (!window.isSecureContext) return this.microphoneFailure('Microphone access requires a secure HTTPS connection.', endCallOnError, generation);
         if (typeof navigator.mediaDevices?.getUserMedia !== 'function') return this.microphoneFailure('This browser does not support microphone access.', endCallOnError, generation);
         try {
-            const stream = await navigator.mediaDevices.getUserMedia({audio: deviceID ? {deviceId: {exact: deviceID}} : true});
+            const stream = await navigator.mediaDevices.getUserMedia({audio: deviceID ? {deviceId: {exact: deviceID}} : preferredCapture('audioinput') ?? true});
             if (!this.isCurrentGeneration(generation)) {
                 this.stopStream(stream);
                 return undefined;
             }
             const track = stream.getAudioTracks()[0];
-            this.setState({...this.state, selectedInputDeviceID: track?.getSettings().deviceId || deviceID});
+            this.setState({...this.state, selectedInputDeviceID: track?.getSettings().deviceId || deviceID,
+                selectedOutputDeviceID: this.state.selectedOutputDeviceID || readPreference('audiooutput') || undefined});
             void this.refreshDevices(generation);
             return stream;
         } catch (error: unknown) {

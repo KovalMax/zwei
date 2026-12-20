@@ -974,10 +974,10 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
   const memberScroller = manager.locator('.group-members');
   // Focus may scroll both nested surfaces over multiple frames. Two frames are
   // not enough for smooth scrolling or its final tooltip-dismiss event.
-  const waitForFocusScroll = async (): Promise<boolean> => panel.evaluate(settings => new Promise<boolean>((resolve, reject) => {
+  const waitForFocusScroll = async (before?: number[]): Promise<boolean> => panel.evaluate((settings, initial) => new Promise<boolean>((resolve, reject) => {
     const members = settings.querySelector<HTMLElement>('.group-members');
     if (!members) { reject(new Error('Missing member scroller')); return; }
-    let previous = [settings.scrollTop, members.scrollTop];
+    let previous = initial ?? [settings.scrollTop, members.scrollTop];
     let moved = false;
     let stableFrames = 0;
     const deadline = performance.now() + 3_000;
@@ -993,12 +993,14 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
       else requestAnimationFrame(sample);
     };
     requestAnimationFrame(sample);
-  }));
+  }), before);
   const cycleKeyboardFocus = async (button: typeof actionButtons[number]['button']): Promise<void> => {
     await page.keyboard.press('Shift+Tab');
     await waitForFocusScroll();
+    // Chromium can finish scrolling synchronously inside the Tab press.
+    const before = await panel.evaluate(settings => [settings.scrollTop, settings.querySelector('.group-members')!.scrollTop]);
     await page.keyboard.press('Tab');
-    const targetScrolled = await waitForFocusScroll();
+    const targetScrolled = await waitForFocusScroll(before);
     await expect(button).toBeFocused();
     // Scrolling dismisses the tooltip even though focus remains. Once the
     // target is settled, a fresh keyboard focus transition reopens it.

@@ -2,6 +2,7 @@ import {ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, HostL
 import {MatTooltip} from '@angular/material/tooltip';
 import {WorkspaceSection} from './workspace-navigation.component';
 import {unreadBoundary} from './timeline';
+import {applyChatAppearance} from '../shared/browser-preferences';
 import {BehaviorSubject, finalize, fromEvent, map, merge, Observable, Subscription, timeout} from 'rxjs';
 import {Conversation, GroupConversation, GroupMember, GroupPeerReadCursor, GroupRole} from './conversation.model';
 import {compareConversationActivityDescending} from './conversation-activity';
@@ -338,6 +339,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public ngOnInit(): void {
+        applyChatAppearance();
         const viewport = window.visualViewport;
         if (viewport) {
             this.socketSubscriptions.add(merge(fromEvent(viewport, 'resize'), fromEvent(viewport, 'scroll'))
@@ -685,7 +687,9 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     private deviceControl(id: CallPresentationControl['id'], label: string, value: string, options: readonly CallPresentationDevice[], disabled: boolean): CallPresentationControl {
-        return {id, label, value, options, disabled};
+        // A captured track may be available before its device is enumerated.
+        const selected = options.some(option => option.id === value) ? value : '';
+        return {id, label, value: selected, options, disabled};
     }
 
     public onCallOutputDeviceChange(deviceID: string): void {

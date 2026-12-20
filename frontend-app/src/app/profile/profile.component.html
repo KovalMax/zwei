@@ -6,10 +6,10 @@
             <button type="button" class="profile-refresh" [disabled]="refreshing || alertSaving || mediaSaving || pushSaving" (click)="refreshProfile()">{{ refreshing ? 'Refreshing…' : 'Refresh profile' }}</button>
         </div>
         <app-notice *ngIf="refreshError" kind="error" message="Could not refresh your profile. Your current settings are unchanged." actionLabel="Retry" (action)="refreshProfile()"></app-notice>
+        <img class="profile-mark" src="assets/zwei-app-icon.svg" alt="">
         <span class="eyebrow">Your account</span>
         <h1 id="profile-title">Profile</h1>
-        <p class="profile-description">Your identity and message-retention preference for this private space.</p>
-        <div class="profile-loading" *ngIf="!profile && !error">Loading profile…</div>
+        <div class="profile-loading" *ngIf="!profile && !error" role="status"><app-loading-spinner></app-loading-spinner> Loading profile…</div>
         <app-notice *ngIf="error" kind="error" message="We could not load your profile. Refresh and try again." actionLabel="Refresh profile" (action)="refreshProfile()"></app-notice>
         <dl *ngIf="profile as loadedProfile" class="profile-details">
             <div><dt>Display name</dt><dd>{{ loadedProfile.display_name }}</dd></div>
@@ -50,5 +50,6 @@
             <p *ngIf="mediaSaving" role="status">Saving media preference…</p>
             <app-notice *ngIf="mediaSaveError" kind="error" message="Could not save this preference. Your previous setting was restored."></app-notice>
         </section>
+        <app-browser-settings *ngIf="profile && backRoute === '/home'"></app-browser-settings>
     </section>
 </main>
