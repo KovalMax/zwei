@@ -130,7 +130,9 @@ func (s *Sender) Send(ctx context.Context, request SendRequest) (Message, bool, 
 			return Message{}, false, ErrInvalidReply
 		}
 	}
-	if err = tx.QueryRow(ctx, `UPDATE conversations SET next_sequence = next_sequence + 1, last_message_at = now() WHERE id = $1 RETURNING next_sequence - 1`, request.ConversationID).Scan(&result.Sequence); err != nil {
+	var createdAt time.Time
+	result.Sequence, createdAt, err = AllocateMessageSequence(ctx, tx, request.ConversationID)
+	if err != nil {
 		return Message{}, false, ErrPersistence
 	}
 	ciphertext, nonce, err = sharedmessage.Encrypt(s.key, []byte(request.Body))
@@ -146,7 +148,11 @@ func (s *Sender) Send(ctx context.Context, request SendRequest) (Message, bool, 
 		value := s.now().Add(duration)
 		expires = &value
 	}
-	if err = tx.QueryRow(ctx, `INSERT INTO messages (conversation_id, sender_id, client_message_id, sequence, ciphertext, nonce, encryption_key_version, expires_at, content_type, reply_to_message_id, body_format) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id, created_at, reply_to_message_id`, request.ConversationID, request.SenderID, request.ClientMessageID, result.Sequence, ciphertext, nonce, "v1", expires, request.ContentType, request.ReplyToMessageID, request.BodyFormat).Scan(&result.ID, &result.CreatedAt, &result.ReplyToMessageID); err != nil {
+	if err = tx.QueryRow(ctx, `INSERT INTO messages
+		(conversation_id, sender_id, client_message_id, sequence, ciphertext, nonce, encryption_key_version, expires_at, content_type, reply_to_message_id, body_format, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id, created_at, reply_to_message_id`,
+		request.ConversationID, request.SenderID, request.ClientMessageID, result.Sequence, ciphertext, nonce, "v1", expires, request.ContentType, request.ReplyToMessageID, request.BodyFormat, createdAt,
+	).Scan(&result.ID, &result.CreatedAt, &result.ReplyToMessageID); err != nil {
 		return Message{}, false, ErrPersistence
 	}
 	if len(request.Mentions) > 0 {
@@ -211,6 +217,21 @@ func (s *Sender) Send(ctx context.Context, request SendRequest) (Message, bool, 
 		result.RecipientID = result.RecipientIDs[0]
 	}
 	return result, true, nil
+}
+
+// AllocateMessageSequence advances the sequence and activity of a locked
+// conversation. The caller must use the returned timestamp as the message's
+// created_at in the same transaction. The database clock is read after the lock
+// and the previous activity bounds the timestamp if the clock moves backward.
+func AllocateMessageSequence(ctx context.Context, tx pgx.Tx, conversationID uuid.UUID) (int64, time.Time, error) {
+	var sequence int64
+	var activityAt time.Time
+	err := tx.QueryRow(ctx, `UPDATE conversations
+		SET next_sequence = next_sequence + 1,
+			last_message_at = GREATEST(clock_timestamp(), COALESCE(last_message_at, created_at) + interval '1 microsecond')
+		WHERE id = $1
+		RETURNING next_sequence - 1, last_message_at`, conversationID).Scan(&sequence, &activityAt)
+	return sequence, activityAt, err
 }
 
 func (s *Sender) recipientIDs(ctx context.Context, tx pgx.Tx, senderID, conversationID uuid.UUID) ([]uuid.UUID, error) {
