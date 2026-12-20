@@ -12,7 +12,17 @@ import (
 	redis "github.com/redis/go-redis/v9"
 
 	"github.com/KovalMax/zwei/services/realtime/internal/application"
+	sharedauth "github.com/KovalMax/zwei/services/shared/auth"
 )
+
+type roomSocket struct{ application.GroupParticipant }
+
+func (s *roomSocket) Identity() sharedauth.Identity {
+	return sharedauth.Identity{UserID: s.UserID, DeviceID: s.DeviceID}
+}
+func (s *roomSocket) ConnectionID() string { return s.GroupParticipant.ConnectionID }
+func (*roomSocket) Close()                 {}
+func (*roomSocket) SendJSON(any) bool      { return true }
 
 func startAdmittedGroupRoom(ctx context.Context, coordinator *PresenceCoordinator, room application.GroupRoom) (application.GroupRoom, error) {
 	userID := room.Participants[0].UserID
@@ -121,7 +131,7 @@ func TestGroupRoomRenewalRequiresLiveOwnerAndCannotReviveExpiredRoom(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
+	t.Cleanup(func() { _ = c.Close() })
 	owner := application.GroupParticipant{UserID: uuid.New(), DeviceID: uuid.NewString(), ConnectionID: uuid.NewString()}
 	id, conversation := uuid.New(), uuid.New()
 	defer c.client.Del(context.Background(), groupRoomKey(id), groupRoomConversationKey(conversation), groupRoomUserKey(owner.UserID))
@@ -131,19 +141,49 @@ func TestGroupRoomRenewalRequiresLiveOwnerAndCannotReviveExpiredRoom(t *testing.
 		t.Fatal(err)
 	}
 	now := room.ExpiresAt.Add(-30 * time.Minute)
-	if err := c.renewOwnedGroupRoom(ctx, owner.UserID, "wrong-socket", now); err != nil {
-		t.Fatal(err)
+	hub := application.NewHub(nil, nil, c, nil, nil, nil, nil)
+	register := func(p application.GroupParticipant) *roomSocket {
+		lease := application.SocketLease{UserID: p.UserID, DeviceID: p.DeviceID, ConnectionID: p.ConnectionID, Lost: make(chan struct{})}
+		if ok, err := c.AllowConnection(ctx, lease); err != nil || !ok {
+			t.Fatal("budget", err)
+		}
+		t.Cleanup(func() { _ = c.ReleaseConnection(context.Background(), p.UserID, p.ConnectionID) })
+		socket := &roomSocket{p}
+		if !hub.Register(ctx, socket).Prepare(ctx, ctx) {
+			t.Fatal("registration")
+		}
+		return socket
 	}
+	sibling := owner
+	sibling.ConnectionID = uuid.NewString()
+	defer hub.Remove(ctx, register(sibling))
+	c.runHeartbeatTick(ctx, now)
 	unchanged, err := c.GetGroupRoom(ctx, id)
 	if err != nil || !unchanged.ExpiresAt.Equal(room.ExpiresAt) {
 		t.Fatalf("wrong owner renewed: %+v %v", unchanged, err)
 	}
-	if _, err := c.Connect(ctx, owner.UserID, owner.ConnectionID); err != nil {
-		t.Fatal(err)
+	socket := register(owner)
+	// The tick began before expiry but Redis processes it after expiry.
+	expired := time.Now().Add(-time.Second)
+	setExpiry := func(at time.Time) {
+		t.Helper()
+		if err := c.client.HSet(ctx, groupRoomKey(id), "expires_at_unix_ms", at.UnixMilli()).Err(); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.client.Do(ctx, "ZADD", groupRoomExpiryKey, at.UnixMilli(), id.String()).Err(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	c.mu.Lock()
-	c.renewOwnedGroupRoomsLocked(ctx, now)
-	c.mu.Unlock()
+	setExpiry(expired)
+	c.runHeartbeatTick(ctx, expired.Add(-time.Second))
+	if score, err := c.client.ZScore(ctx, groupRoomExpiryKey, id.String()).Result(); err != nil || int64(score) != expired.UnixMilli() {
+		t.Fatalf("delayed heartbeat revived expired room: %v %v", score, err)
+	}
+	if ms, err := c.client.HGet(ctx, groupRoomKey(id), "expires_at_unix_ms").Int64(); err != nil || ms != expired.UnixMilli() {
+		t.Fatalf("delayed heartbeat moved room deadline: %v %v", ms, err)
+	}
+	setExpiry(room.ExpiresAt)
+	c.runHeartbeatTick(ctx, now)
 	renewed, err := c.GetGroupRoom(ctx, id)
 	if err != nil || !renewed.ExpiresAt.Equal(now.Add(groupRoomActiveTTL)) {
 		t.Fatalf("owned renewal: %+v %v", renewed, err)
@@ -154,23 +194,20 @@ func TestGroupRoomRenewalRequiresLiveOwnerAndCannotReviveExpiredRoom(t *testing.
 	if ttl, err := c.client.PTTL(ctx, groupRoomKey(id)).Result(); err != nil || ttl != -1 {
 		t.Fatalf("indexed live room must survive until sweep: ttl=%s err=%v", ttl, err)
 	}
-	if _, err := c.Disconnect(ctx, owner.UserID, owner.ConnectionID); err != nil {
-		t.Fatal(err)
-	}
-	c.mu.Lock()
-	c.renewOwnedGroupRoomsLocked(ctx, renewed.ExpiresAt.Add(-30*time.Minute))
-	c.mu.Unlock()
-	unchanged, err = c.GetGroupRoom(ctx, id)
-	if err != nil || !unchanged.ExpiresAt.Equal(renewed.ExpiresAt) {
-		t.Fatalf("disconnected socket renewed: %+v %v", unchanged, err)
-	}
-	if err := c.renewOwnedGroupRoom(ctx, owner.UserID, owner.ConnectionID, renewed.ExpiresAt); err != nil {
-		t.Fatal(err)
-	}
+	c.runHeartbeatTick(ctx, renewed.ExpiresAt)
 	unchanged, err = c.GetGroupRoom(ctx, id)
 	if err != nil || !unchanged.ExpiresAt.Equal(renewed.ExpiresAt) {
 		t.Fatalf("expired room revived: %+v %v", unchanged, err)
 	}
+	if _, err := c.Disconnect(ctx, owner.UserID, owner.DeviceID+":"+owner.ConnectionID); err != nil {
+		t.Fatal(err)
+	}
+	c.runHeartbeatTick(ctx, renewed.ExpiresAt.Add(-30*time.Minute))
+	unchanged, err = c.GetGroupRoom(ctx, id)
+	if err != nil || !unchanged.ExpiresAt.Equal(renewed.ExpiresAt) {
+		t.Fatalf("disconnected socket renewed: %+v %v", unchanged, err)
+	}
+	hub.Remove(ctx, socket)
 }
 
 func TestGroupRoomReservationIntegration(t *testing.T) {

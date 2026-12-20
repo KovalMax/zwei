@@ -98,23 +98,28 @@ func (c *PresenceCoordinator) GetGroupRoom(ctx context.Context, roomID uuid.UUID
 	return c.groupRoom(ctx, roomID)
 }
 
-// renewOwnedGroupRoom is called only while the heartbeat holds the local socket
-// ownership lock. Redis verifies the exact socket and current reservation in
-// the same turn as expiry renewal, so disconnect/end cannot resurrect a room.
-func (c *PresenceCoordinator) renewOwnedGroupRoom(ctx context.Context, userID uuid.UUID, connectionID string, now time.Time) error {
+// Recheck both leases at execution: release or disconnect may have raced
+// the heartbeat snapshot, even if the room reservation still exists.
+func (c *PresenceCoordinator) queueRoomRenewal(ctx context.Context, pipe redis.Pipeliner, lease application.SocketLease, now time.Time) {
 	deadline := now.UTC().Add(groupRoomActiveTTL)
-	return c.client.Eval(ctx, renewOwnedGroupRoomScript, []string{groupRoomUserKey(userID), groupRoomExpiryKey}, userID.String(), connectionID, now.UnixMilli(), deadline.Format(time.RFC3339Nano), deadline.UnixMilli(), int((groupRoomActiveTTL + groupRoomEndedTTL).Seconds())).Err()
+	keys := []string{groupRoomUserKey(lease.UserID), groupRoomExpiryKey, presenceConnectionKey(lease.UserID, c.member(lease.PresenceID())), connectionBudgetKey(lease.UserID)}
+	pipe.Eval(ctx, renewOwnedGroupRoomScript, keys, lease.UserID.String(), lease.ConnectionID, now.UnixMilli(), deadline.Format(time.RFC3339Nano), deadline.UnixMilli(), int((groupRoomActiveTTL + groupRoomEndedTTL).Seconds()), lease.DeviceID)
 }
 
 const renewOwnedGroupRoomScript = `
 local roomID = redis.call('GET', KEYS[1]); if not roomID then return 0 end
+local budget = tonumber(redis.call('ZSCORE', KEYS[4], ARGV[2]))
+local clock = redis.call('TIME')
+if not budget or budget <= tonumber(clock[1]) or redis.call('EXISTS', KEYS[3]) == 0 then return 0 end
 local roomKey = 'zwei:group-call:room:' .. roomID
 if redis.call('EXISTS', roomKey) == 0 or redis.call('HGET', roomKey, 'status') == 'ended' then return 0 end
-local expiry = tonumber(redis.call('HGET', roomKey, 'expires_at_unix_ms')); if not expiry or expiry <= tonumber(ARGV[3]) then return 0 end
+-- The room can expire while the heartbeat waits for Redis.
+local now = math.max(tonumber(ARGV[3]), tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000))
+local expiry = tonumber(redis.call('HGET', roomKey, 'expires_at_unix_ms')); if not expiry or expiry <= now then return 0 end
 local owned = false
 for connection in string.gmatch(redis.call('HGET', roomKey, 'connections') or '', '[^,]+') do
   local user, device, socket = string.match(connection, '^([^|]+)|([^|]+)|(.+)$')
-  if user == ARGV[1] and socket == ARGV[2] then owned = true; break end
+  if user == ARGV[1] and device == ARGV[7] and socket == ARGV[2] then owned = true; break end
 end
 if not owned then return 0 end
 -- Renew only in the latter half of the lease; normal heartbeats do not change

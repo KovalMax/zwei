@@ -66,7 +66,17 @@ func TestPreparedStartExpiryIndexFailureIsBoundedIntegration(t *testing.T) {
 			if err := c.client.HSet(ctx, roomKey, "expires_at_unix_ms", now.Add(time.Minute).UnixMilli()).Err(); err != nil {
 				t.Fatal(err)
 			}
-			err = c.client.Eval(ctx, renewOwnedGroupRoomScript, []string{userKey, badIndex}, owner.UserID.String(), owner.ConnectionID, now.UnixMilli(), expires.Format(time.RFC3339Nano), expires.UnixMilli(), 2).Err()
+			lease := application.SocketLease{UserID: owner.UserID, DeviceID: owner.DeviceID, ConnectionID: owner.ConnectionID, Lost: make(chan struct{})}
+			if ok, err := c.AllowConnection(ctx, lease); !ok || err != nil {
+				t.Fatal("budget", err)
+			}
+			defer c.ReleaseConnection(ctx, owner.UserID, owner.ConnectionID)
+			if _, err := c.Connect(ctx, owner.UserID, lease.PresenceID()); err != nil {
+				t.Fatal(err)
+			}
+			defer c.Disconnect(ctx, owner.UserID, lease.PresenceID())
+			keys := []string{userKey, badIndex, presenceConnectionKey(owner.UserID, c.member(lease.PresenceID())), connectionBudgetKey(owner.UserID)}
+			err = c.client.Eval(ctx, renewOwnedGroupRoomScript, keys, owner.UserID.String(), owner.ConnectionID, now.UnixMilli(), expires.Format(time.RFC3339Nano), expires.UnixMilli(), 2, owner.DeviceID).Err()
 			if err == nil || !strings.Contains(err.Error(), "WRONGTYPE") {
 				t.Fatalf("heartbeat must fail at expiry index: %v", err)
 			}

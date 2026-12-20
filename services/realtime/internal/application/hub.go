@@ -138,8 +138,17 @@ type ReconciliationRateCoordinator interface {
 	AllowReconciliation(context.Context, uuid.UUID) (bool, error)
 }
 
+type SocketLease struct {
+	UserID                 uuid.UUID
+	DeviceID, ConnectionID string
+	// Only the coordinator closes Lost, once, on failed renewal.
+	Lost chan struct{}
+}
+
+func (s SocketLease) PresenceID() string { return s.DeviceID + ":" + s.ConnectionID }
+
 type ConnectionBudget interface {
-	AllowConnection(context.Context, uuid.UUID, string) (bool, error)
+	AllowConnection(context.Context, SocketLease) (bool, error)
 	ReleaseConnection(context.Context, uuid.UUID, string) error
 }
 
@@ -650,7 +659,7 @@ func (h *Hub) publishPresence(ctx context.Context, peers []uuid.UUID, userID uui
 	}
 	projection := map[uuid.UUID]bool{userID: online}
 	states, err := h.projectPresence(ctx, projection)
-	if err != nil || (online && !projection[userID]) {
+	if err != nil || (online && !projection[userID]) || (!online && !h.visibleDisconnect(ctx, userID)) {
 		return
 	}
 	for _, recipient := range recipients {
@@ -2776,7 +2785,7 @@ func presenceConnectionID(client Client) string {
 	if connectionID == key(client.Identity()) {
 		return connectionID
 	}
-	return client.Identity().DeviceID + ":" + connectionID
+	return (SocketLease{DeviceID: client.Identity().DeviceID, ConnectionID: connectionID}).PresenceID()
 }
 
 func key(identity sharedauth.Identity) string {
