@@ -3577,6 +3577,137 @@ describe('HomeComponent', () => {
         historyComponent.ngOnDestroy();
     });
 
+    describe('startup conversation recovery', () => {
+        function startupHome(list: () => Observable<Conversation[]>) {
+            const states = new BehaviorSubject<ConnectionState>('offline');
+            const failRecovery = vi.fn(() => states.next('failed'));
+            const finishRecovery = vi.fn(() => states.next('ready'));
+            const send = vi.fn().mockReturnValue(true);
+            const home = createHomeComponent(
+                {list} as unknown as ConversationService,
+                {profile: () => of({id: 'user-me'})} as unknown as AuthService,
+                {markForCheck: vi.fn()} as unknown as ChangeDetectorRef,
+                {getObservable: () => EMPTY, connectionStateChanges: states, finishRecovery, failRecovery, send, close: vi.fn()} as unknown as DataProviderService,
+                {state: {phase: 'idle'}, state$: of({phase: 'idle'}), close: vi.fn()} as unknown as CallFacade,
+            );
+            home.ngOnInit();
+            states.next('recovering');
+            return {home, states, failRecovery, finishRecovery, send};
+        }
+
+        it.each(['manual before reconnect', 'automatic on reconnect', 'manual during reconnect'] as const)(
+            'can send after a %s retry of the failed startup list', retry => fakeAsync(async () => {
+                const list = vi.fn<() => Observable<Conversation[]>>().mockReturnValue(throwError(() => new Error('offline')));
+                const {home, states, failRecovery, finishRecovery, send} = startupHome(list);
+                await tick(500);
+                expect(home.conversationsError).toBe(true);
+                expect(home.connectionState).toBe('failed');
+
+                const recovered = new Subject<Conversation[]>();
+                const superseded = new Subject<Conversation[]>();
+                list.mockReturnValue(recovered);
+                if (retry === 'manual during reconnect') list.mockReturnValueOnce(superseded);
+                if (retry === 'manual before reconnect') home.retryConversationList();
+                states.next('recovering');
+                if (retry === 'manual during reconnect') home.retryConversationList();
+
+                expect(list).toHaveBeenCalledTimes(retry === 'manual during reconnect' ? 5 : 4);
+                expect(failRecovery).toHaveBeenCalledTimes(1);
+                expect(finishRecovery).not.toHaveBeenCalled();
+                const chat = conversation('available-after-retry');
+                recovered.next([chat]);
+                recovered.complete();
+
+                expect(home.connectionState).toBe('ready');
+                expect(home.conversations.getValue()).toEqual([chat]);
+                expect(home.conversationsError).toBe(false);
+                expect(home.isLoading).toBe(false);
+                expect(superseded.observed).toBe(false);
+                home.selectConversation(chat);
+                home.draft = 'Sent without reloading';
+                home.sendMessage();
+                expect(send).toHaveBeenCalledWith(expect.objectContaining({
+                    type: 'message.send',
+                    payload: expect.objectContaining({conversation_id: chat.id, body: 'Sent without reloading'}),
+                }));
+                home.closeConversation();
+                home.ngOnDestroy();
+            })(),
+        );
+
+        it('completes first recovery from the live refresh that supersedes startup', () => {
+            const initial = new Subject<Conversation[]>();
+            const refresh = new Subject<Conversation[]>();
+            const list = vi.fn().mockReturnValueOnce(initial).mockReturnValue(refresh);
+            const {home, finishRecovery} = startupHome(list);
+            const chat = conversation('created-during-startup');
+            home.handleSocketEvent({version: WEBSOCKET_PROTOCOL_VERSION, type: 'conversation.created', payload: {conversation_id: chat.id}});
+            refresh.next([chat]);
+            refresh.complete();
+            initial.next([conversation('old-snapshot')]);
+
+            expect(finishRecovery).toHaveBeenCalledTimes(1);
+            expect(home.conversations.getValue()).toEqual([chat]);
+            expect(initial.observed).toBe(false);
+            home.ngOnDestroy();
+        });
+
+        it('keeps explicit navigation while the first conversation snapshot is pending', () => {
+            const initial = new Subject<Conversation[]>();
+            const {home, finishRecovery} = startupHome(() => initial);
+            home.openGroupCreation();
+            expect(finishRecovery).not.toHaveBeenCalled();
+
+            const saved = conversation('saved-by-another-tab');
+            window.localStorage.setItem('zwei_selected_conversation', saved.id);
+            initial.next([saved]);
+            initial.complete();
+
+            expect(home.isCreatingGroup).toBe(true);
+            expect(home.selectedConversation).toBeUndefined();
+            expect(finishRecovery).toHaveBeenCalledTimes(1);
+            window.localStorage.removeItem('zwei_selected_conversation');
+            home.ngOnDestroy();
+        });
+
+        it('holds recovery through an archive switch until the current list arrives', () => {
+            const active = conversation('active-in-recovery');
+            const archived = conversation('archived-in-recovery');
+            const activeSnapshot = new Subject<Conversation[]>();
+            const archivedSnapshot = new Subject<Conversation[]>();
+            const list = vi.fn().mockReturnValueOnce(of([active])).mockReturnValueOnce(activeSnapshot).mockReturnValue(archivedSnapshot);
+            const {home, states, finishRecovery} = startupHome(list);
+            finishRecovery.mockClear();
+            home.selectConversation(active);
+            states.next('failed');
+            states.next('recovering');
+
+            home.setArchiveMode('archived');
+            expect(home.selectedConversation).toBeUndefined();
+            expect(home.connectionState).toBe('recovering');
+            expect(finishRecovery).not.toHaveBeenCalled();
+            activeSnapshot.next([active]);
+            expect(home.conversations.getValue()).toEqual([]);
+
+            archivedSnapshot.next([archived]);
+            archivedSnapshot.complete();
+            expect(home.conversations.getValue()).toEqual([archived]);
+            expect(home.connectionState).toBe('ready');
+            expect(finishRecovery).toHaveBeenCalledTimes(1);
+            home.ngOnDestroy();
+        });
+
+        it('cancels the startup and superseding list retry timers when leaving Home', fakeAsync(async () => {
+            const list = vi.fn().mockReturnValue(throwError(() => new Error('offline')));
+            const {home} = startupHome(list);
+            home.refreshChats();
+            home.ngOnDestroy();
+
+            await tick(500);
+            expect(list).toHaveBeenCalledTimes(2);
+        }));
+    });
+
     it('refreshes authorized presence when a group selected before readiness reaches ready', () => {
         const connectionStateChanges = new BehaviorSubject<'offline' | 'connecting' | 'recovering' | 'ready' | 'failed'>('offline');
         const send = vi.fn().mockName('send').mockReturnValue(true);
@@ -3623,22 +3754,27 @@ describe('HomeComponent', () => {
         historyComponent.ngOnDestroy();
     });
 
-    it('keeps the recovery conversation list when a conversation is selected during recovery', () => {
+    it('reconciles the selected conversation once the recovery list arrives', () => {
         const connectionStateChanges = new BehaviorSubject<'offline' | 'connecting' | 'recovering' | 'ready' | 'failed'>('offline');
         const recoveryList = new Subject<Conversation[]>();
         const selected = conversation('alice');
-        const list = vi.fn().mockName('list').mockReturnValueOnce(of([])).mockReturnValueOnce(recoveryList.asObservable());
-        const historyComponent = createHomeComponent({ list, history: () => of({ messages: [] }) } as unknown as ConversationService, { profile: () => of({ id: 'user-1' } as Profile) } as unknown as AuthService, { markForCheck: vi.fn().mockName('markForCheck') } as unknown as ChangeDetectorRef, { getObservable: () => EMPTY, connectionStateChanges, recover: vi.fn().mockName('recover').mockReturnValue(true), close: () => undefined } as unknown as DataProviderService, { state$: of({ phase: 'idle' }), close: () => undefined } as unknown as CallFacade);
+        const list = vi.fn().mockName('list').mockReturnValueOnce(of([selected])).mockReturnValueOnce(recoveryList.asObservable());
+        const recover = vi.fn().mockName('recover').mockReturnValue(true);
+        const historyComponent = createHomeComponent({ list, history: () => of({ messages: [] }) } as unknown as ConversationService, { profile: () => of({ id: 'user-1' } as Profile) } as unknown as AuthService, { markForCheck: vi.fn().mockName('markForCheck') } as unknown as ChangeDetectorRef, { getObservable: () => EMPTY, connectionStateChanges, recover, close: () => undefined } as unknown as DataProviderService, { state$: of({ phase: 'idle' }), close: () => undefined } as unknown as CallFacade);
 
         historyComponent.ngOnInit();
         connectionStateChanges.next('ready');
         connectionStateChanges.next('recovering');
         historyComponent.selectConversation(selected);
+        expect(recover).not.toHaveBeenCalled();
         recoveryList.next([selected]);
         recoveryList.complete();
 
         expect(historyComponent.selectedConversation?.id).toBe(selected.id);
         expect(historyComponent.conversations.getValue().map(item => item.id)).toEqual([selected.id]);
+        expect(recover).toHaveBeenCalledTimes(1);
+        expect(recover).toHaveBeenCalledWith(selected.id, 0, expect.any(String));
+        window.localStorage.removeItem('zwei_selected_conversation');
         historyComponent.ngOnDestroy();
     });
 

@@ -644,7 +644,6 @@ export class DataProviderService {
                     url,
                     openObserver: {next: () => {
                         if (this.closed || generation !== this.connectionGeneration || this.socket !== socket) return;
-                        this.reconnectAttempt = 0;
                         this.socketOpen = true;
                         this.presenceSnapshotReceived = false;
                         this.recoveryPending = false;
@@ -733,6 +732,7 @@ export class DataProviderService {
 
     private completeRecoveryIfReady(): void {
         if (this.closed || !this.socketOpen || this.recoveryPending || this.recoveryRequestID || !this.presenceSnapshotReceived) return;
+        this.reconnectAttempt = 0;
         this.socketReady = true;
         this.readySubject.next(true);
         this.connectionStateSubject.next('ready');

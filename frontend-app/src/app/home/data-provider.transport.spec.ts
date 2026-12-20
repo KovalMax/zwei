@@ -536,6 +536,38 @@ describe('DataProviderService transport', () => {
         http.expectNone(backends.websocketTicket);
     }));
 
+    it('backs off after failed application recovery and resets the delay only once ready', fakeAsync(async () => {
+        service.getObservable().subscribe();
+        const first = requestTicket('ticket-0');
+        open(first.config);
+        service.beginRecovery();
+        service.failRecovery();
+        await tick(1000);
+
+        const second = requestTicket('ticket-1');
+        open(second.config);
+        service.beginRecovery();
+        second.socket.emit({version: WEBSOCKET_PROTOCOL_VERSION, type: 'presence.snapshot', payload: {user_ids: []}});
+        expect(service.connectionState).toBe('recovering');
+        service.failRecovery();
+
+        await tick(1999);
+        http.expectNone(backends.websocketTicket);
+        await tick(1);
+        const recovered = requestTicket('ticket-2');
+        open(recovered.config);
+        service.beginRecovery();
+        recovered.socket.emit({version: WEBSOCKET_PROTOCOL_VERSION, type: 'presence.snapshot', payload: {user_ids: []}});
+        service.finishRecovery();
+        expect(service.connectionState).toBe('ready');
+
+        recovered.socket.fail(new Error('socket closed'));
+        await tick(999);
+        http.expectNone(backends.websocketTicket);
+        await tick(1);
+        requestTicket('ticket-3');
+    }));
+
     it('does not schedule a reconnect after the provider is closed', fakeAsync(async () => {
         service.getObservable().subscribe();
         const initial = requestTicket('ticket-0');

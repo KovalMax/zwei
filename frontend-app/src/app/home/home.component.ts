@@ -3,7 +3,7 @@ import {MatTooltip} from '@angular/material/tooltip';
 import {WorkspaceSection} from './workspace-navigation.component';
 import {unreadBoundary} from './timeline';
 import {applyChatAppearance} from '../shared/browser-preferences';
-import {BehaviorSubject, finalize, fromEvent, map, merge, Observable, Subscription, timeout} from 'rxjs';
+import {BehaviorSubject, finalize, fromEvent, map, merge, Observable, Subscription, timeout, timer} from 'rxjs';
 import {Conversation, GroupConversation, GroupMember, GroupPeerReadCursor, GroupRole} from './conversation.model';
 import {compareConversationActivityDescending} from './conversation-activity';
 import {ConversationService, GroupProjectionNotFoundError} from './conversation.service';
@@ -251,11 +251,12 @@ export class HomeComponent implements OnInit, OnDestroy {
     private callStartedAt?: number;
     private callTimer?: number;
     private conversationRefreshGeneration = 0;
-    private conversationRefreshTimer?: number;
+    private conversationSnapshot = new Subscription();
     private groupPresenceRefreshTimer?: number;
     private lastGroupPresenceRefreshAt?: number;
     private initialConversationLoadState: 'pending' | 'ready' | 'failed' = 'pending';
     private hasEstablishedConnection = false;
+    private recoveryWaitingForConversationSnapshot = false;
     public readonly groupMemberActionsFor = (member: GroupMember): readonly GroupMemberAction[] => this.groupMemberActions(member);
     private callStateSubscription?: Subscription;
     private groupCallStateSubscription?: Subscription;
@@ -357,7 +358,7 @@ export class HomeComponent implements OnInit, OnDestroy {
             if (!this.giphyEnabled) { this.giphyPickerOpen = false; this.clearGiphyPicker(); }
             this.changeDetector.markForCheck();
         }, error: () => { this.giphyEnabled = false; this.giphyPickerOpen = false; this.clearGiphyPicker(); this.changeDetector.markForCheck(); }});
-        this.loadInitialConversations(++this.conversationRefreshGeneration, 2);
+        this.startInitialConversationLoad(2);
         this.socketSubscriptions.add(this.dataProvider.getObservable().subscribe({
             next: event => this.handleSocketEvent(event),
             error: () => { this.socketError = true; this.changeDetector.markForCheck(); },
@@ -365,11 +366,13 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.socketSubscriptions.add(this.dataProvider.connectionStateChanges.subscribe(state => {
             this.connectionState = state;
             this.socketReady = state === 'ready';
+            this.recoveryWaitingForConversationSnapshot = state === 'recovering';
             if (state === 'recovering') {
                 this.dataProvider.beginRecovery?.();
                 this.clearEphemeralRecoveryState();
                 if (this.hasEstablishedConnection) this.refreshConversationsForRecovery();
-                else this.completeInitialRecovery();
+                else if (this.initialConversationLoadState === 'failed') this.startInitialConversationLoad(2);
+                else this.completeRecoveryAfterConversationLoad();
             }
             if (state === 'ready') {
                 this.hasEstablishedConnection = true;
@@ -402,6 +405,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         window.clearTimeout(this.giphySearchCooldownTimer);
         this.conversationRefreshGeneration++;
         this.recoveryGeneration++;
+        this.conversationSnapshot.unsubscribe();
         this.listRequests.unsubscribe();
         if (this.pushMessageScrollTimer !== undefined) window.clearTimeout(this.pushMessageScrollTimer);
         if (this.pushMessageClearTimer !== undefined) window.clearTimeout(this.pushMessageClearTimer);
@@ -419,7 +423,6 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.stopTyping();
         this.clearRemoteTypingState();
         window.clearTimeout(this.groupPresenceRefreshTimer);
-        window.clearTimeout(this.conversationRefreshTimer);
         this.callStateSubscription?.unsubscribe();
         this.groupCallStateSubscription?.unsubscribe();
         this.stopCallTimer();
@@ -1650,7 +1653,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.messages = [];
         this.historyCursor = undefined;
         this.loadHistory();
-        if (this.connectionState === 'recovering') this.reconcileSelectedConversation();
+        if (this.connectionState === 'recovering' && !this.recoveryWaitingForConversationSnapshot) this.reconcileSelectedConversation();
     }
 
     public closeConversation(trackNavigationIntent = true): void {
@@ -1678,7 +1681,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.isHistoryLoading = false;
         this.recoveryGeneration += 1;
         window.localStorage.removeItem(this.selectedConversationKey);
-        if (this.connectionState === 'recovering') this.dataProvider.finishRecovery();
+        if (this.connectionState === 'recovering' && !this.recoveryWaitingForConversationSnapshot) this.dataProvider.finishRecovery();
     }
 
     public sendMessage(event?: Event): void {
@@ -1914,8 +1917,20 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (!this.awayFromLatest) this.scrollToLatest();
     }
 
-    private refreshConversations(): void {
+    private beginConversationSnapshot(): number {
         const generation = ++this.conversationRefreshGeneration;
+        this.conversationSnapshot.unsubscribe();
+        this.conversationSnapshot = new Subscription();
+        return generation;
+    }
+
+    private retryConversationSnapshot(retry: () => void): void {
+        this.conversationSnapshot.add(timer(250).subscribe(retry));
+    }
+
+    private refreshConversations(): void {
+        const generation = this.beginConversationSnapshot();
+        if (this.initialConversationLoadState !== 'ready') this.initialConversationLoadState = 'pending';
         this.cancelGroupPageRequest();
         this.groupPageLoading = false;
         this.groupSnapshotLoading = true;
@@ -1952,7 +1967,8 @@ export class HomeComponent implements OnInit, OnDestroy {
     public retryConversationList(): void {
         this.isLoading = true;
         this.conversationsError = false;
-        this.refreshConversations();
+        if (this.initialConversationLoadState === 'ready') this.refreshConversations();
+        else this.startInitialConversationLoad(2);
     }
 
     public canLoadMoreGroups(): boolean { return this.groupNextCursor !== null; }
@@ -1977,18 +1993,38 @@ export class HomeComponent implements OnInit, OnDestroy {
         return this.selectedConversation?.id === groupID && this.selectedConversation.kind === 'group' ? this.selectedConversation : undefined;
     }
 
-    private completeInitialRecovery(): void {
-        if (this.connectionState !== 'recovering' || this.hasEstablishedConnection || this.initialConversationLoadState === 'pending') return;
-        if (this.initialConversationLoadState === 'failed') {
-            this.dataProvider.failRecovery();
-            return;
-        }
+    private completeRecoveryAfterConversationLoad(): void {
+        if (!this.recoveryWaitingForConversationSnapshot || this.initialConversationLoadState !== 'ready') return;
+        this.recoveryWaitingForConversationSnapshot = false;
         if (this.selectedConversation) this.reconcileSelectedConversation();
         else this.dataProvider.finishRecovery();
     }
 
+    private completeInitialConversationLoad(conversations: Conversation[]): void {
+        if (!this.selectedConversation && this.navigationIntentVersion === 0) this.restoreSelectedConversation(conversations);
+        this.selectPendingIncomingCallConversation(true);
+        this.initialConversationLoadState = 'ready';
+        this.applyPushIntentIfReady();
+    }
+
+    private failConversationLoadRecovery(): void {
+        if (this.initialConversationLoadState !== 'ready') {
+            this.initialConversationLoadState = 'failed';
+            this.conversationsError = true;
+        }
+        if (this.recoveryWaitingForConversationSnapshot) this.dataProvider.failRecovery();
+    }
+
+    private startInitialConversationLoad(retriesRemaining: number): void {
+        if (this.initialConversationLoadState !== 'ready') this.initialConversationLoadState = 'pending';
+        this.cancelGroupPageRequest();
+        this.groupSnapshotLoading = false;
+        this.pullRefreshing = false;
+        this.loadInitialConversations(this.beginConversationSnapshot(), retriesRemaining);
+    }
+
     private loadInitialConversations(generation: number, retriesRemaining: number, projectionGeneration = this.groupAccess.projectionGeneration): void {
-        const request = this.homeSnapshot().subscribe({
+        this.conversationSnapshot.add(this.homeSnapshot().subscribe({
             next: snapshot => {
                 const conversations = [...snapshot.direct, ...snapshot.groups.items];
                 if (generation !== this.conversationRefreshGeneration) return;
@@ -1997,43 +2033,32 @@ export class HomeComponent implements OnInit, OnDestroy {
                     return;
                 }
                 if (conversations.length === 0 && retriesRemaining > 0) {
-                    this.conversationRefreshTimer = window.setTimeout(() => {
-                        this.conversationRefreshTimer = undefined;
-                        this.loadInitialConversations(generation, retriesRemaining - 1);
-                    }, 250);
+                    this.retryConversationSnapshot(() => this.loadInitialConversations(generation, retriesRemaining - 1));
                     return;
                 }
                 this.groupNextCursor = snapshot.groups.nextCursor;
                 this.groupPageError = false;
                 this.groupPageLoaded = true;
                 const projectedConversations = this.mergeConversationSnapshot(conversations, false);
-                this.conversations.next(projectedConversations);
-                this.restoreSelectedConversation(projectedConversations);
-                this.selectPendingIncomingCallConversation(true);
-                this.initialConversationLoadState = 'ready';
-                this.applyPushIntentIfReady();
-                this.completeInitialRecovery();
                 this.isLoading = false;
                 this.conversationsError = false;
+                this.conversations.next(projectedConversations);
+                this.completeInitialConversationLoad(projectedConversations);
+                if (generation === this.conversationRefreshGeneration) this.completeRecoveryAfterConversationLoad();
                 this.changeDetector.markForCheck();
             },
             error: () => {
                 if (generation !== this.conversationRefreshGeneration) return;
                 if (retriesRemaining > 0) {
-                    this.conversationRefreshTimer = window.setTimeout(() => {
-                        this.conversationRefreshTimer = undefined;
-                        this.loadInitialConversations(generation, retriesRemaining - 1);
-                    }, 250);
+                    this.retryConversationSnapshot(() => this.loadInitialConversations(generation, retriesRemaining - 1));
                     return;
                 }
-                this.initialConversationLoadState = 'failed';
-                this.completeInitialRecovery();
                 this.isLoading = false;
                 this.conversationsError = true;
+                this.failConversationLoadRecovery();
                 this.changeDetector.markForCheck();
             },
-        });
-        this.listRequests.add(request);
+        }));
     }
 
     private applyPushIntentIfReady(): void {
@@ -2146,7 +2171,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                 }
                 this.pendingPushConversationLoadID = undefined;
                 if (this.archiveMode !== 'archived') this.changeArchiveMode('archived', false);
-                else this.loadInitialConversations(++this.conversationRefreshGeneration, 0);
+                else this.startInitialConversationLoad(0);
             },
             error: () => {
                 if (loadGeneration !== this.pushConversationLoadGeneration || this.pendingPushIntent !== intent) return;
@@ -2168,25 +2193,25 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.pendingPushRequestGeneration = undefined;
     }
 
-    private refreshConversationsForRecovery(generation = ++this.recoveryGeneration, retriesRemaining = 2, projectionGeneration = this.groupAccess.projectionGeneration): void {
-        if (retriesRemaining === 2) {
-            ++this.conversationRefreshGeneration;
-            this.cancelGroupPageRequest();
-            this.groupSnapshotLoading = true;
-        }
-        const request = this.homeSnapshot().subscribe({
+    private refreshConversationsForRecovery(): void {
+        this.recoveryGeneration++;
+        this.cancelGroupPageRequest();
+        this.groupSnapshotLoading = true;
+        this.refreshConversationsForRecoveryAttempt(this.beginConversationSnapshot(), 2);
+    }
+
+    private refreshConversationsForRecoveryAttempt(generation: number, retriesRemaining: number, projectionGeneration = this.groupAccess.projectionGeneration): void {
+        if (this.connectionState !== 'recovering' && this.connectionState !== 'ready') return;
+        this.conversationSnapshot.add(this.homeSnapshot().subscribe({
             next: snapshot => {
                 const conversations = [...snapshot.direct, ...snapshot.groups.items];
-                if (generation !== this.recoveryGeneration || (this.connectionState !== 'recovering' && this.connectionState !== 'ready')) return;
+                if (generation !== this.conversationRefreshGeneration || (this.connectionState !== 'recovering' && this.connectionState !== 'ready')) return;
                 if (projectionGeneration !== this.groupAccess.projectionGeneration) {
-                    this.refreshConversationsForRecovery(generation, retriesRemaining, this.groupAccess.projectionGeneration);
+                    this.refreshConversationsForRecoveryAttempt(generation, retriesRemaining);
                     return;
                 }
                 if (conversations.length === 0 && retriesRemaining > 0) {
-                    this.conversationRefreshTimer = window.setTimeout(() => {
-                        this.conversationRefreshTimer = undefined;
-                        this.refreshConversationsForRecovery(generation, retriesRemaining - 1);
-                    }, 250);
+                    this.retryConversationSnapshot(() => this.refreshConversationsForRecoveryAttempt(generation, retriesRemaining - 1));
                     return;
                 }
                 this.groupNextCursor = snapshot.groups.nextCursor;
@@ -2199,23 +2224,29 @@ export class HomeComponent implements OnInit, OnDestroy {
                 this.conversationsError = false;
                 const projectedConversations = this.mergeConversationSnapshot(conversations, true);
                 this.conversations.next(projectedConversations);
-                this.restoreSelectedConversation(projectedConversations);
-                this.selectPendingIncomingCallConversation(true);
+                const completesStartup = this.initialConversationLoadState !== 'ready';
+                if (!completesStartup) {
+                    this.restoreSelectedConversation(projectedConversations);
+                    this.selectPendingIncomingCallConversation(true);
+                }
                 if (this.selectedConversation) {
                     const selected = projectedConversations.find(item => item.id === this.selectedConversation?.id);
                     if (selected) this.selectedConversation = selected;
                     else this.closeConversation();
                 }
-                if (this.selectedConversation) this.reconcileSelectedConversation(generation);
-                else this.dataProvider.finishRecovery();
+                if (completesStartup) this.completeInitialConversationLoad(projectedConversations);
+                if (generation === this.conversationRefreshGeneration) this.completeRecoveryAfterConversationLoad();
                 this.changeDetector.markForCheck();
             },
             error: () => {
-                if (generation === this.recoveryGeneration && retriesRemaining === 0) this.groupSnapshotLoading = false;
-                if (generation === this.recoveryGeneration && this.connectionState === 'recovering') this.dataProvider.failRecovery();
+                if (generation !== this.conversationRefreshGeneration) return;
+                this.groupSnapshotLoading = false;
+                this.isLoading = false;
+                this.pullRefreshing = false;
+                this.failConversationLoadRecovery();
+                this.changeDetector.markForCheck();
             },
-        });
-        this.listRequests.add(request);
+        }));
     }
 
     private reconcileSelectedConversation(generation = this.recoveryGeneration, afterSequence?: number): void {
@@ -2301,7 +2332,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     private refreshConversationsAttempt(generation: number, retriesRemaining: number, projectionGeneration = this.groupAccess.projectionGeneration): void {
-        const request = this.homeSnapshot().subscribe({
+        this.conversationSnapshot.add(this.homeSnapshot().subscribe({
             next: snapshot => {
                 const conversations = [...snapshot.direct, ...snapshot.groups.items];
                 if (generation !== this.conversationRefreshGeneration) return;
@@ -2351,28 +2382,27 @@ export class HomeComponent implements OnInit, OnDestroy {
                     this.groupMembershipRefreshError = '';
                     this.groupMembershipRefreshErrorConversationID = undefined;
                 }
-                this.selectPendingIncomingCallConversation();
+                if (this.initialConversationLoadState !== 'ready') this.completeInitialConversationLoad(projectedConversations);
+                else this.selectPendingIncomingCallConversation();
+                if (generation === this.conversationRefreshGeneration) this.completeRecoveryAfterConversationLoad();
                 this.changeDetector.markForCheck();
             },
             error: () => {
                 if (generation !== this.conversationRefreshGeneration) return;
                 if (retriesRemaining === 0) {
                     const wasPullRefreshing = this.pullRefreshing;
+                    if (wasPullRefreshing && this.initialConversationLoadState === 'ready') this.pullRefreshError = true;
+                    else if (this.isLoading) this.conversationsError = true;
                     this.groupSnapshotLoading = false;
                     this.isLoading = false;
                     this.pullRefreshing = false;
-                    if (this.initialConversationLoadState !== 'ready') this.conversationsError = true;
-                    else if (wasPullRefreshing) this.pullRefreshError = true;
+                    this.failConversationLoadRecovery();
                     this.changeDetector.markForCheck();
                     return;
                 }
-                this.conversationRefreshTimer = window.setTimeout(() => {
-                    this.conversationRefreshTimer = undefined;
-                    this.refreshConversationsAttempt(generation, retriesRemaining - 1);
-                }, 250);
+                this.retryConversationSnapshot(() => this.refreshConversationsAttempt(generation, retriesRemaining - 1));
             },
-        });
-        this.listRequests.add(request);
+        }));
     }
 
     private mergeConversationSnapshot(incoming: readonly Conversation[], refresh: boolean): Conversation[] {
@@ -2421,9 +2451,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.groupPageLoading = false;
         this.isLoading = true;
         this.conversationsError = false;
-        this.cancelGroupPageRequest();
-        this.groupSnapshotLoading = false;
-        this.loadInitialConversations(++this.conversationRefreshGeneration, 0);
+        this.startInitialConversationLoad(0);
         this.changeDetector.markForCheck();
     }
 
@@ -2451,12 +2479,16 @@ export class HomeComponent implements OnInit, OnDestroy {
                 } else if (this.archiveMode === sourceMode) {
                     // Stay in source mode: remove locally and settle any list state invalidated
                     // by the generation bump so the UI cannot remain stuck loading.
-                    ++this.conversationRefreshGeneration;
+                    const needsRecoveryList = this.recoveryWaitingForConversationSnapshot ||
+                        (this.connectionState !== 'offline' && this.initialConversationLoadState === 'pending');
+                    this.beginConversationSnapshot();
                     this.cancelGroupPageRequest();
                     this.conversations.next(this.conversations.getValue().filter(item => item.id !== conversation.id));
                     this.groupPageLoading = false;
                     this.groupSnapshotLoading = false;
                     this.isLoading = false;
+                    this.pullRefreshing = false;
+                    if (needsRecoveryList) this.refreshConversations();
                     this.changeDetector.markForCheck();
                 }
             },
