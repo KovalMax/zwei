@@ -81,7 +81,8 @@ func main() {
 	}
 	presence := postgresinfra.NewPresenceRepository(db)
 	groupCall := postgresinfra.NewGroupCallRepository(db)
-	hub := application.NewHubWithGroupCallAuthorizer(messaging.NewSender(db, encryptionSecret), presence, groupCall, coordination, messaging.NewDeliveryRepository(db, encryptionSecret), postgresinfra.NewReadCursorRepository(db), postgresinfra.NewReconciliationRepository(db, encryptionSecret), coordination, turnIssuer, logger)
+	delivery := messaging.NewDeliveryRepository(db, encryptionSecret)
+	hub := application.NewHubWithGroupCallAuthorizer(messaging.NewSender(db, encryptionSecret), presence, groupCall, coordination, delivery, postgresinfra.NewReadCursorRepository(db), postgresinfra.NewReconciliationRepository(db, encryptionSecret), coordination, turnIssuer, logger)
 	var pushDispatcher *messagepush.Dispatcher
 	var callPushQueue *callpush.Queue
 	if dispatcher, enabled, err := newMessagePushDispatcher(db, coordination); err != nil {
@@ -104,6 +105,7 @@ func main() {
 		}()
 	}
 	startBackground(func() { coordination.StartHeartbeat(ctx) })
+	startBackground(func() { hub.RunDeliveryMarks(ctx, delivery) })
 	startBackground(func() {
 		superviseRedisSubscription(ctx, func(subscriptionContext context.Context) error {
 			return coordination.Consume(subscriptionContext, func(change redisinfra.Change) {

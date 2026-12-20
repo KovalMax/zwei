@@ -156,7 +156,6 @@ type DeliveryRepository interface {
 	MessageVisibleTo(context.Context, uuid.UUID, []uuid.UUID) ([]uuid.UUID, error)
 	PendingIDs(context.Context, uuid.UUID, messaging.PendingCursor, int) (messaging.PendingPage, error)
 	AdmitPending(context.Context, uuid.UUID, uuid.UUID, func(messaging.Message) bool) (bool, error)
-	MarkDelivered(context.Context, uuid.UUID, []uuid.UUID) error
 }
 
 type ReadCursorRepository interface {
@@ -206,6 +205,7 @@ type Hub struct {
 	groupCallAuth    GroupCallAuthorizer
 	coord            PresenceCoordinator
 	delivery         DeliveryRepository
+	deliveryMarks    *deliveryMarkQueue
 	cursors          ReadCursorRepository
 	reconcile        ReconciliationRepository
 	calls            CallCoordinator
@@ -215,6 +215,7 @@ type Hub struct {
 	callPush         callpush.Enqueuer
 	mu               sync.RWMutex
 	clients          map[string]Client
+	userClients      map[uuid.UUID]map[string]Client
 	groupOrder       [64]chan struct{}
 	presenceOrder    [64]chan struct{}
 	presenceDelivery [64]chan struct{}
@@ -271,6 +272,8 @@ func NewHubWithGroupCallAuthorizer(sender *messaging.Sender, presence PresenceRe
 		typingRecipients = resolver
 	}
 	hub := &Hub{sender: sender, presence: presence, typingRecipients: typingRecipients, groupCallAuth: authorizer, coord: coord, delivery: delivery, cursors: cursors, reconcile: reconcile, calls: calls, turn: turn, logger: logger, now: time.Now, clients: make(map[string]Client)}
+	hub.deliveryMarks = newDeliveryMarkQueue(deliveryMarkQueueCapacity)
+	hub.userClients = make(map[uuid.UUID]map[string]Client)
 	for index := range hub.groupOrder {
 		hub.groupOrder[index] = make(chan struct{}, 1)
 		hub.presenceOrder[index] = make(chan struct{}, 1)
@@ -308,7 +311,16 @@ func (h *Hub) Register(ctx context.Context, client Client) *Registration {
 		return nil
 	}
 	wasOnline := h.userOnlineLocked(userID)
+	if previous := h.clients[clientKey]; previous != nil {
+		if previousUser := previous.Identity().UserID; previousUser != userID {
+			h.removeUserClientLocked(previousUser, clientKey)
+		}
+	}
 	h.clients[clientKey] = client
+	if h.userClients[userID] == nil {
+		h.userClients[userID] = make(map[string]Client)
+	}
+	h.userClients[userID][clientKey] = client
 	h.mu.Unlock()
 	return &Registration{hub: h, client: client, wasOnline: wasOnline}
 }
@@ -510,7 +522,8 @@ func (h *Hub) Remove(ctx context.Context, client Client) {
 		return
 	}
 	delete(h.clients, clientKey)
-	isOnline := h.userOnlineLocked(client.Identity().UserID)
+	h.removeUserClientLocked(userID, clientKey)
+	isOnline := h.userOnlineLocked(userID)
 	h.mu.Unlock()
 	becameOffline := !isOnline
 	if h.coord != nil {
@@ -1502,10 +1515,11 @@ func (h *Hub) DeliverMessageFanout(ctx context.Context, message messaging.Messag
 	if h.delivery == nil || ctx.Err() != nil {
 		return
 	}
-	// Older publishers omit revision on the original creation event.
-	if message.Revision == 0 {
-		message.Revision = 1
+	// Live publications carry the original message. Older publishers omit its revision.
+	if message.Revision != 0 && message.Revision != 1 {
+		return
 	}
+	message.Revision = 1
 	userIDs := message.RecipientIDs
 	if len(userIDs) == 0 && message.RecipientID != uuid.Nil {
 		userIDs = []uuid.UUID{message.RecipientID}
@@ -1541,19 +1555,18 @@ func (h *Hub) DeliverMessageFanout(ctx context.Context, message messaging.Messag
 	}
 
 	event := serverEvent{Version: ProtocolVersion, Type: "message.created", Payload: message}
-	var admitted []Client
+	var marks []messaging.DeliveryMark
 	for _, userID := range visible {
 		for _, recipient := range candidates[userID] {
-			if recipient.SendJSON(event) {
-				admitted = append(admitted, recipient)
+			if !recipient.SendJSON(event) {
+				continue
+			}
+			if deviceID, err := uuid.Parse(recipient.Identity().DeviceID); err == nil {
+				marks = append(marks, messaging.DeliveryMark{DeviceID: deviceID, MessageID: message.ID})
 			}
 		}
 	}
-	for _, recipient := range admitted {
-		markCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = h.markDelivered(markCtx, recipient, []uuid.UUID{message.ID})
-		cancel()
-	}
+	h.deliveryMarks.enqueue(marks)
 }
 
 func (h *Hub) DeliverReadCursor(readerID uuid.UUID, recipientIDs []uuid.UUID, conversationID uuid.UUID, sequence, visibleFromSequence int64) {
@@ -2672,17 +2685,6 @@ func (h *Hub) replayPending(ctx context.Context, client Client) {
 	}
 }
 
-func (h *Hub) markDelivered(ctx context.Context, client Client, messageIDs []uuid.UUID) error {
-	if h.delivery == nil {
-		return nil
-	}
-	deviceID, err := uuid.Parse(client.Identity().DeviceID)
-	if err != nil {
-		return err
-	}
-	return h.delivery.MarkDelivered(ctx, deviceID, messageIDs)
-}
-
 func validCallSignal(signal json.RawMessage) bool {
 	return validateCallSignal(signal, false)
 }
@@ -2785,13 +2787,20 @@ type serverEvent struct {
 func (h *Hub) recipients(userID uuid.UUID) []Client {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	recipients := make([]Client, 0)
-	for _, client := range h.clients {
-		if client.Identity().UserID == userID {
-			recipients = append(recipients, client)
-		}
+	clients := h.userClients[userID]
+	recipients := make([]Client, 0, len(clients))
+	for _, client := range clients {
+		recipients = append(recipients, client)
 	}
 	return recipients
+}
+
+func (h *Hub) removeUserClientLocked(userID uuid.UUID, clientKey string) {
+	clients := h.userClients[userID]
+	delete(clients, clientKey)
+	if len(clients) == 0 {
+		delete(h.userClients, userID)
+	}
 }
 
 func clientConnectionID(client Client) string {
@@ -2814,12 +2823,7 @@ func key(identity sharedauth.Identity) string {
 }
 
 func (h *Hub) userOnlineLocked(userID uuid.UUID) bool {
-	for _, client := range h.clients {
-		if client.Identity().UserID == userID {
-			return true
-		}
-	}
-	return false
+	return len(h.userClients[userID]) > 0
 }
 
 func (h *Hub) onlineUsersLocked() map[uuid.UUID]bool {
