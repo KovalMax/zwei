@@ -68,6 +68,17 @@ describe('CallFacade', () => {
         expect(facade.state.errorLabel).toBe('Microphone permission was denied. Allow microphone access for this site and try again.');
     });
 
+    it('requires explicit acceptance and server admission even for a recovered video invitation', () => {
+        facade.showRecoveredRinging('call-1', 'conversation-1', 'peer-1', true);
+        expect(facade.state).toMatchObject({phase: 'incoming', video: true});
+        expect(send).not.toHaveBeenCalled();
+        facade.accept();
+        expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+        events.next({version: WEBSOCKET_PROTOCOL_VERSION, type: 'call.ended', payload: {...callPayload('active'), status: 'ended'}});
+        expect(facade.state.phase).toBe('ended');
+        expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+    });
+
     it('renders a recovered ringing projection without sending accept or requesting microphone access', () => {
         facade.showRecoveredRinging('11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333');
         expect(facade.state).toMatchObject({phase: 'incoming', role: 'recipient', callID: '11111111-1111-4111-8111-111111111111', statusLabel: 'Incoming audio call. Choose Accept to answer.'});

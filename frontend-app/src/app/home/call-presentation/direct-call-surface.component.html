@@ -1,6 +1,6 @@
 <ng-container *ngIf="state as callState">
     <audio autoplay playsinline [srcObject]="callState.remoteStream" (loadedmetadata)="emit({type: 'remote-audio-ready', event: $event})" (canplay)="emit({type: 'remote-audio-ready', event: $event})"></audio>
-    <app-call-surface-frame [collapsible]="isOngoing(callState)" [compact]="!full" [screenSharing]="!!(callState.screenShareStream || callState.remoteScreenStream)" [collapseLabel]="'Minimize call'" [incoming]="callState.phase === 'incoming'" frameClass="call-card" label="Direct audio call" (collapse)="emit({type: 'collapse'})">
+    <app-call-surface-frame [collapsible]="isOngoing(callState)" [compact]="!full" [screenSharing]="!!(callState.screenShareStream || callState.remoteScreenStream)" [collapseLabel]="'Minimize call'" [incoming]="callState.phase === 'incoming'" frameClass="call-card" [label]="callState.video ? 'Direct video call' : 'Direct audio call'" (collapse)="emit({type: 'collapse'})">
         <app-call-profile call-profile *ngIf="profile as directProfile" [profile]="directProfile"></app-call-profile>
         <div call-body class="call-card-content">
             <div class="call-sharing-indicator" *ngIf="callState.screenShareStream || callState.remoteScreenStream" role="status" aria-live="polite">

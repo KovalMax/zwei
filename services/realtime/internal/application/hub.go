@@ -902,6 +902,8 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 			Sequence         int64               `json:"sequence"`
 			AfterSequence    int64               `json:"after_sequence"`
 			CallID           uuid.UUID           `json:"call_id"`
+			Video            json.RawMessage     `json:"video"`
+			SupportsVideo    bool                `json:"supports_video"`
 			RoomID           uuid.UUID           `json:"room_id"`
 			AttemptID        uuid.UUID           `json:"attempt_id"`
 			Generation       int64               `json:"generation"`
@@ -1033,7 +1035,9 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 		if err != nil || !allowed {
 			return &RequestError{RequestID: request.RequestID, Err: errors.New("call rate limit exceeded")}
 		}
-		return h.handleCall(ctx, client, request.RequestID, request.Type, request.Payload.ConversationID, request.Payload.CallID, request.Payload.Signal, supportRef)
+		video := request.Type == "call.start" && string(request.Payload.Video) == "true"
+		includeVideo := request.Type == "call.recover" && request.Payload.SupportsVideo
+		return h.handleCall(ctx, client, request.RequestID, request.Type, request.Payload.ConversationID, request.Payload.CallID, request.Payload.Signal, supportRef, video || includeVideo)
 	}
 	if request.Type == "conversation.read" {
 		limiter, ok := h.coord.(RealtimeRateCoordinator)
@@ -2262,7 +2266,7 @@ func groupParticipantKey(userID uuid.UUID, deviceID string) string {
 	return userID.String() + ":" + deviceID
 }
 
-func (h *Hub) handleCall(ctx context.Context, client Client, requestID, eventType string, conversationID, callID uuid.UUID, signal json.RawMessage, supportRef uuid.UUID) error {
+func (h *Hub) handleCall(ctx context.Context, client Client, requestID, eventType string, conversationID, callID uuid.UUID, signal json.RawMessage, supportRef uuid.UUID, video bool) error {
 	if h.calls == nil || h.presence == nil || h.coord == nil {
 		return &RequestError{RequestID: requestID, Err: ErrCallUnavailable}
 	}
@@ -2296,7 +2300,7 @@ func (h *Hub) handleCall(ctx context.Context, client Client, requestID, eventTyp
 			}()
 		}
 		if err == nil {
-			call, err = h.calls.Start(ctx, Call{ID: uuid.New(), SupportRef: supportRef, ConversationID: conversationID, CallerID: identity.UserID, RecipientID: recipientID, CallerDeviceID: identity.DeviceID, CallerConnectionID: clientConnectionID(client)}, token)
+			call, err = h.calls.Start(ctx, Call{ID: uuid.New(), Video: video, SupportRef: supportRef, ConversationID: conversationID, CallerID: identity.UserID, RecipientID: recipientID, CallerDeviceID: identity.DeviceID, CallerConnectionID: clientConnectionID(client)}, token)
 		}
 		if err == nil {
 			h.publishCall(ctx, CallChange{Type: "started", Call: call})
@@ -2313,6 +2317,7 @@ func (h *Hub) handleCall(ctx context.Context, client Client, requestID, eventTyp
 		if err == nil && call.RecipientID == identity.UserID && call.Status == CallRinging && h.now().Before(call.ExpiresAt) {
 			recovery.Status = CallRecoveryRinging
 			recovery.Call = &CallRecoveryProjection{
+				Video:          video && call.Video,
 				CallID:         call.ID,
 				ConversationID: call.ConversationID,
 				CallerID:       call.CallerID,

@@ -66,7 +66,7 @@ export interface ConversationReconcileEvent {
 export interface CallStartEvent {
     type: 'call.start';
     request_id: string;
-    payload: { conversation_id: string };
+    payload: { conversation_id: string; video?: boolean };
 }
 
 export interface CallControlEvent {
@@ -81,7 +81,7 @@ export interface CallSignalEvent {
     payload: { call_id: string; signal: CallSignal };
 }
 
-export interface CallRecoverEvent { type: 'call.recover'; request_id: string; payload: {call_id: string}; }
+export interface CallRecoverEvent { type: 'call.recover'; request_id: string; payload: {call_id: string; supports_video?: true}; }
 
 export interface GroupCallDiscoverEvent { type: 'group.call.discover'; request_id: string; payload: {conversation_id: string}; }
 export interface GroupCallPrepareStartEvent { type: 'group.call.prepare_start'; request_id: string; payload: {conversation_id: string}; }
@@ -192,6 +192,7 @@ export interface ConversationReconciledSocketEvent {
 }
 
 export interface CallPayload {
+    video?: boolean;
     call_id: string;
     conversation_id: string;
     caller_id: string;
@@ -238,7 +239,7 @@ export interface CallRecoveredSocketEvent {
     version: typeof WEBSOCKET_PROTOCOL_VERSION;
     type: 'call.recovered';
     request_id: string;
-    payload: {status: 'ringing'; call: {call_id: string; conversation_id: string; caller_id: string; status: 'ringing'; expires_at: string}} | {status: 'missed'};
+    payload: {status: 'ringing'; call: {call_id: string; conversation_id: string; caller_id: string; status: 'ringing'; expires_at: string; video?: boolean}} | {status: 'missed'};
 }
 
 export interface GroupCallParticipant { user_id: string; device_id: string; }
@@ -430,7 +431,9 @@ export function isValidCallSocketEvent(event: unknown): event is CallSocketEvent
         if (event.payload.status === 'missed') return exactKeys(event.payload, ['status']);
         if (event.payload.status !== 'ringing' || !isRecord(event.payload.call) || !exactKeys(event.payload, ['status', 'call'])) return false;
         const call = event.payload.call;
-        return call.status === 'ringing' && isUUID(call.call_id) && isUUID(call.conversation_id) && isUUID(call.caller_id) && typeof call.expires_at === 'string' && Number.isFinite(Date.parse(call.expires_at)) && exactKeys(call, ['call_id', 'conversation_id', 'caller_id', 'status', 'expires_at']);
+        const keys = ['call_id', 'conversation_id', 'caller_id', 'status', 'expires_at'];
+        if (typeof call.video === 'boolean') keys.push('video');
+        return call.status === 'ringing' && isUUID(call.call_id) && isUUID(call.conversation_id) && isUUID(call.caller_id) && typeof call.expires_at === 'string' && Number.isFinite(Date.parse(call.expires_at)) && exactKeys(call, keys);
     }
     if (event.type === 'call.accepted') return isAcceptedCallPayload(event.payload);
     return ['call.incoming', 'call.ringing', 'call.declined', 'call.ended'].includes(event.type) && isCallPayload(event.payload);
@@ -542,7 +545,7 @@ export class DataProviderService {
         if ((event.type === 'message.formatted.send' || event.type === 'message.formatted.reply.send') && event.payload.body_format !== 'basic_v1') return false;
         if ((event.type === 'message.send' || event.type === 'message.reply.send') && 'body_format' in event.payload) return false;
         if (event.type === 'call.signal' && (!isRecord(event.payload) || !isIdentifier(event.payload.call_id) || !isValidCallSignal(event.payload.signal))) return false;
-        if (event.type === 'call.recover' && (!exactKeys(event, ['type', 'request_id', 'payload']) || !isUUID(event.request_id) || !isRecord(event.payload) || !exactKeys(event.payload, ['call_id']) || !isUUID(event.payload.call_id))) return false;
+        if (event.type === 'call.recover' && (!exactKeys(event, ['type', 'request_id', 'payload']) || !isUUID(event.request_id) || !isRecord(event.payload) || !exactKeys(event.payload, event.payload.supports_video === true ? ['call_id', 'supports_video'] : ['call_id']) || !isUUID(event.payload.call_id))) return false;
         if (isGroupCallClientType(event.type) && !isValidGroupCallClientEvent(event)) return false;
         const socket = this.socket;
         if (!socket || !this.socketReady) {

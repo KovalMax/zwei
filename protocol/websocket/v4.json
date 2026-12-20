@@ -2,6 +2,12 @@
   "version": 4,
   "status": "current",
   "compatibility": {"route": "/ws/v4"},
+  "optionalFields": {
+    "call.start": {"payload.video": "boolean; only true requests video"},
+    "call.incoming": {"payload.video": "boolean; absent means audio"},
+    "call.recover": {"payload.supports_video": "boolean; opt in to video intent in the recovered projection"},
+    "call.recovered": {"payload.call.video": "boolean; only for opted-in callers recovering a ringing video invitation"}
+  },
   "clientEvents": {
     "message.send": ["request_id", "payload.conversation_id", "payload.client_message_id", "payload.body", "payload.content_type"],
     "message.reply.send": ["request_id", "payload.conversation_id", "payload.client_message_id", "payload.body", "payload.content_type", "payload.reply_to_message_id"],
