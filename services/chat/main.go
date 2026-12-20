@@ -47,6 +47,16 @@ func main() {
 		panic(err)
 	}
 	conversations := postgres.NewConversationRepository(db, encryptionSecret)
+	journal, err := redisinfra.NewCallJournal(getenv("REDIS_URL", "redis://redis:6379/0"))
+	if err != nil {
+		panic(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		journal.Run(ctx, conversations)
+	}()
+	defer func() { cancel(); <-done }()
 	archive := application.NewArchive(conversations)
 	handler := httptransport.NewHandler(messaging.NewSender(db, encryptionSecret), sharedauth.NewSessionValidator(db, []byte(secret)), conversations, postgres.NewHistoryRepository(db, encryptionSecret), application.NewGroups(conversations), archive, limiter)
 	mux := runtime.NewHealthHandler("chat")

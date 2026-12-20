@@ -43,6 +43,8 @@ func NewHandler(sender *messaging.Sender, sessions *sharedauth.SessionValidator,
 }
 
 func (h *Handler) Register(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/chat/calls", h.calls)
+	mux.HandleFunc("POST /api/chat/calls/acknowledge", h.calls)
 	mux.HandleFunc("POST /api/chat/conversations", h.createConversation)
 	mux.HandleFunc("GET /api/chat/conversations", h.listConversations)
 	mux.HandleFunc("PUT /api/chat/conversations/{id}/archive", h.archiveConversation)

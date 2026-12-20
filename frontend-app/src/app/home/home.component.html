@@ -1,10 +1,10 @@
 <section class="workspace" [class.video-stage]="videoStage" [class.stage-messages]="showingStageMessages" [class.inbox-collapsed]="videoStage && inboxCollapsed" [class.conversation-open]="selectedConversation || isCreatingGroup || (groupRefreshStatusVisible() && showDepartedGroupStatus)" aria-label="Chat workspace">
-    <app-workspace-navigation [section]="section" [minimized]="isCallMinimized() || !!(groupCall?.isOngoing && groupCallMinimized)"
+    <app-workspace-navigation [section]="section" [pending]="callHistory?.pending() ?? 0" [minimized]="isCallMinimized() || !!(groupCall?.isOngoing && groupCallMinimized)"
         (navigate)="changeSection($event)" (resume)="isCallMinimized() ? restoreCall() : restoreGroupCall()"></app-workspace-navigation>
     <aside class="conversation-rail" [attr.data-section]="section">
         <div class="rail-heading" *ngIf="section !== 'me'">
-            <h1 aria-live="polite">{{ section === 'people' ? 'People' : archiveMode === 'active' ? 'Chats' : 'Archived' }}</h1>
-            <button type="button" class="new-group-button" (click)="openGroupCreation()" aria-label="Create group">New group</button>
+            <h1 aria-live="polite">{{ section === 'calls' ? 'Calls' : section === 'people' ? 'People' : archiveMode === 'active' ? 'Chats' : 'Archived' }}</h1>
+            <button *ngIf="section !== 'calls'" type="button" class="new-group-button" (click)="openGroupCreation()" aria-label="Create group">New group</button>
         </div>
         <app-notice *ngIf="departedGroupRefreshFailed && !showDepartedGroupStatus" kind="error" [message]="(groupMembershipRefreshError || 'Could not refresh group membership.') + ' The group is hidden until access is verified.'" actionLabel="Refresh chats" (action)="refreshChats()"></app-notice>
         <app-minimized-call-banner *ngIf="isCallMinimized() && !selectedConversation" variant="rail" [title]="'Call with ' + callDisplayName()" [detail]="callDurationLabel()" [restoreLabel]="'Return to call with ' + callDisplayName()" [endLabel]="'End ongoing call'" [supportReference]="call.state.supportRef || ''" [sharing]="!!(call.state.screenShareStream || call.state.remoteScreenStream)" [cameraOn]="!!call.state.cameraStream" (restore)="restoreCall()" (end)="call.end()"></app-minimized-call-banner>
@@ -17,7 +17,40 @@
 
         <app-profile *ngIf="profileOpened" [hidden]="section !== 'me'" [embedded]="true"
             (back)="changeSection('chats')" (profileChanged)="profile = $event"></app-profile>
-        @if (section !== 'me') {
+        @if (section === 'calls' && callHistory) {
+            @let recent = callHistory.recent;
+            <section class="past-calls" aria-label="Recent calls">
+                @if (recent.failed()) {
+                    <app-notice kind="error" message="Could not load calls." actionLabel="Retry" (action)="recent.load()"></app-notice>
+                }
+                @if (callHistory.unavailable()) {
+                    <app-notice kind="error" message="This conversation is unavailable." actionLabel="Refresh" (action)="recent.load()"></app-notice>
+                }
+                @if (callHistory.ackFailed()) {
+                    <app-notice kind="error" message="Could not clear missed calls." actionLabel="Retry" (action)="callHistory.open(recent, 'all')"></app-notice>
+                }
+                @for (row of recent.items(); track row.id) {
+                    <article class="past-call" [class.missed]="row.missed">
+                        <button type="button" class="past-detail" (click)="openPastCall(row)">
+                            <strong>{{ row.name }}</strong>
+                            <span>{{ row.label }}</span>
+                            <time [attr.datetime]="row.started">{{ row.started | date:'MMM d, y · HH:mm' }}</time>
+                        </button>
+                        <button type="button" [disabled]="callEntryDisabled" [attr.aria-label]="'Video call ' + row.name" (click)="openPastCall(row, true)"><zwei-icon name="videocam"></zwei-icon></button>
+                        <button type="button" [disabled]="callEntryDisabled" [attr.aria-label]="'Audio call ' + row.name" (click)="openPastCall(row, false)"><zwei-icon name="call"></zwei-icon></button>
+                    </article>
+                } @empty {
+                    @if (recent.loading()) {
+                        <p role="status"><app-loading-spinner></app-loading-spinner> Loading calls…</p>
+                    } @else if (!recent.failed()) {
+                        <p class="past-empty"><zwei-icon name="call"></zwei-icon>No calls yet</p>
+                    }
+                }
+                @if (recent.next()) {
+                    <button mat-stroked-button type="button" [disabled]="recent.loading()" (click)="recent.load(true)">Older calls</button>
+                }
+            </section>
+        } @else if (section !== 'me') {
         <mat-form-field class="search-field" appearance="outline">
             <mat-label>Search people</mat-label>
             <zwei-icon matPrefix name="search"></zwei-icon>
@@ -211,8 +244,21 @@
                 <zwei-icon *ngIf="isHistoryLoading" name="hourglass_top"></zwei-icon>{{ isHistoryLoading ? 'Loading…' : 'Load older messages' }}
             </button>
             <p class="history-loading-state" *ngIf="isHistoryLoading && !messages.length && !historyPullRefreshing" role="status" aria-live="polite"><app-loading-spinner aria-hidden="true"></app-loading-spinner>Loading messages…</p>
-            <div class="message-list" *ngIf="visibleMessages.length; else emptyMessages">
-                <ng-container *ngFor="let message of visibleMessages; trackBy: trackMessage">
+            @if (callHistory?.thread; as thread) {
+                @if (thread.next()) {
+                    <button type="button" mat-stroked-button [disabled]="thread.loading()" (click)="thread.load(true)">Older calls</button>
+                }
+                @if (thread.failed()) {
+                    <app-notice kind="error" message="Could not load call history." actionLabel="Retry" (action)="thread.load()"></app-notice>
+                }
+            }
+            @let entries = timeline;
+            <div class="message-list" *ngIf="entries.length; else emptyMessages">
+                @for (entry of entries; track entry.key) {
+                @if (entry.call; as row) {
+                    <div class="past-event" [class.missed]="row.missed"><zwei-icon name="call"></zwei-icon>{{ row.label }} · {{ row.started | date:'MMM d, HH:mm' }}</div>
+                }
+                @if (entry.message; as message) {
                 <div class="unread-divider" *ngIf="message.id === unreadMessageID" role="separator" aria-label="New messages">New messages</div>
                 <article class="message-bubble" [id]="'message-' + message.id" [class.message-highlight]="highlightedMessageID === message.id" [class.message-own]="message.kind !== 'system' && isOwnMessage(message)" [class.message-system]="message.kind === 'system'" [class.message-giphy]="isGiphyMessage(message)" [class.message-pending]="message.pending">
                     <div class="message-heading" *ngIf="message.kind !== 'system'">
@@ -237,7 +283,8 @@
                     </ng-template>
                     <div class="message-meta"><time [attr.datetime]="message.createdAt" [attr.title]="messageDateTimeLabel(message)">{{ messageDateLabel(message) }} · {{ message.createdAt | date:'shortTime' }}</time><span class="message-read" *ngIf="isLatestReadMessage(message)" role="img" [attr.aria-label]="readReceiptLabel(message)"><zwei-icon name="done_all"></zwei-icon></span></div><span class="message-pending-label" *ngIf="message.pending">Sending…</span><span class="message-pending-label" *ngIf="!message.pending && message.uncertain">Delivery uncertain</span>
                 </article>
-                </ng-container>
+                }
+                }
             </div>
             <ng-template #emptyMessages><div class="empty-messages" *ngIf="!isHistoryLoading && !historyLoadError"><zwei-icon name="mark_chat_unread"></zwei-icon><p>{{ onlyLegacyStickersHidden ? 'Sticker messages are no longer shown.' : 'No messages yet.' }}</p></div></ng-template>
         </section>
