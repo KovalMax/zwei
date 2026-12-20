@@ -24,8 +24,9 @@ type repositoryFake struct {
 	completed, retried  int
 	deleted             []uuid.UUID
 	deletedFingerprints [][]byte
-	purgedBatchSize     int
-	purgeErr            error
+	recordErr           error
+	recorded            [][]byte
+	resolved            []uuid.UUID
 }
 
 func (r *repositoryFake) Claim(context.Context, int) ([]Intent, error) {
@@ -36,20 +37,42 @@ func (r *repositoryFake) Claim(context.Context, int) ([]Intent, error) {
 	}
 	return []Intent{r.event}, nil
 }
-func (r *repositoryFake) PurgeProcessed(_ context.Context, limit int) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.purgedBatchSize = limit
-	return r.purgeErr
-}
-func (r *repositoryFake) Resolve(_ context.Context, event Intent) (string, []Subscription, bool, error) {
+func (r *repositoryFake) Targets(_ context.Context, event Intent) ([]Target, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	eligible := r.eligible
 	if value, ok := r.eligibility[event.ID]; ok {
 		eligible = value
 	}
-	return r.name, r.subscriptions, eligible, r.resolvedErr
+	targets := make([]Target, 0, len(r.subscriptions))
+	for _, subscription := range r.subscriptions {
+		targets = append(targets, Target{SubscriptionID: subscription.ID, Fingerprint: subscription.Fingerprint})
+	}
+	return targets, eligible, r.resolvedErr
+}
+func (r *repositoryFake) ResolveTarget(_ context.Context, event Intent, id uuid.UUID) (Attempt, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.resolved = append(r.resolved, id)
+	eligible := r.eligible
+	if value, ok := r.eligibility[event.ID]; ok {
+		eligible = value
+	}
+	for _, subscription := range r.subscriptions {
+		if subscription.ID == id {
+			return Attempt{SenderName: r.name, Eligible: eligible, Found: true, Subscription: subscription}, nil
+		}
+	}
+	return Attempt{Eligible: eligible}, nil
+}
+func (r *repositoryFake) RecordAccepted(_ context.Context, _ Intent, fingerprint []byte) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.recordErr != nil {
+		return r.recordErr
+	}
+	r.recorded = append(r.recorded, fingerprint)
+	return nil
 }
 func (r *repositoryFake) DeleteSubscription(_ context.Context, id uuid.UUID, fingerprint []byte) error {
 	r.mu.Lock()
@@ -64,9 +87,10 @@ func (r *repositoryFake) Complete(context.Context, Intent) error {
 	r.mu.Unlock()
 	return nil
 }
-func (r *repositoryFake) Retry(context.Context, Intent) error {
+func (r *repositoryFake) Retry(_ context.Context, event Intent) error {
 	r.mu.Lock()
 	r.retried++
+	r.event.AcceptedEndpoints = event.AcceptedEndpoints
 	r.mu.Unlock()
 	return nil
 }
@@ -154,52 +178,68 @@ func TestDispatcherSendsPrivatePayloadToEverySubscription(t *testing.T) {
 	}
 }
 
-func TestDispatcherHonorsCancellationBeforeMaintenance(t *testing.T) {
-	repo := &repositoryFake{}
+func TestDispatcherHonorsCancellationWithoutSending(t *testing.T) {
+	repo := &repositoryFake{eligible: true, subscriptions: []Subscription{{ID: uuid.New()}}}
+	sender := &senderFake{}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := New(repo, presenceFake{}, &senderFake{}).Process(ctx, 1); !errors.Is(err, context.Canceled) {
+	if err := New(repo, presenceFake{}, sender).Process(ctx, 1); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Process error = %v, want context cancellation", err)
 	}
-	if repo.purgedBatchSize != 0 {
-		t.Fatalf("purge batch size = %d, want cleanup skipped after cancellation", repo.purgedBatchSize)
+	if len(sender.payloads) != 0 || repo.completed != 0 || repo.retried != 0 {
+		t.Fatalf("canceled Process sent or settled work: sends=%d complete=%d retry=%d", len(sender.payloads), repo.completed, repo.retried)
 	}
 }
 
-func TestDispatcherProcessesEligibleIntentBeforeReturningPurgeFailure(t *testing.T) {
-	wantErr := errors.New("purge failed")
-	recipient := uuid.New()
-	repo := &repositoryFake{event: Intent{MessageID: uuid.New(), ConversationID: uuid.New(), RecipientID: recipient},
-		name: "Sender", eligible: true, subscriptions: []Subscription{{ID: uuid.New()}}, purgeErr: wantErr}
-	sender := &senderFake{}
-	err := New(repo, presenceFake{online: map[uuid.UUID]bool{}}, sender).Process(context.Background(), 1)
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("Process error = %v, want %v", err, wantErr)
+func TestDispatcherSkipsAcceptedEndpointsOnRetry(t *testing.T) {
+	first, second := uuid.New(), uuid.New()
+	repo := &repositoryFake{eligible: true, subscriptions: []Subscription{
+		{ID: first, Fingerprint: []byte("first")}, {ID: second, Fingerprint: []byte("second")},
+	}}
+	sender := &senderFake{statuses: []int{201, 503}}
+	dispatcher := New(repo, presenceFake{}, sender)
+	var diagnostic *DiagnosticError
+	if err := dispatcher.Process(t.Context(), 1); !errors.As(err, &diagnostic) || diagnostic.HTTPStatus != 503 {
+		t.Fatalf("first Process error = %v, want provider status 503", err)
 	}
-	if len(sender.payloads) != 1 || repo.completed != 1 {
-		t.Fatalf("purge failure blocked work: sends=%d completed=%d", len(sender.payloads), repo.completed)
+	if len(repo.recorded) != 1 || string(repo.recorded[0]) != "first" || repo.retried != 1 {
+		t.Fatalf("accepted endpoints=%q retries=%d, want first endpoint recorded and retry scheduled", repo.recorded, repo.retried)
 	}
-}
-
-func TestDispatcherPurgesWhenClaimReturnsNoWork(t *testing.T) {
-	repo := &repositoryFake{events: []Intent{}}
-	if err := New(repo, presenceFake{}, &senderFake{}).Process(context.Background(), 1); err != nil {
+	if err := dispatcher.Process(t.Context(), 1); err != nil {
 		t.Fatal(err)
 	}
-	if repo.purgedBatchSize != 100 {
-		t.Fatalf("purge batch size = %d, want 100", repo.purgedBatchSize)
+	if len(repo.resolved) != 3 || repo.resolved[0] != first || repo.resolved[1] != second || repo.resolved[2] != second || repo.completed != 1 {
+		t.Fatalf("targeted reads=%v completes=%d, want first, second, second and one completion", repo.resolved, repo.completed)
 	}
 }
 
-func TestDispatcherProcessingFailureTakesPrecedenceOverPurgeFailure(t *testing.T) {
-	recipient := uuid.New()
-	repo := &repositoryFake{event: Intent{RecipientID: recipient}, eligible: true,
-		subscriptions: []Subscription{{ID: uuid.New()}}, purgeErr: errors.New("purge failed")}
-	sender := &senderFake{statuses: []int{503}, errs: []error{nil}}
-	err := New(repo, presenceFake{online: map[uuid.UUID]bool{}}, sender).Process(context.Background(), 1)
-	var diagnostic *DiagnosticError
-	if !errors.As(err, &diagnostic) || diagnostic.Reason != "provider_failed" {
-		t.Fatalf("Process error = %v, want processing failure to take precedence", err)
+func TestDispatcherStopsSendingWhenAcceptanceWriteFails(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		reason  string
+		retries int
+	}{
+		{name: "transient", err: errors.New("database unavailable"), reason: "internal", retries: 1},
+		{name: "claim lost", err: ErrClaimLost, reason: "claim_lost"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &repositoryFake{eligible: true, recordErr: tc.err, subscriptions: []Subscription{
+				{ID: uuid.New(), Fingerprint: []byte("first")}, {ID: uuid.New(), Fingerprint: []byte("second")},
+			}}
+			sender := &senderFake{}
+			err := New(repo, presenceFake{}, sender).Process(t.Context(), 1)
+			var diagnostic *DiagnosticError
+			if !errors.As(err, &diagnostic) || diagnostic.Reason != tc.reason {
+				t.Fatalf("Process error = %v, want %s", err, tc.reason)
+			}
+			if len(sender.payloads) != 1 || repo.completed != 0 || repo.retried != tc.retries {
+				t.Fatalf("sends=%d complete=%d retry=%d, want one send and %d retries", len(sender.payloads), repo.completed, repo.retried, tc.retries)
+			}
+			if tc.retries == 1 && (len(repo.event.AcceptedEndpoints) != 1 || string(repo.event.AcceptedEndpoints[0]) != "first") {
+				t.Fatalf("accepted endpoints=%q, want first acceptance carried into retry", repo.event.AcceptedEndpoints)
+			}
+		})
 	}
 }
 
