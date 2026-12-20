@@ -25,18 +25,19 @@ var (
 
 // Call is ephemeral shared signaling state. It is deliberately not a persisted domain aggregate.
 type Call struct {
-	Video                bool      `json:"video,omitempty"`
-	ID                   uuid.UUID `json:"call_id"`
-	SupportRef           uuid.UUID `json:"support_ref,omitzero"`
-	ConversationID       uuid.UUID `json:"conversation_id"`
-	CallerID             uuid.UUID `json:"caller_id"`
-	RecipientID          uuid.UUID `json:"recipient_id"`
-	CallerDeviceID       string    `json:"caller_device_id"`
-	AcceptedDeviceID     string    `json:"accepted_device_id,omitempty"`
-	CallerConnectionID   string    `json:"-"`
-	AcceptedConnectionID string    `json:"-"`
-	Status               string    `json:"status"`
-	ExpiresAt            time.Time `json:"expires_at"`
+	Audience             *InvitationAudience `json:"-"`
+	Video                bool                `json:"video,omitempty"`
+	ID                   uuid.UUID           `json:"call_id"`
+	SupportRef           uuid.UUID           `json:"support_ref,omitzero"`
+	ConversationID       uuid.UUID           `json:"conversation_id"`
+	CallerID             uuid.UUID           `json:"caller_id"`
+	RecipientID          uuid.UUID           `json:"recipient_id"`
+	CallerDeviceID       string              `json:"caller_device_id"`
+	AcceptedDeviceID     string              `json:"accepted_device_id,omitempty"`
+	CallerConnectionID   string              `json:"-"`
+	AcceptedConnectionID string              `json:"-"`
+	Status               string              `json:"status"`
+	ExpiresAt            time.Time           `json:"expires_at"`
 }
 
 // CallRecovery is a notification-click projection. A missed result intentionally
