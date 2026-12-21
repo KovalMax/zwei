@@ -4,9 +4,18 @@ import {expect, Page, request} from '@playwright/test';
 // Fixture authentication must not alter the browser's cookie jar or its
 // account chooser. Each API-only login owns an isolated cookie context.
 export async function fixtureToken(base: string, email: string, password: string, deviceName: string): Promise<{access_token: string; token_type: string}> {
+  return issueFixtureSession(base, email, password, deviceName);
+}
+
+export async function registerFixtureAccount(base: string, email: string, password: string, displayName: string, code: string): Promise<void> {
+  await issueFixtureSession(base, email, password, 'Fixture registration', {display_name: displayName, invitation_code: code});
+}
+
+async function issueFixtureSession(base: string, email: string, password: string, deviceName: string,
+  invitation?: {display_name: string; invitation_code: string}): Promise<{access_token: string; token_type: string}> {
   const api = await request.newContext({ignoreHTTPSErrors: true});
   try {
-    const endpoint = `${base}/api/auth/v3`;
+    const endpoint = `${invitation ? 'https://auth.localhost' : base}/api/auth/v3`;
     const headers = {Origin: base};
     const bootstrapId = crypto.randomUUID();
     const domain = Buffer.from('zwei/browser-cookie-bootstrap\0');
@@ -15,28 +24,39 @@ export async function fixtureToken(base: string, email: string, password: string
     const scopeHex = scopeBytes.toString('hex');
     const scopeId = `${scopeHex.slice(0, 8)}-${scopeHex.slice(8, 12)}-${scopeHex.slice(12, 16)}-${scopeHex.slice(16, 20)}-${scopeHex.slice(20)}`;
     const bootstrap = await api.post(`${endpoint}/cookies/bootstrap`, {headers, data: {bootstrap_id: bootstrapId}});
-    expect(bootstrap.status()).toBe(200);
-    expect((await bootstrap.json() as {scope_id: string}).scope_id).toBe(scopeId);
+    checkFixtureStatus(bootstrap.status(), 200);
+    expect((await bootstrap.json() as {scope_id: string}).scope_id === scopeId).toBe(true);
     const confirmed = await api.post(`${endpoint}/cookies/confirm`, {headers, data: {scope_id: scopeId}});
-    expect(confirmed.status()).toBe(204);
+    checkFixtureStatus(confirmed.status(), 204);
 
     const requestId = crypto.randomUUID();
     const browserId = crypto.randomUUID();
     const generation = crypto.randomUUID();
     const selectors = {scope_id: scopeId, request_id: requestId, browser_id: browserId, generation};
     const reserved = await api.post(`${endpoint}/cookies/reserve`, {
-      headers, data: {...selectors, purpose: 'password'},
+      headers, data: {...selectors, purpose: invitation ? 'invitation' : 'password'},
     });
-    expect(reserved.status()).toBe(201);
-    const response = await api.post(`${endpoint}/login`, {
-      headers, data: {...selectors, email, password, device_id: `e2e-${crypto.randomUUID()}`, device_name: deviceName},
+    checkFixtureStatus(reserved.status(), 201);
+    const response = await api.post(`${endpoint}/${invitation ? 'register/invitation' : 'login'}`, {
+      headers, data: {...selectors, email, password, ...invitation, device_id: `e2e-${crypto.randomUUID()}`, device_name: deviceName},
     });
-    const responseBody = await response.text();
-    expect(response.status(), responseBody).toBe(200);
-    return JSON.parse(responseBody) as {access_token: string; token_type: string};
+    checkFixtureStatus(response.status(), 200);
+    const {access_token, token_type} = await response.json() as {access_token: unknown; token_type: unknown};
+    if (typeof access_token !== 'string' || typeof token_type !== 'string') throw new Error();
+    return {access_token, token_type};
+  } catch (error) {
+    // Transport errors can contain headers; JSON parse errors can quote the body.
+    if (error instanceof FixtureStatusError) throw error;
+    throw new Error('Fixture session setup failed');
   } finally {
     await api.dispose();
   }
+}
+
+class FixtureStatusError extends Error {}
+
+function checkFixtureStatus(status: number, expected: number): void {
+  if (status !== expected) throw new FixtureStatusError(`Fixture authentication failed: HTTP ${status}`);
 }
 
 // Subscribe before navigation; restore can finish before goto/reload resolves.

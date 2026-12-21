@@ -211,7 +211,11 @@ export class BrowserV3AuthFacade implements OnDestroy {
         this.mustSignIn = false;
         this.restoreFailure = null;
         this.ownedBinding = session.binding;
-        const token = {...session.token, expires_in: Date.now() + session.token.expires_in * 1000};
+        // The server issues whole-second JWTs before the response reaches us.
+        // Give both the interceptor and restore() the same early renewal deadline.
+        const lifetimeMs = session.token.expires_in * 1000;
+        const renewalLeadMs = Math.min(5_000, lifetimeMs / 10);
+        const token = {...session.token, expires_in: Date.now() + lifetimeMs - renewalLeadMs};
         if (explicit) this.accepted.next();
         this.token.next(token);
         return token;

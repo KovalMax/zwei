@@ -2613,9 +2613,13 @@ test('direct video waits for disclosed acceptance before recipient capture', asy
   }
 });
 
-const lifecycleTest = test.extend({trace: 'off'});
-lifecycleTest('ten connected calls release media in the same document', async ({browser}, testInfo) => {
-    test.setTimeout(240_000);
+const lifecycleTest = test.extend({trace: 'off', screenshot: 'off'});
+// make e2e-one SPEC=tests/chat-flow.spec.ts TEST=extended-lifecycle
+const extendedProfile = process.env.ZWEI_EXTENDED_LIFECYCLE === '1';
+for (const extended of [false, true]) {
+  lifecycleTest(extended ? 'extended-lifecycle' : 'ten connected calls release media in the same document', async ({browser}, testInfo) => {
+    lifecycleTest.skip(extended && !extendedProfile, 'Explicit profiling run only');
+    test.setTimeout(extended ? 720_000 : 240_000);
     const emails = [uniqueEmail('cycle-a'), uniqueEmail('cycle-b')];
     const pages = await Promise.all(emails.map(() => browser.newPage({viewport: {width: 1440, height: 900}})));
     try {
@@ -2629,11 +2633,27 @@ lifecycleTest('ten connected calls release media in the same document', async ({
         await page.locator('.search-result').filter({hasText: peer}).click();
         await expect(page.getByPlaceholder('Write a message…')).toBeEnabled();
       }
-      await profileDirectCalls(pages, testInfo);
+      await profileDirectCalls(pages, testInfo, extended ? {
+        expectCameraFrame,
+        async switchAccount(index) {
+          const page = pages[0];
+          await page.getByRole('button', {name: 'Account menu'}).click();
+          await page.getByRole('menuitem', {name: 'Sign out'}).click();
+          await expect(page).toHaveURL(/\/login$/);
+          await login(page, emails[index % 2]);
+          await waitForPresenceReady(page);
+          await page.getByRole('button', {name: 'Account menu'}).click();
+          await page.getByRole('menuitem', {name: 'Profile'}).click();
+          await expect(page.getByText(emails[index % 2], {exact: true}).first()).toBeVisible();
+          await page.getByRole('link', {name: 'Back to chats'}).click();
+          await waitForPresenceReady(page);
+        },
+      } : undefined);
     } finally {
       await Promise.all(pages.map(page => page.close()));
     }
-});
+  });
+}
 
 test('direct call offers and answers connect in the browser UI', async ({browser}, testInfo) => {
   test.setTimeout(180_000);
@@ -9230,6 +9250,95 @@ test('hands a three-person group call from A to B to C and lets C leave and rejo
     for (const page of [a, b, c]) await expect(page.getByText('Group call unavailable: user is already in a call')).toHaveCount(0);
   } finally {
     await Promise.allSettled(contexts.map(context => context.close()));
+  }
+});
+
+test('ringing group call keeps quality accessible during manual support copy', async ({browser}, info) => {
+  test.setTimeout(60_000);
+  const owner = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const member = await browser.newPage();
+  const email = uniqueEmail('quality-owner');
+  const peer = uniqueEmail('quality-member');
+  try {
+    await register(owner, email, 'Quality owner');
+    await register(member, peer, 'Quality member');
+    const token = await authenticatedToken(owner.context(), email, 'quality-owner');
+    const memberID = await userID(owner.context(), token, peer);
+    const created = await owner.request.post(`${chatBase}/api/chat/groups`, {
+      headers: {Authorization: `${token.token_type} ${token.access_token}`},
+      data: {name: 'Quality access', member_ids: [memberID]},
+    });
+    expect(created.status()).toBe(201);
+    await reloadSession(owner);
+    await owner.locator('.person-option').filter({hasText: 'Quality access'}).click();
+    await owner.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+      configurable: true, value: {writeText: async () => { throw new Error('clipboard denied'); }},
+    }));
+    await owner.getByRole('button', {name: 'Join or start group audio call'}).click();
+    const quality = owner.locator('.group-call-devices .call-quality-trigger');
+    const manual = owner.getByLabel('Support reference, select and copy manually', {exact: true});
+    for (const theme of ['dark', 'light'] as const) {
+      await setTheme(owner, theme);
+      for (const [width, height] of [[390, 640], [320, 640], [844, 390], [390, 844], [1024, 768], [1440, 900], [2560, 1440]]) {
+        await owner.setViewportSize({width, height});
+        await owner.locator('.group-call-support').getByRole('button', {name: 'Copy support reference'}).click();
+        await expect(manual).toBeVisible();
+        await owner.locator('.group-call-content').evaluate(content => content.scrollTop = content.scrollHeight);
+        await quality.focus();
+        const bounds = await quality.evaluate(element => {
+          const box = element.getBoundingClientRect();
+          const content = element.closest('.group-call-content')?.getBoundingClientRect();
+          const footer = document.querySelector('.zwei-call-frame-footer')?.getBoundingClientRect();
+          if (!content || !footer) throw new Error('Missing call boundaries');
+          return {top: box.top, bottom: box.bottom, start: Math.max(0, content.top),
+            end: Math.min(content.bottom, footer.left < box.right ? footer.top : innerHeight, innerHeight),
+            overflow: document.documentElement.scrollWidth - innerWidth};
+        });
+        await owner.screenshot({path: info.outputPath(`quality-${theme}-${width}x${height}.png`)});
+        await expect(owner.locator('.group-invitation-status')).toBeInViewport({ratio: 1});
+        expect(bounds.overflow).toBeLessThanOrEqual(1);
+        expect(bounds.top, JSON.stringify(bounds)).toBeGreaterThanOrEqual(bounds.start - 1);
+        expect(bounds.bottom, JSON.stringify(bounds)).toBeLessThanOrEqual(bounds.end + 1);
+        await expect(manual).toBeInViewport({ratio: 1});
+        await expect(owner.getByRole('button', {name: 'Leave call'})).toBeInViewport({ratio: 1});
+        await quality.press('Enter');
+        await expect(quality).toHaveAttribute('aria-expanded', 'true');
+        await expect(owner.locator('.call-quality-listbox')).toBeInViewport({ratio: 1});
+        await expect(quality).toBeInViewport({ratio: 1});
+        await owner.screenshot({path: info.outputPath(`picker-${theme}-${width}x${height}.png`)});
+        const layout = await quality.evaluate(trigger => {
+          const box = (selector: string) => {
+            const node = document.querySelector(selector);
+            if (!node) throw new Error(`Missing ${selector}`);
+            return node.getBoundingClientRect();
+          };
+          const picker = box('.cdk-overlay-pane.call-group-quality-picker');
+          const card = box('.group-call-card');
+          const copy = box('.group-call-support button');
+          const label = box('.group-call-devices .call-quality-control > span');
+          const content = box('.group-call-content');
+          const value = trigger.querySelector('.call-quality-value');
+          if (!value) throw new Error('Missing selected quality');
+          return {
+            cardInset: Math.min(picker.left - card.left, card.right - picker.right,
+              picker.top - card.top, card.bottom - picker.bottom),
+            copyGap: Math.max(copy.top - picker.bottom, copy.left - picker.right,
+              picker.left - copy.right, picker.top - copy.bottom),
+            labelInset: Math.min(label.top - content.top, content.bottom - label.bottom),
+            valueOverflow: Math.max(value.scrollWidth - value.clientWidth, value.scrollHeight - value.clientHeight),
+          };
+        });
+        const context = `${theme} ${width}x${height}: ${JSON.stringify(layout)}`;
+        expect.soft(layout.cardInset, context).toBeGreaterThanOrEqual(0);
+        expect.soft(layout.copyGap, context).toBeGreaterThanOrEqual(1);
+        expect.soft(layout.labelInset, context).toBeGreaterThanOrEqual(0);
+        expect.soft(layout.valueOverflow, context).toBe(0);
+        await owner.keyboard.press('Escape');
+        await expect(quality).toBeFocused();
+      }
+    }
+  } finally {
+    await Promise.all([owner.close(), member.close()]);
   }
 });
 
