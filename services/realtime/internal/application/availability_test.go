@@ -73,12 +73,11 @@ func (a recentActivity) ActiveUsers(context.Context, []uuid.UUID) (map[uuid.UUID
 
 func TestEffectiveAvailabilityHonorsManualIntent(t *testing.T) {
 	hidden, away, quiet, idle, active := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
-	h := &Hub{
-		presence: manualAvailability{states: map[uuid.UUID]string{
-			hidden: "invisible", away: "away", quiet: "dnd", idle: "online", active: "online",
-		}},
-		coord: recentActivity{active: map[uuid.UUID]bool{active: true, hidden: true, away: true}},
-	}
+	presence := manualAvailability{states: map[uuid.UUID]string{
+		hidden: "invisible", away: "away", quiet: "dnd", idle: "online", active: "online",
+	}}
+	coord := recentActivity{active: map[uuid.UUID]bool{active: true, hidden: true, away: true}}
+	h := NewHub(nil, presence, coord, nil, nil, nil, nil)
 	online := map[uuid.UUID]bool{hidden: true, away: true, quiet: true, idle: true, active: true}
 	states, err := h.projectPresence(t.Context(), online)
 	if err != nil || len(online) != 4 || online[hidden] || len(states) != 3 ||

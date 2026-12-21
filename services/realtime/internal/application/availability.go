@@ -17,8 +17,8 @@ type activityTracker interface {
 // Connection edges must not reveal Invisible users, even after their last
 // lease disappears. Authoritative refresh snapshots clear prior visibility.
 func (h *Hub) visibleDisconnect(ctx context.Context, id uuid.UUID) bool {
-	reader, ok := h.presence.(availabilityReader)
-	if !ok {
+	reader := h.availability
+	if reader == nil {
 		return true
 	}
 	states, err := reader.Availability(ctx, []uuid.UUID{id})
@@ -32,8 +32,8 @@ func (h *Hub) visibleDisconnect(ctx context.Context, id uuid.UUID) bool {
 // Keep real connection state for admission and delivery. Visibility is
 // applied only to the per-recipient projection, after peer authorization.
 func (h *Hub) projectPresence(ctx context.Context, online map[uuid.UUID]bool) (map[uuid.UUID]string, error) {
-	reader, ok := h.presence.(availabilityReader)
-	if !ok {
+	reader := h.availability
+	if reader == nil {
 		return nil, nil
 	}
 	var ids []uuid.UUID
@@ -50,7 +50,7 @@ func (h *Hub) projectPresence(ctx context.Context, online map[uuid.UUID]bool) (m
 		return nil, err
 	}
 	var active map[uuid.UUID]bool
-	if tracker, ok := h.coord.(activityTracker); ok {
+	if tracker := h.activity; tracker != nil {
 		active, err = tracker.ActiveUsers(ctx, ids)
 		if err != nil {
 			return nil, err

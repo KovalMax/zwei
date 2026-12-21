@@ -177,6 +177,20 @@ describe('CallFacade', () => {
         expect(connections[0].configuration.iceServers).toEqual([{ urls: ['turn:turn.example.test:3478'], username: 'user', credential: 'credential' }]);
     });
 
+    it('keeps unlabeled audio devices selectable and excludes cameras', async () => {
+        (navigator.mediaDevices.enumerateDevices as Mock).mockResolvedValue([
+            {kind: 'audioinput', deviceId: 'mic', label: ''},
+            {kind: 'videoinput', deviceId: 'camera', label: ''},
+            {kind: 'audiooutput', deviceId: 'out', label: ''},
+        ]);
+        events.next(incoming());
+        facade.accept();
+        events.next(accepted());
+        await flush();
+        expect(facade.inputDevices).toEqual([{deviceID: 'mic', label: 'Microphone'}]);
+        expect(facade.outputDevices).toEqual([{deviceID: 'out', label: 'Speaker'}]);
+    });
+
     it('lists audio devices and replaces the active microphone track', async () => {
         events.next(incoming());
         facade.accept();

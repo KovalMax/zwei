@@ -108,6 +108,10 @@ type TypingCoordinator interface {
 	PublishTyping(context.Context, uuid.UUID, uuid.UUID, bool) error
 }
 
+type MessageSender interface {
+	Send(context.Context, messaging.SendRequest) (messaging.Message, bool, error)
+}
+
 type MessageCoordinator interface {
 	PublishMessage(context.Context, messaging.Message) error
 }
@@ -116,8 +120,6 @@ type ReadCoordinator interface {
 	PublishRead(context.Context, uuid.UUID, []uuid.UUID, uuid.UUID, int64, int64) error
 }
 
-// ReadRecipientResolver authorizes a reader and returns every peer eligible
-// to receive that conversation's read cursor event.
 type MessageRateCoordinator interface {
 	AllowMessage(context.Context, uuid.UUID) (bool, error)
 }
@@ -199,7 +201,12 @@ type PeerReadCursor struct {
 }
 
 type Hub struct {
-	sender           *messaging.Sender
+	sender           MessageSender
+	rates            commandRates
+	publishers       eventPublishers
+	callPorts        callPorts
+	availability     availabilityReader
+	activity         activityTracker
 	presence         PresenceRepository
 	typingRecipients TypingRecipientResolver
 	groupCallAuth    GroupCallAuthorizer
@@ -245,15 +252,15 @@ type RequestError struct {
 func (e *RequestError) Error() string { return e.Err.Error() }
 func (e *RequestError) Unwrap() error { return e.Err }
 
-func NewHub(sender *messaging.Sender, presence PresenceRepository, coord PresenceCoordinator, delivery DeliveryRepository, cursors ReadCursorRepository, calls CallCoordinator, turn TURNCredentialIssuer) *Hub {
+func NewHub(sender MessageSender, presence PresenceRepository, coord PresenceCoordinator, delivery DeliveryRepository, cursors ReadCursorRepository, calls CallCoordinator, turn TURNCredentialIssuer) *Hub {
 	return NewHubWithLogger(sender, presence, coord, delivery, cursors, calls, turn, slog.Default())
 }
 
-func NewHubWithLogger(sender *messaging.Sender, presence PresenceRepository, coord PresenceCoordinator, delivery DeliveryRepository, cursors ReadCursorRepository, calls CallCoordinator, turn TURNCredentialIssuer, logger CallLogger) *Hub {
+func NewHubWithLogger(sender MessageSender, presence PresenceRepository, coord PresenceCoordinator, delivery DeliveryRepository, cursors ReadCursorRepository, calls CallCoordinator, turn TURNCredentialIssuer, logger CallLogger) *Hub {
 	return NewHubWithReconciliationAndLogger(sender, presence, coord, delivery, cursors, nil, calls, turn, logger)
 }
 
-func NewHubWithReconciliationAndLogger(sender *messaging.Sender, presence PresenceRepository, coord PresenceCoordinator, delivery DeliveryRepository, cursors ReadCursorRepository, reconcile ReconciliationRepository, calls CallCoordinator, turn TURNCredentialIssuer, logger CallLogger) *Hub {
+func NewHubWithReconciliationAndLogger(sender MessageSender, presence PresenceRepository, coord PresenceCoordinator, delivery DeliveryRepository, cursors ReadCursorRepository, reconcile ReconciliationRepository, calls CallCoordinator, turn TURNCredentialIssuer, logger CallLogger) *Hub {
 	var authorizer GroupCallAuthorizer
 	if candidate, ok := presence.(GroupCallAuthorizer); ok {
 		authorizer = candidate
@@ -261,17 +268,11 @@ func NewHubWithReconciliationAndLogger(sender *messaging.Sender, presence Presen
 	return NewHubWithGroupCallAuthorizer(sender, presence, authorizer, coord, delivery, cursors, reconcile, calls, turn, logger)
 }
 
-// NewHubWithGroupCallAuthorizer wires the membership lease separately from
-// presence queries so the composition root makes the authorization capability explicit.
-func NewHubWithGroupCallAuthorizer(sender *messaging.Sender, presence PresenceRepository, authorizer GroupCallAuthorizer, coord PresenceCoordinator, delivery DeliveryRepository, cursors ReadCursorRepository, reconcile ReconciliationRepository, calls CallCoordinator, turn TURNCredentialIssuer, logger CallLogger) *Hub {
+func newHub(sender MessageSender, presence PresenceRepository, authorizer GroupCallAuthorizer, coord PresenceCoordinator, delivery DeliveryRepository, cursors ReadCursorRepository, reconcile ReconciliationRepository, calls CallCoordinator, turn TURNCredentialIssuer, logger CallLogger) *Hub {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	var typingRecipients TypingRecipientResolver
-	if resolver, ok := presence.(TypingRecipientResolver); ok {
-		typingRecipients = resolver
-	}
-	hub := &Hub{sender: sender, presence: presence, typingRecipients: typingRecipients, groupCallAuth: authorizer, coord: coord, delivery: delivery, cursors: cursors, reconcile: reconcile, calls: calls, turn: turn, logger: logger, now: time.Now, clients: make(map[string]Client)}
+	hub := &Hub{sender: sender, presence: presence, groupCallAuth: authorizer, coord: coord, delivery: delivery, cursors: cursors, reconcile: reconcile, calls: calls, turn: turn, logger: logger, now: time.Now, clients: make(map[string]Client)}
 	hub.deliveryMarks = newDeliveryMarkQueue(deliveryMarkQueueCapacity)
 	hub.userClients = make(map[uuid.UUID]map[string]Client)
 	for index := range hub.groupOrder {
@@ -337,7 +338,7 @@ func (r *Registration) Prepare(ctx, lifetimeCtx context.Context) bool {
 	connected := true
 	if h.coord != nil {
 		becameOnline, err := h.coord.Connect(ctx, userID, presenceConnectionID(client))
-		if tracker, ok := h.coord.(activityTracker); ok && err == nil && becameOnline {
+		if tracker := h.activity; tracker != nil && err == nil && becameOnline {
 			_ = tracker.Activity(ctx, userID)
 		}
 		if err == nil {
@@ -564,7 +565,7 @@ func (h *Hub) Remove(ctx context.Context, client Client) {
 		}
 		cancel()
 	}
-	if rooms, ok := h.coord.(GroupRoomCoordinator); ok {
+	if rooms := h.callPorts.rooms; rooms != nil {
 		roomCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		changed, err := rooms.RemoveGroupConnection(roomCtx, client.Identity().UserID, client.Identity().DeviceID, clientConnectionID(client))
 		cancel()
@@ -652,7 +653,7 @@ func (h *Hub) publishPresence(ctx context.Context, peers []uuid.UUID, userID uui
 		}
 		acquired = append(acquired, order)
 	}
-	if _, ok := h.coord.(ConditionalPresencePublisher); ok {
+	if h.publishers.presence != nil {
 		current, err := h.coord.Online(ctx, []uuid.UUID{userID})
 		if err != nil {
 			for _, recipient := range recipients {
@@ -685,7 +686,7 @@ func (h *Hub) publishPresence(ctx context.Context, peers []uuid.UUID, userID uui
 }
 
 func (h *Hub) publishPresenceChange(ctx context.Context, userID uuid.UUID, online bool) {
-	if publisher, ok := h.coord.(ConditionalPresencePublisher); ok {
+	if publisher := h.publishers.presence; publisher != nil {
 		published, err := publisher.PublishPresenceIfCurrent(ctx, userID, online)
 		if err != nil || !published {
 			return
@@ -741,7 +742,7 @@ func (h *Hub) NotifyConversationCreated(ctx context.Context, conversationID uuid
 	if err := h.DeliverConversationCreated(ctx, conversationID, userIDs); err != nil {
 		return err
 	}
-	if coordinator, ok := h.coord.(ConversationCoordinator); ok {
+	if coordinator := h.publishers.conversation; coordinator != nil {
 		return coordinator.PublishConversation(ctx, conversationID, userIDs)
 	}
 	return nil
@@ -793,7 +794,7 @@ func (h *Hub) NotifyGroupProjection(parentCtx context.Context, conversationID uu
 }
 
 func (h *Hub) notifyGroupProjectionLocked(ctx context.Context, conversationID uuid.UUID, revision int64, deleted bool, recipientUserIDs []uuid.UUID) error {
-	if rooms, ok := h.coord.(GroupRoomCoordinator); ok {
+	if rooms := h.callPorts.rooms; rooms != nil {
 		publishRetirement := func(room GroupRoom) error {
 			change := GroupRoomChange{
 				Type:                         "ended",
@@ -805,9 +806,9 @@ func (h *Hub) notifyGroupProjectionLocked(ctx context.Context, conversationID uu
 			h.deliverGroupRoomLockedContext(ctx, change)
 			return h.publishGroupRoom(ctx, change)
 		}
-		reader, canRecover := h.coord.(GroupMembershipRetirementReader)
+		reader := h.callPorts.retirements
 		recoverRetirement := func() (bool, error) {
-			if !canRecover {
+			if reader == nil {
 				return false, nil
 			}
 			retired, err := reader.GetGroupMembershipRetirement(ctx, conversationID, revision)
@@ -866,7 +867,7 @@ func (h *Hub) notifyGroupProjectionLocked(ctx context.Context, conversationID uu
 		return err
 	}
 	h.deliverGroupProjectionLocked(ctx, conversationID, revision, deleted, recipientUserIDs)
-	if coordinator, ok := h.coord.(GroupProjectionCoordinator); ok {
+	if coordinator := h.publishers.projection; coordinator != nil {
 		return coordinator.PublishGroupProjection(ctx, conversationID, revision, deleted, recipientUserIDs)
 	}
 	return ctx.Err()
@@ -1028,8 +1029,8 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 		}
 		operationCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		limiter, ok := h.coord.(RealtimeRateCoordinator)
-		if !ok {
+		limiter := h.rates.realtime
+		if limiter == nil {
 			return &RequestError{RequestID: request.RequestID, Err: errors.New("call rate limit exceeded")}
 		}
 		allowed, err := allowRealtimeCallCommand(operationCtx, limiter, client.Identity().UserID, request.Type)
@@ -1057,15 +1058,15 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 		return h.handleGroupRoom(operationCtx, client, request.RequestID, request.Type, request.Payload.ConversationID, request.Payload.RoomID, request.Payload.Generation, request.Payload.TargetUserID, request.Payload.TargetDeviceID, request.Payload.Signal, supportRef, request.Payload.AttemptID)
 	}
 	if request.Type == "presence.refresh" {
-		limiter, ok := h.coord.(RealtimeRateCoordinator)
-		if !ok {
+		limiter := h.rates.realtime
+		if limiter == nil {
 			return &RequestError{RequestID: request.RequestID, Err: errors.New("presence refresh rate limit exceeded")}
 		}
 		allowed, err := limiter.AllowPresenceRefresh(ctx, client.Identity().UserID)
 		if err != nil || !allowed {
 			return &RequestError{RequestID: request.RequestID, Err: errors.New("presence refresh rate limit exceeded")}
 		}
-		if tracker, ok := h.coord.(activityTracker); ok && request.Payload.Activity {
+		if tracker := h.activity; tracker != nil && request.Payload.Activity {
 			_ = tracker.Activity(ctx, client.Identity().UserID)
 		}
 		if !h.sendPresenceSnapshot(ctx, client) {
@@ -1092,8 +1093,8 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 		if request.Type == "call.signal" && (len(bytes.TrimSpace(request.Payload.Signal)) == 0 || bytes.TrimSpace(request.Payload.Signal)[0] != '{') {
 			return &RequestError{RequestID: request.RequestID, Err: errors.New("signal must be an object")}
 		}
-		limiter, ok := h.coord.(RealtimeRateCoordinator)
-		if !ok {
+		limiter := h.rates.realtime
+		if limiter == nil {
 			return &RequestError{RequestID: request.RequestID, Err: errors.New("call rate limit exceeded")}
 		}
 		allowed, err := allowRealtimeCallCommand(ctx, limiter, client.Identity().UserID, request.Type)
@@ -1105,8 +1106,8 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 		return h.handleCall(ctx, client, request.RequestID, request.Type, request.Payload.ConversationID, request.Payload.CallID, request.Payload.Signal, supportRef, video || includeVideo)
 	}
 	if request.Type == "conversation.read" {
-		limiter, ok := h.coord.(RealtimeRateCoordinator)
-		if !ok {
+		limiter := h.rates.realtime
+		if limiter == nil {
 			return &RequestError{RequestID: request.RequestID, Err: errors.New("read rate limit exceeded")}
 		}
 		allowed, err := limiter.AllowRead(ctx, client.Identity().UserID)
@@ -1120,7 +1121,7 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 		if err != nil {
 			return &RequestError{RequestID: request.RequestID, Err: errors.New("could not update read cursor")}
 		}
-		if coordinator, ok := h.coord.(ReadCoordinator); ok && coordinator.PublishRead(ctx, client.Identity().UserID, advance.RecipientIDs, request.Payload.ConversationID, advance.Cursor.Sequence, advance.Cursor.VisibleFromSequence) == nil {
+		if coordinator := h.publishers.read; coordinator != nil && coordinator.PublishRead(ctx, client.Identity().UserID, advance.RecipientIDs, request.Payload.ConversationID, advance.Cursor.Sequence, advance.Cursor.VisibleFromSequence) == nil {
 			return nil
 		}
 		h.DeliverReadCursor(client.Identity().UserID, advance.RecipientIDs, request.Payload.ConversationID, advance.Cursor.Sequence, advance.Cursor.VisibleFromSequence)
@@ -1131,8 +1132,8 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 			return &RequestError{RequestID: request.RequestID, Err: errors.New("typing unavailable")}
 		}
 		if request.Type == "typing.start" {
-			limiter, ok := h.coord.(TypingRateCoordinator)
-			if !ok {
+			limiter := h.rates.typing
+			if limiter == nil {
 				// Typing is intentionally best-effort: without its limiter this branch
 				// exits before authorization, fan-out, or publication, so no event leaks.
 				return nil
@@ -1149,7 +1150,7 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 		if err := h.DeliverTypingToConversation(ctx, eventType, request.Payload.ConversationID, client.Identity().UserID); err != nil {
 			return &RequestError{RequestID: request.RequestID, Err: errors.New("conversation not found")}
 		}
-		if coordinator, ok := h.coord.(TypingCoordinator); ok {
+		if coordinator := h.publishers.typing; coordinator != nil {
 			_ = coordinator.PublishTyping(ctx, request.Payload.ConversationID, client.Identity().UserID, request.Type == "typing.start")
 		}
 		return nil
@@ -1176,8 +1177,8 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 	if request.Payload.ContentType != "text" || (formatted && request.Payload.BodyFormat != "basic_v1") || (!formatted && request.Payload.BodyFormat != "") {
 		return &RequestError{RequestID: request.RequestID, Err: messaging.ErrInvalidMessage}
 	}
-	limiter, ok := h.coord.(MessageRateCoordinator)
-	if !ok {
+	limiter := h.rates.message
+	if limiter == nil {
 		return &RequestError{RequestID: request.RequestID, Err: errors.New("message rate limit exceeded")}
 	}
 	allowed, err := limiter.AllowMessage(ctx, client.Identity().UserID)
@@ -1190,7 +1191,7 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 	}
 	client.SendJSON(serverEvent{Version: ProtocolVersion, Type: "message.accepted", RequestID: request.RequestID, Payload: message})
 	if created {
-		if coordinator, ok := h.coord.(MessageCoordinator); ok && coordinator.PublishMessage(ctx, message) == nil {
+		if coordinator := h.publishers.message; coordinator != nil && coordinator.PublishMessage(ctx, message) == nil {
 			return nil
 		}
 		h.DeliverMessageCreated(message)
@@ -1290,8 +1291,8 @@ func (h *Hub) handleGroupRoomDiscovery(ctx context.Context, client Client, reque
 		return &RequestError{RequestID: requestID, Err: err}
 	}
 	defer unlock()
-	rooms, ok := h.coord.(GroupRoomCoordinator)
-	if !ok || h.groupCallAuth == nil {
+	rooms := h.callPorts.rooms
+	if rooms == nil || h.groupCallAuth == nil {
 		return &RequestError{RequestID: requestID, Err: ErrCallUnavailable}
 	}
 	identity := client.Identity()
@@ -1364,8 +1365,8 @@ func (h *Hub) handleGroupCredentials(ctx context.Context, client Client, request
 		return &RequestError{RequestID: requestID, Err: ErrCallUnavailable}
 	}
 	defer unlock()
-	reader, ok := h.coord.(GroupRoomOwnershipReader)
-	if !ok || h.groupCallAuth == nil || h.turn == nil {
+	reader := h.callPorts.ownership
+	if reader == nil || h.groupCallAuth == nil || h.turn == nil {
 		return &RequestError{RequestID: requestID, Err: ErrCallUnavailable}
 	}
 	identity := client.Identity()
@@ -1411,16 +1412,16 @@ func (h *Hub) handleGroupRoomSync(ctx context.Context, client Client, requestID 
 		return &RequestError{RequestID: requestID, Err: err}
 	}
 	defer unlock()
-	rooms, ok := h.coord.(GroupRoomCoordinator)
-	if !ok || h.groupCallAuth == nil {
+	rooms := h.callPorts.rooms
+	if rooms == nil || h.groupCallAuth == nil {
 		return &RequestError{RequestID: requestID, Err: ErrCallUnavailable}
 	}
 	identity := client.Identity()
 	participant := GroupParticipant{UserID: identity.UserID, DeviceID: identity.DeviceID, ConnectionID: clientConnectionID(client)}
 	lease, err := h.groupCallAuth.BeginGroupCall(ctx, conversationID, identity.UserID)
 	if errors.Is(err, ErrCallNotAllowed) {
-		reader, ok := h.coord.(GroupRoomOwnershipReader)
-		if !ok {
+		reader := h.callPorts.ownership
+		if reader == nil {
 			return &RequestError{RequestID: requestID, Err: ErrCallUnavailable}
 		}
 		absent, readErr := reader.GroupReservationAbsent(ctx, identity.UserID)
@@ -1453,8 +1454,8 @@ func (h *Hub) handleGroupRoomSync(ctx context.Context, client Client, requestID 
 			h.deliverGroupRoomLockedContext(deliveryCtx, *terminalChange)
 		}
 	}()
-	reader, ok := h.coord.(GroupRoomOwnershipReader)
-	if !ok {
+	reader := h.callPorts.ownership
+	if reader == nil {
 		return &RequestError{RequestID: requestID, Err: ErrCallUnavailable}
 	}
 	// Authorization and the membership lease precede any room lookup. Cleanup is
@@ -1497,8 +1498,8 @@ func (h *Hub) handleReconcile(ctx context.Context, client Client, requestID stri
 	if requestID == "" || conversationID == uuid.Nil || afterSequence < 0 || h.reconcile == nil {
 		return &RequestError{RequestID: requestID, Err: errors.New("reconciliation unavailable")}
 	}
-	limiter, ok := h.coord.(ReconciliationRateCoordinator)
-	if !ok {
+	limiter := h.rates.reconciliation
+	if limiter == nil {
 		return &RequestError{RequestID: requestID, Err: errors.New("reconciliation rate limit exceeded")}
 	}
 	allowed, err := limiter.AllowReconciliation(ctx, client.Identity().UserID)
@@ -1605,8 +1606,8 @@ func (h *Hub) handleGroupRoom(ctx context.Context, client Client, requestID, eve
 		return &RequestError{RequestID: requestID, Err: err}
 	}
 	defer unlock()
-	rooms, roomsOK := h.coord.(GroupRoomCoordinator)
-	if !roomsOK || h.groupCallAuth == nil || h.coord == nil {
+	rooms := h.callPorts.rooms
+	if rooms == nil || h.groupCallAuth == nil || h.coord == nil {
 		return &RequestError{RequestID: requestID, Err: ErrCallUnavailable}
 	}
 	identity := client.Identity()
@@ -1652,12 +1653,12 @@ func (h *Hub) handleGroupRoom(ctx context.Context, client Client, requestID, eve
 		if h.groupCallAuth == nil {
 			return &RequestError{RequestID: requestID, Err: ErrCallUnavailable}
 		}
-		attempts, ok := h.coord.(GroupStartAttemptCoordinator)
-		if !ok {
+		attempts := h.callPorts.attempts
+		if attempts == nil {
 			return &RequestError{RequestID: requestID, Err: ErrCallUnavailable}
 		}
-		admission, admissionOK := h.coord.(CallAdmissionCoordinator)
-		if !admissionOK {
+		admission := h.callPorts.admission
+		if admission == nil {
 			return &RequestError{RequestID: requestID, Err: ErrCallUnavailable}
 		}
 		token, admissionErr := admission.AcquireCallAdmission(ctx, []uuid.UUID{identity.UserID})
@@ -1749,8 +1750,8 @@ func (h *Hub) handleGroupRoom(ctx context.Context, client Client, requestID, eve
 			}
 		}
 	case "group.call.join":
-		admission, admissionOK := h.coord.(CallAdmissionCoordinator)
-		if !admissionOK {
+		admission := h.callPorts.admission
+		if admission == nil {
 			err = ErrCallUnavailable
 			break
 		}
@@ -1954,7 +1955,7 @@ func (h *Hub) publishGroupRoom(ctx context.Context, change GroupRoomChange) erro
 		return ctx.Err()
 	}
 	change.ParticipantConnectionIDs = groupParticipantConnectionIDs(change.Room)
-	if rooms, ok := h.coord.(GroupRoomCoordinator); ok && ctx.Err() == nil {
+	if rooms := h.callPorts.rooms; rooms != nil && ctx.Err() == nil {
 		if err := rooms.PublishGroupRoom(ctx, change); err != nil {
 			h.logCallWarning(ctx, "group call event fanout failed", err, "event", change.Type, "source", change.Source, "support_ref", change.Room.SupportRef, "room_id", change.Room.ID, "conversation_id", change.Room.ConversationID, "outcome", "failed", "stage", "fanout")
 			return err
@@ -2270,8 +2271,8 @@ func (h *Hub) groupRoomChangeCurrent(change GroupRoomChange) bool {
 		return false
 	}
 	if change.Type == "started" {
-		rooms, ok := h.coord.(GroupRoomCoordinator)
-		if !ok {
+		rooms := h.callPorts.rooms
+		if rooms == nil {
 			return false
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), groupCallOperationTimeout)
@@ -2287,8 +2288,8 @@ func (h *Hub) groupRoomChangeCurrent(change GroupRoomChange) bool {
 			// group row is intentionally no longer available to query remotely.
 			return true
 		}
-		verifier, ok := h.groupCallAuth.(GroupProjectionVerifier)
-		if !ok {
+		verifier := h.callPorts.projections
+		if verifier == nil {
 			return false
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), groupCallOperationTimeout)
@@ -2359,8 +2360,8 @@ func (h *Hub) handleCall(ctx context.Context, client Client, requestID, eventTyp
 		if recipientErr != nil {
 			return &RequestError{RequestID: requestID, Err: errors.New("conversation not found")}
 		}
-		admission, admissionOK := h.coord.(CallAdmissionCoordinator)
-		if !admissionOK {
+		admission := h.callPorts.admission
+		if admission == nil {
 			err = ErrCallUnavailable
 		}
 		var token string
@@ -2376,7 +2377,7 @@ func (h *Hub) handleCall(ctx context.Context, client Client, requestID, eventTyp
 		}
 		if err == nil {
 			start := Call{ID: uuid.New(), Video: video, SupportRef: supportRef, ConversationID: conversationID, CallerID: identity.UserID, RecipientID: recipientID, CallerDeviceID: identity.DeviceID, CallerConnectionID: clientConnectionID(client)}
-			if source, ok := h.presence.(invitationSource); ok {
+			if source := h.callPorts.invitations; source != nil {
 				audience, loadErr := source.InvitationAudience(ctx, conversationID, identity.UserID)
 				start.Audience, err = &audience, loadErr
 			}
