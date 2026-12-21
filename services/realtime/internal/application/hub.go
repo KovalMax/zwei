@@ -747,6 +747,17 @@ func (h *Hub) NotifyConversationCreated(ctx context.Context, conversationID uuid
 	return nil
 }
 
+func (h *Hub) DeliverMessageChanged(conversationID uuid.UUID, users []uuid.UUID) {
+	event := serverEvent{Version: ProtocolVersion, Type: "message.changed", Payload: struct {
+		ConversationID uuid.UUID `json:"conversation_id"`
+	}{conversationID}}
+	for _, user := range users {
+		for _, recipient := range h.recipients(user) {
+			recipient.SendJSON(event)
+		}
+	}
+}
+
 func (h *Hub) DeliverConversationCreated(ctx context.Context, conversationID uuid.UUID, userIDs []uuid.UUID) error {
 	for _, userID := range userIDs {
 		if err := ctx.Err(); err != nil {

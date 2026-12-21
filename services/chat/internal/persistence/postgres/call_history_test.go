@@ -57,13 +57,50 @@ func TestCallProjectionReplayAndLateMiss(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	record()
-	if err := repo.AcknowledgeCalls(ctx, b, &conversation.ID); err != nil {
+	empty, err := repo.PrepareCallAcknowledgement(ctx, b, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
 	record()
+	if err := repo.AcknowledgeCalls(ctx, b, nil, empty); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := repo.PendingCalls(ctx, b); err != nil || n != 1 {
+		t.Fatalf("empty retry: %d %v", n, err)
+	}
+	op, err := repo.PrepareCallAcknowledgement(ctx, b, &conversation.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	global, err := repo.PrepareCallAcknowledgement(ctx, b, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No ACK reached the server before this second projection.
 	call.ID = uuid.New()
 	record()
+	results := make(chan error, 6)
+	for range cap(results) {
+		go func() { results <- repo.AcknowledgeCalls(ctx, b, &conversation.ID, op) }()
+	}
+	for range cap(results) {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	record()
+	if err := repo.AcknowledgeCalls(ctx, b, nil, global); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.AcknowledgeCalls(ctx, b, &conversation.ID, op); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.AcknowledgeCalls(ctx, b, nil, op); err != callhistory.ErrInvalidOperation {
+		t.Fatalf("scope: %v", err)
+	}
+	if err := repo.AcknowledgeCalls(ctx, a, nil, global); err != callhistory.ErrInvalidOperation {
+		t.Fatalf("account: %v", err)
+	}
 	var total, pending int
 	items, err := repo.ListCalls(ctx, b, &conversation.ID, callhistory.Cursor{})
 	if err != nil || len(items) != 2 || !items[0].Missed {
@@ -79,6 +116,16 @@ func TestCallProjectionReplayAndLateMiss(t *testing.T) {
 	if err := db.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE acknowledged_at IS NULL)
 		FROM call_history_users WHERE user_id=$1 AND missed`, b).Scan(&total, &pending); err != nil || total != 2 || pending != 1 {
 		t.Fatalf("total=%d pending=%d err=%v", total, pending, err)
+	}
+	call.ID = uuid.New()
+	call.StartedAt = call.StartedAt.Add(time.Minute)
+	call.EndedAt = call.EndedAt.Add(time.Minute)
+	record()
+	if err := repo.AcknowledgeCalls(ctx, b, &conversation.ID, op); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := repo.PendingCalls(ctx, b); err != nil || n != 2 {
+		t.Fatalf("lost response retry: %d %v", n, err)
 	}
 	if _, err := db.Exec(ctx, `UPDATE conversation_members SET joined_at=joined_at+interval '1 second' WHERE user_id=$1 AND conversation_id=$2`, b, conversation.ID); err != nil {
 		t.Fatal(err)

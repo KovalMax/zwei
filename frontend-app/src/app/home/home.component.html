@@ -64,8 +64,8 @@
                 @if (callHistory.unavailable()) {
                     <app-notice kind="error" message="This conversation is unavailable." actionLabel="Refresh" (action)="recent.load()"></app-notice>
                 }
-                @if (callHistory.ackFailed()) {
-                    <app-notice kind="error" message="Could not clear missed calls." actionLabel="Retry" (action)="callHistory.open(recent, 'all')"></app-notice>
+                @if (recent.ackFailed()) {
+                    <app-notice kind="error" message="Could not clear missed calls." actionLabel="Retry" (action)="callHistory.retryAcknowledgement(recent)"></app-notice>
                 }
                 @for (row of recent.items(); track row.id) {
                     <article class="past-call" [class.missed]="row.missed">
@@ -353,6 +353,9 @@
             </button>
             <p class="history-loading-state" *ngIf="isHistoryLoading && !messages.length && !historyPullRefreshing" role="status" aria-live="polite"><app-loading-spinner aria-hidden="true"></app-loading-spinner>Loading messages…</p>
             @if (callHistory?.thread; as thread) {
+                @if (thread.ackFailed()) {
+                    <app-notice kind="error" message="Could not clear missed calls in this conversation." actionLabel="Retry" (action)="callHistory?.retryAcknowledgement(thread)"></app-notice>
+                }
                 @if (thread.next()) {
                     <button type="button" mat-stroked-button [disabled]="thread.loading()" (click)="thread.load(true)">Older calls</button>
                 }

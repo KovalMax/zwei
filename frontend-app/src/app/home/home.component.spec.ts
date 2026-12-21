@@ -522,9 +522,10 @@ describe('HomeComponent', () => {
 
     it('shows a retry notice instead of an empty state when initial history loading fails', () => {
         fixture.detectChanges();
+        const baseline = vi.spyOn(component.changes!, 'startFromHistory');
         const history = vi.spyOn(TestBed.inject(ConversationService), 'history')
             .mockReturnValueOnce(throwError(() => new Error('server error')))
-            .mockReturnValueOnce(of({messages: []}));
+            .mockReturnValueOnce(of({messages: [],changeWatermark:95000}));
 
         component.selectConversation(conversation('initial-history-failure'));
         fixture.detectChanges();
@@ -533,13 +534,29 @@ describe('HomeComponent', () => {
         expect(notice?.textContent).toContain('Could not load messages. Try again.');
         expect(notice?.querySelector('button')?.textContent).toContain('Retry');
         expect(fixture.nativeElement.querySelector('.empty-messages')).toBeNull();
+        expect(baseline).not.toHaveBeenCalled();
 
         (notice?.querySelector('button') as HTMLButtonElement).click();
         fixture.detectChanges();
 
         expect(history).toHaveBeenCalledTimes(2);
+        expect(baseline).toHaveBeenCalledWith(95000);
         expect(fixture.nativeElement.querySelector('app-notice section[role="alert"]')).toBeNull();
         expect(fixture.nativeElement.querySelector('.empty-messages p')?.textContent).toContain('No messages yet.');
+    });
+
+    it('keeps post-snapshot live messages without replaying historical changes from zero', () => {
+        const pending = new Subject<MessageHistory>();
+        vi.spyOn(TestBed.inject(ConversationService),'history').mockReturnValue(pending);
+        const baseline = vi.spyOn(component.changes!, 'startFromHistory');
+        const chat = conversation('watermark');
+        component.selectConversation(chat);
+        component.messages = [ownMessage(chat.id,1),ownMessage(chat.id,81)];
+        pending.next({messages:[ownMessage(chat.id,80)],nextCursor:'80',changeWatermark:90000});
+        pending.complete();
+        expect(baseline).toHaveBeenCalledWith(90000);
+        expect(component.messages.map(row=>row.sequence)).toEqual([80,81]);
+        expect(component.historyCursor).toBe('80');
     });
 
     it('announces initial history loading until the first page succeeds', () => {
@@ -4071,6 +4088,24 @@ describe('HomeComponent', () => {
         historyComponent.handleSocketEvent({ version: WEBSOCKET_PROTOCOL_VERSION, type: 'conversation.read', payload: { conversation_id: 'background', user_id: 'user-me', sequence: 4 } });
 
         expect(historyComponent.conversations.getValue()[0].unreadCount).toBe(0);
+    });
+
+    it('hydrates previously read messages without regressing a newer live read', () => {
+        const page = new Subject<MessageHistory>();
+        const home = createHomeComponent({history: () => page} as unknown as ConversationService, {} as AuthService,
+            {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {send: vi.fn()} as unknown as DataProviderService, {close: () => undefined} as CallFacade);
+        home.profile = {id:'user-me'} as Profile;
+        const chat = conversation('old');
+        home.conversations.next([chat]);
+        home.selectConversation(chat);
+        const messages = [ownMessage(chat.id, 4), ownMessage(chat.id, 2)];
+        page.next({messages,peerReadCursors:[{userId:'user-old',sequence:2,visibleFromSequence:1}]});
+        expect(home.hasBeenRead(messages[1])).toBe(true);
+        expect(home.hasBeenRead(messages[0])).toBe(false);
+        home.handleSocketEvent({version: WEBSOCKET_PROTOCOL_VERSION,type:'conversation.read',payload:{conversation_id:chat.id,user_id:'user-old',sequence:4}});
+        page.next({messages,peerReadCursors:[{userId:'user-old',sequence:2,visibleFromSequence:1}]});
+        expect(home.hasBeenRead(messages[0])).toBe(true);
+        page.complete();
     });
 
     it('excludes group members who joined after an outgoing message', () => {

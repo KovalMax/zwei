@@ -141,6 +141,8 @@ export function toGroupPeerReadCursor(item: PeerReadCursorWire): GroupPeerReadCu
 }
 
 export interface MessageHistoryWire {
+    change_watermark?: number;
+    peer_read_cursors?: PeerReadCursorWire[];
     messages: MessageWire[];
     next_cursor?: string;
 }
@@ -234,6 +236,10 @@ export function messageSenderDisplayName(message: Message, conversation: Convers
 
 export function toMessageHistory(response: MessageHistoryWire): MessageHistory {
     return {
+        ...(Number.isSafeInteger(response.change_watermark) && Number(response.change_watermark) >= 0
+            ? {changeWatermark: response.change_watermark} : {}),
+        ...(Array.isArray(response.peer_read_cursors) ? {peerReadCursors: response.peer_read_cursors
+            .filter(Boolean).map(toGroupPeerReadCursor).filter((cursor): cursor is GroupPeerReadCursor => cursor !== null)} : {}),
         messages: response.messages.map(toMessage).filter((message): message is Message => message !== null),
         nextCursor: response.next_cursor,
     };
