@@ -9910,9 +9910,10 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
       for (const viewport of [{width: 1440, height: 900}, {width: 1024, height: 900}, {width: 390, height: 844}]) {
         await observer.setViewportSize(viewport);
         await setTheme(observer, theme);
-        const scrollGeometry = await observer.locator('.group-call-content').evaluate(async element => {
+        const scrollToControls = () => observer.locator('.group-call-content').evaluate(async element => {
           const content = element as HTMLElement;
-          content.scrollTop = content.scrollHeight;
+          const before = {height: content.clientHeight, total: content.scrollHeight};
+          content.scrollTop = before.total;
           await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
           const bounds = (selector: string) => {
             const rect = document.querySelector<HTMLElement>(selector)?.getBoundingClientRect();
@@ -9920,6 +9921,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
           };
           const contentRect = content.getBoundingClientRect();
           return {
+            before,
             scrollTop: content.scrollTop,
             scrollHeight: content.scrollHeight,
             clientHeight: content.clientHeight,
@@ -9930,6 +9932,16 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
             leave: bounds('.group-call-leave'),
           };
         });
+        // A responsive stage resize can change the scroll range between frames.
+        // Repeat only on reflow; a failed scroll on stable geometry must still fail.
+        let scrollGeometry = await scrollToControls();
+        await expect(async () => {
+          if (scrollGeometry.before.height !== scrollGeometry.clientHeight ||
+              scrollGeometry.before.total !== scrollGeometry.scrollHeight) {
+            scrollGeometry = await scrollToControls();
+          }
+          expect(scrollGeometry.before).toEqual({height: scrollGeometry.clientHeight, total: scrollGeometry.scrollHeight});
+        }).toPass({timeout: 3000});
         if (viewport.width === 390) {
           expect(scrollGeometry.scrollHeight).toBeGreaterThan(scrollGeometry.clientHeight);
           expect(scrollGeometry.scrollTop + scrollGeometry.clientHeight).toBeGreaterThanOrEqual(scrollGeometry.scrollHeight - 1);
