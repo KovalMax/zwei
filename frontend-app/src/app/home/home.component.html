@@ -90,27 +90,41 @@
             </section>
         } @else if (section !== 'me') {
         <mat-form-field class="search-field" appearance="outline">
-            <mat-label>Search people</mat-label>
+            <mat-label>{{ section === 'chats' ? 'Search chats and people' : 'Search people' }}</mat-label>
             <zwei-icon matPrefix name="search"></zwei-icon>
-            <input matInput placeholder="Name or email" [(ngModel)]="searchQuery" name="userSearch" (input)="searchUsers()">
+            <input #discovery matInput placeholder="Name or email" [value]="searchQuery" name="userSearch"
+                (compositionstart)="beginSearchComposition()" (compositionend)="commitSearch(discovery.value)"
+                (input)="onSearchInput($event, discovery.value)">
         </mat-form-field>
         <p class="group-search-status" role="status" aria-live="polite" *ngIf="searchState === 'loading'">Searching people…</p>
         <p class="group-search-status" role="status" aria-live="polite" *ngIf="searchState === 'results'">{{ searchResults.length }} {{ searchResults.length === 1 ? 'person' : 'people' }} found.</p>
         <p class="group-search-status" role="status" aria-live="polite" *ngIf="searchState === 'empty'">No people found. Try another name or email.</p>
         <app-notice *ngIf="searchState === 'error'" kind="error" message="Could not search for people. Try again." actionLabel="Retry" (action)="searchUsers()"></app-notice>
-        <div class="search-results" *ngIf="searchResults.length">
-            <button class="search-result" *ngFor="let user of searchResults; trackBy: trackUserResult" type="button" [attr.aria-label]="'Start a conversation with ' + user.display_name" (click)="startConversation(user)">
-                <span class="person-avatar"><app-avatar [id]="user.id" [initials]="user.display_name.slice(0, 1).toUpperCase()"></app-avatar></span><span><strong>{{ user.display_name }}</strong><small>{{ user.email }}</small></span><zwei-icon name="arrow_forward"></zwei-icon>
-            </button>
-        </div>
+        <section class="search-results" aria-label="People results" *ngIf="searchResults.length">
+            @for (user of searchResults; track user.id) {
+                @let personLabel = searchPersonLabel(user);
+                <div class="contact-row search-person" [class.same-name]="personLabel !== user.display_name">
+                    <button class="search-result contact-chat" type="button" [disabled]="contactPending"
+                        [attr.aria-label]="(section === 'people' ? 'Message ' : 'Start a conversation with ') + personLabel"
+                        (click)="startConversation(user)">
+                        <span class="person-avatar" aria-hidden="true"><app-avatar [id]="user.id" [initials]="user.display_name.slice(0, 1).toUpperCase()"></app-avatar></span>
+                        <span><strong>{{ user.display_name }}</strong><small>{{ user.email }}</small></span>
+                    </button>
+                    <button type="button" [disabled]="contactPending || callEntryDisabled" [attr.aria-label]="'Audio call ' + personLabel"
+                        (click)="startConversation(user, false)"><zwei-icon name="call"></zwei-icon></button>
+                    <button type="button" [disabled]="contactPending || callEntryDisabled" [attr.aria-label]="'Video call ' + personLabel"
+                        (click)="startConversation(user, true)"><zwei-icon name="videocam"></zwei-icon></button>
+                </div>
+            }
+        </section>
 
         }
         @if (section === 'people' || section === 'chats') {
             @if (contactError) { <app-notice kind="error" message="Could not open this chat. Try again."></app-notice> }
-            @if (organization?.error(); as error) { <app-notice kind="error" [message]="error" actionLabel="Dismiss" (action)="organization?.dismiss()"></app-notice> }
-            @if (organization?.failed()) { <app-notice kind="error" message="Could not sync favorites and pins." actionLabel="Retry" (action)="organization?.reload()"></app-notice> }
+            @if (organization?.error(); as error) { <app-notice kind="error" [message]="error" actionLabel="Dismiss" (action)="organization.dismiss()"></app-notice> }
+            @if (organization?.failed()) { <app-notice kind="error" message="Could not sync favorites and pins." actionLabel="Retry" (action)="organization.reload()"></app-notice> }
         }
-        @if (section === 'people' && !searchQuery.trim() && organization) {
+        @if (section === 'people' && !searchComposing && !searchQuery.trim() && organization) {
             <section class="recent-people" aria-label="Contacts">
                 @if (!organization.ready() && !organization.failed()) {
                     <p role="status"><app-loading-spinner></app-loading-spinner> Loading contacts…</p>
@@ -145,11 +159,19 @@
         }
         @if (section === 'chats') {
         <app-notice *ngIf="archiveActionError" kind="error" [message]="archiveActionError"></app-notice>
-        <div class="people-list" [class.has-conversations]="items.length > 0" *ngIf="!conversationsError && (conversations | async) as items" [zweiPullToRefresh]="!searchQuery.trim()" [pullToRefreshBusy]="pullRefreshing || groupSnapshotLoading || isLoading" (pullToRefresh)="refreshChats()">
+        <div class="people-list" [class.has-conversations]="items.length > 0" *ngIf="!searchComposing && !conversationsError && (conversations | async) as items" [zweiPullToRefresh]="!searchQuery.trim()" [pullToRefreshBusy]="pullRefreshing || groupSnapshotLoading || isLoading" (pullToRefresh)="refreshChats()">
             <button *ngIf="!searchQuery.trim()" class="pull-refresh-control" type="button" [disabled]="pullRefreshing || groupSnapshotLoading" (click)="refreshChats()">{{ pullRefreshing ? 'Refreshing chats…' : 'Refresh chats' }}</button>
             <app-notice *ngIf="pullRefreshError" kind="error" message="Could not refresh chats. Your current list is unchanged." actionLabel="Retry" (action)="refreshChats()"></app-notice>
             @let rail = railItems(items);
-            @if (archiveMode === 'active' && (items.length || rail.count || chatFilter !== 'All')) {
+            @if (searchQuery.trim()) {
+                <h2 class="rail-section">{{ archiveMode === 'active' ? 'Active chats' : 'Archived chats' }}</h2>
+                @if (!rail.rows.length && !isLoading) {
+                    <p class="rail-section" role="status">{{ archiveMode === 'active' ? 'No matching active chats' : 'No matching archived chats' }}{{ canLoadMoreGroups() ? ' loaded yet.' : '.' }}</p>
+                }
+                @if (canLoadMoreGroups()) {
+                    <p class="rail-section" role="status">More groups may match. Load more to search them.</p>
+                }
+            } @else if (archiveMode === 'active' && (items.length || rail.count || chatFilter !== 'All')) {
                 <div class="chat-filters" role="group" aria-label="Filter chats">
                     @for (filter of filters; track filter) {
                         <button type="button" [attr.aria-pressed]="filter === chatFilter" (click)="chatFilter = filter">{{ filter }}</button>
@@ -175,10 +197,10 @@
             }
             </div>
             }
-            @if (!rail.rows.length && !isLoading && chatFilter !== 'All') {
+            @if (!searchQuery.trim() && !rail.rows.length && !isLoading && chatFilter !== 'All') {
                 <p class="rail-section" role="status">{{ chatFilter === 'Unread' ? 'No unread chats in this list.' : 'No groups in this list.' }}</p>
             }
-            <div class="empty-rail" *ngIf="!rail.rows.length && chatFilter === 'All' && !isLoading" role="status">
+            <div class="empty-rail" *ngIf="!searchQuery.trim() && !rail.rows.length && chatFilter === 'All' && !isLoading" role="status">
                 <img src="assets/zwei-app-icon.svg" width="48" height="48" alt="">
                 <span>{{ archiveMode === 'active' ? 'No conversations yet.' : 'No archived chats.' }}</span>
                 <small>{{ archiveMode === 'active' ? 'Search for someone or create a group to get started.' : 'Archive a conversation from All chats to find it here.' }}</small>
@@ -371,15 +393,26 @@
                 }
                 @if (entry.message; as message) {
                 <div class="unread-divider" *ngIf="message.id === unreadMessageID" role="separator" aria-label="New messages">New messages</div>
-                <article class="message-bubble" [id]="'message-' + message.id" [class.message-highlight]="highlightedMessageID === message.id" [class.message-own]="message.kind !== 'system' && isOwnMessage(message)" [class.message-system]="message.kind === 'system'" [class.message-giphy]="isGiphyMessage(message)" [class.message-pending]="message.pending">
+                @let actionable = !threadHidden && canActOnMessage(message);
+                @let manageable = actionable && isOwnMessage(message) && !!changes && changes.canChange(message,'delete');
+                <article class="message-bubble" [id]="'message-' + message.id" [class.message-highlight]="highlightedMessageID === message.id" [class.message-own]="message.kind !== 'system' && isOwnMessage(message)" [class.message-system]="message.kind === 'system'" [class.message-giphy]="isGiphyMessage(message)" [class.message-pending]="message.pending"
+                    #actions="messageActions" [zweiMessageActions]="actionable ? message : undefined" [attr.tabindex]="actionable ? -1 : null" (swipeReply)="startReply(message)">
                     <div class="message-heading" *ngIf="message.kind !== 'system'">
-                        <button type="button" class="reply-action" *ngIf="!message.deletedAt && !message.pending && !message.uncertain && message.sequence > 0" aria-label="Reply to message" title="Reply" (click)="startReply(message)">↩</button>
+                        <button type="button" class="reply-action" *ngIf="actionable" aria-label="Reply to message" title="Reply" (click)="startReply(message)">↩</button>
                         <span class="message-sender">{{ senderName(message) }}</span>
-                        @if (isOwnMessage(message) && changes && changes.canChange(message,'delete')) {
+                        @if (manageable && changes) {
                             <button type="button" class="copy-message" aria-label="Edit or delete message" title="Edit or delete message" (click)="changes.open(editDialog,message)"><zwei-icon name="edit"></zwei-icon></button>
                         }
-                        <button *ngIf="!message.deletedAt" class="copy-message" type="button" aria-label="Copy message" title="Copy message" (click)="copyCode(message.body, 'Message')"><zwei-icon name="content_copy"></zwei-icon></button>
+                        @if (actionable) {
+                            <button class="copy-message" type="button" aria-label="Copy message" title="Copy message" (click)="canActOnMessage(message) && copyCode(message.body, 'Message')"><zwei-icon name="content_copy"></zwei-icon></button>
+                            <button class="message-more" type="button" aria-label="Message actions" aria-haspopup="dialog" (click)="actions.open()">•••</button>
+                        }
                     </div>
+                    @if (actionable && actions.opened()) {
+                        <dialog zweiActionSheet class="receipt-dialog" [manageable]="manageable" (dismissed)="actions.close()"
+                            (reply)="startReply(message)" (copyMessage)="canActOnMessage(message) && copyCode(message.body, 'Message')"
+                            (manage)="canActOnMessage(message) && changes?.open(editDialog,message)"></dialog>
+                    }
                     <ng-container *ngIf="!message.deletedAt && message.replyToMessageId as targetID">
                         <button type="button" class="reply-quote" *ngIf="replyQuotes.get(targetID) as quote" [disabled]="quote.state !== 'available' && quote.state !== 'error'" (click)="quote.state === 'error' ? retryReplyQuote(targetID) : jumpToReply(targetID)">
                             <strong>{{ quote.state === 'available' && quote.message ? senderName(quote.message) : 'Reply' }}</strong>

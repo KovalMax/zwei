@@ -13,6 +13,18 @@
 .receipt-dialog button:disabled { opacity: .6; cursor: default; }
 .message-meta { flex-wrap: wrap; }
 .message-heading { flex-wrap: wrap; }
+.message-heading .message-more {
+    display: none; margin-left: auto; min-width: 44px; min-height: 44px; cursor: pointer;
+    background: transparent; color: var(--zwei-brand-text); border: 0; border-radius: 12px;
+}
+.message-more:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+@media (hover: hover) and (pointer: fine) {
+    .message-bubble:not(:hover, :focus-within) .message-heading button { opacity: 0; }
+}
+@media (hover: none) and (pointer: coarse) {
+    .message-list .message-bubble .message-heading :is(.reply-action, .copy-message) { display: none; }
+    .message-heading .message-more { display: block; }
+}
 .receipt-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .receipt-dialog h2 { font-size: 18px; margin: 0; }
 .receipt-dialog ul { list-style: none; padding: 0; margin: 8px 0 0; max-height: 52dvh; overflow-y: auto; }

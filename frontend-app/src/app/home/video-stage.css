@@ -28,6 +28,10 @@
 .video-stage .group-call-camera-focused .camera-tiles:not(.focused):has(figure:nth-child(3)) {
     --call-camera-max-height: max(64px, calc(50cqh - 70px));
 }
+/* With all cameras off, reserve space for both captions and the participant row. */
+.video-stage .group-call-camera-focused .camera-tiles:not(.focused):where(:not(:has(video))):has(figure:nth-child(3)) {
+    --call-camera-max-height: max(64px, calc(50cqh - 100px));
+}
 .stage-messages .call-thread { background: var(--grove-paper); }
 .video-stage .stage-column .zwei-call-frame {
     background: var(--grove-panel);

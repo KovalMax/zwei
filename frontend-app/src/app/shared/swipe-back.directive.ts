@@ -6,7 +6,7 @@ import {Directive, ElementRef, EventEmitter, HostListener, Input, OnDestroy, Out
 @Directive({selector: '[zweiSwipeBack]', standalone: false})
 export class SwipeBackDirective implements OnDestroy {
     private static readonly BROWSER_MIN_START_X = 16;
-    private static readonly MAX_START_X = 72;
+    static readonly MAX_START_X = 72;
     private static readonly MIN_SWIPE_DX = 64;
     private static readonly MAX_SWIPE_DY = 60;
 

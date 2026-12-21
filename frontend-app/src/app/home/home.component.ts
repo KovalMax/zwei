@@ -7,6 +7,7 @@ import {PictureDirectory} from '../shared/picture-directory.service';
 import {ChatFilter, OrganizationService, chatSections} from './organization.service';
 import {MessageReceipts} from './message-receipts.service';
 import {MessageChanges} from './message-changes.service';
+import {actionableMessage} from './message-actions.directive';
 import {CallHistoryService, CallRecord, mergeTimeline} from './call-history.service';
 import {unreadBoundary} from './timeline';
 import {applyChatAppearance} from '../shared/browser-preferences';
@@ -103,14 +104,27 @@ export class HomeComponent implements OnInit, OnDestroy {
     public readonly filters: ChatFilter[] = ['All', 'Unread', 'Groups'];
     public contactPending = false;
     public contactError = false;
+    private contactRequest?: Subscription;
 
     public railItems(items: Conversation[]) {
+        const query = this.searchQuery.trim().toLowerCase();
+        const rail = this.scopedChats(items, query ? 'All' : this.chatFilter);
+        if (!query) return rail;
+        const rows = rail.rows.filter(item => {
+            if (item.kind === 'group' && (item.accessNeedsVerification || this.groupAccess.isQuarantined(item.id) ||
+                this.staleGroupIDs.has(item.id) || this.clearedGroupProjections.has(item.id))) return false;
+            return this.conversationName(item).toLowerCase().includes(query);
+        });
+        return {rows, count: 0};
+    }
+
+    private scopedChats(items: Conversation[], filter: ChatFilter) {
         if (this.archiveMode === 'archived' || !this.organization) return {rows: items, count: 0};
         const ids = new Set(items.map(item => item.id));
         const pins = this.organization.pins();
         const extra = this.organization.missingGroups().filter(group => pins.has(group.id) && !ids.has(group.id) &&
             !this.clearedGroupProjections.has(group.id) && !this.groupAccess.isQuarantined(group.id) && !this.staleGroupIDs.has(group.id));
-        return chatSections([...items, ...extra], pins, this.chatFilter);
+        return chatSections([...items, ...extra], pins, filter);
     }
 
     public recentContacts(items: Conversation[]): UserSearchResult[] {
@@ -181,6 +195,8 @@ export class HomeComponent implements OnInit, OnDestroy {
     private mentionQueryEnd = -1;
     private readonly draftMentions: MessageMention[] = [];
     public searchQuery = '';
+    public searchComposing?: 'explicit' | 'input';
+    private readonly duplicateSearchNames = new Set<string>();
     public section: WorkspaceSection = 'chats';
     public profileOpened = false;
 
@@ -193,7 +209,8 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.section = section;
         if (this.callHistory) this.callHistory.open(this.callHistory.recent, section === 'calls' ? 'all' : undefined);
         if (section === 'me') this.profileOpened = true;
-        if (this.searchQuery) {
+        if (this.searchQuery || this.searchComposing) {
+            this.searchComposing = undefined;
             this.searchQuery = '';
             this.searchUsers();
         }
@@ -221,6 +238,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     public callElapsedSeconds = 0;
     private callMinimized = false;
     public groupCallMinimized = false;
+    private groupVideoRoom?: Pick<NonNullable<GroupCallState['room']>, 'room_id' | 'generation'>;
     public narrowStage = window.innerWidth <= 760;
     public inboxCollapsed = false;
     private stageMessages?: boolean;
@@ -267,7 +285,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (chat.kind === 'group') {
             const state = this.groupCall?.state;
             return !chat.accessNeedsVerification && !this.groupCallMinimized && state?.phase === 'active' &&
-                state.room?.conversation_id === chat.id && !!(state.cameraStream || state.peers.some(peer => peer.cameraStream));
+                state.room?.conversation_id === chat.id && !!this.groupVideoRoom;
         }
         const state = this.call.state;
         return !this.callMinimized && state?.phase === 'active' && state.conversationID === chat.id &&
@@ -473,6 +491,13 @@ export class HomeComponent implements OnInit, OnDestroy {
         }));
         this.callStateSubscription = this.call.state$.subscribe(state => this.handleCallState(state));
         this.groupCallStateSubscription = this.groupCall?.state$.subscribe(state => {
+            const room = state.phase === 'active' ? state.room : undefined;
+            if (!room || this.groupVideoRoom?.room_id !== room.room_id || this.groupVideoRoom.generation !== room.generation) {
+                this.groupVideoRoom = undefined;
+            }
+            if (room && !this.groupVideoRoom && (state.cameraStream || state.peers.some(peer => peer.cameraStream))) {
+                this.groupVideoRoom = {room_id: room.room_id, generation: room.generation};
+            }
             if (state.room?.conversation_id || state.conversationID) this.groupCallNoticeConversationID = state.room?.conversation_id ?? state.conversationID;
             else if (state.phase === 'idle') this.groupCallNoticeConversationID = undefined;
             if (state.room && ['requesting', 'joining', 'ringing', 'active'].includes(state.phase)) this.abortedGroupCallConversations.delete(state.room.conversation_id);
@@ -705,7 +730,7 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     public groupCallCameras(): readonly CallCameraTile[] {
         const state = this.groupCall?.state;
-        if (!state?.cameraStream && !state?.peers.some(peer => peer.cameraStream)) return [];
+        if (!state || !this.groupVideoRoom) return [];
         return [
             {id: 'local', userID: this.profile?.id, name: 'You', stream: state.cameraStream},
             ...state.peers.map(peer => ({id: peer.userID, userID: peer.userID, name: this.groupParticipantName(peer.userID), stream: peer.cameraStream})),
@@ -909,7 +934,10 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public conversationName(conversation?: Conversation): string { return conversation?.kind === 'group' ? conversation.name : conversation?.otherDisplayName || ''; }
-    public conversationSubtitle(conversation: Conversation): string { return conversation.kind === 'group' ? (conversation.accessNeedsVerification ? 'Access verification required' : `${conversation.members.length} members`) : conversation.otherEmail; }
+    public conversationSubtitle(conversation: Conversation): string {
+        if (conversation.kind === 'group') return conversation.accessNeedsVerification ? 'Access verification required' : `${conversation.members.length} members`;
+        return this.searchQuery.trim() ? 'Direct chat' : conversation.otherEmail;
+    }
     public isGroup(conversation = this.selectedConversation): conversation is GroupConversation { return conversation?.kind === 'group'; }
     public get groupSelected(): GroupConversation | undefined { return this.selectedConversation?.kind === 'group' && !this.selectedConversation.accessNeedsVerification ? this.selectedConversation : undefined; }
     public currentRole(): GroupRole | undefined { return this.selectedConversation?.kind === 'group' ? this.selectedConversation.members.find(member => member.userId === this.profile?.id)?.role : undefined; }
@@ -1533,20 +1561,55 @@ export class HomeComponent implements OnInit, OnDestroy {
         return undefined;
     }
 
+    public beginSearchComposition(source: 'explicit' | 'input' = 'explicit'): void {
+        if (this.searchComposing) return;
+        this.searchComposing = source;
+        this.searchUsers();
+    }
+
+    public onSearchInput(event: Event, value: string): void {
+        // An explicit session owns its commit even when an Android input reports isComposing=false.
+        if (this.searchComposing === 'explicit') return;
+        if (event instanceof InputEvent && event.isComposing) this.beginSearchComposition('input');
+        else this.commitSearch(value);
+    }
+
+    public commitSearch(value: string): void {
+        if (!this.searchComposing && value === this.searchQuery) return;
+        this.searchComposing = undefined;
+        this.searchQuery = value;
+        this.searchUsers();
+    }
+
+    public searchPersonLabel(user: UserSearchResult): string {
+        return this.duplicateSearchNames.has(user.display_name.trim().toLowerCase())
+            ? `${user.display_name}, ${user.email}` : user.display_name;
+    }
+
     public searchUsers(): void {
-        if (this.contactPending) this.navigationIntentVersion++;
+        if (this.contactPending) {
+            this.navigationIntentVersion++;
+            this.contactRequest?.unsubscribe();
+        }
         this.contactError = false;
         const query = this.searchQuery.trim();
         const generation = ++this.userSearchGeneration;
         this.userSearchRequest?.unsubscribe();
         this.userSearchRequest = undefined;
         this.searchResults = [];
-        if (query.length < 2) { this.searchState = 'idle'; this.changeDetector.markForCheck(); return; }
+        this.duplicateSearchNames.clear();
+        if (this.searchComposing || query.length < 2) { this.searchState = 'idle'; this.changeDetector.markForCheck(); return; }
         this.searchState = 'loading';
         this.changeDetector.markForCheck();
         this.userSearchRequest = this.conversationService.searchUsers(query).subscribe({
             next: results => {
                 if (generation !== this.userSearchGeneration) return;
+                const seen = new Set<string>();
+                for (const result of results) {
+                    const name = result.display_name.trim().toLowerCase();
+                    if (seen.has(name)) this.duplicateSearchNames.add(name);
+                    seen.add(name);
+                }
                 this.searchResults = results;
                 this.searchState = results.length ? 'results' : 'empty';
                 this.changeDetector.markForCheck();
@@ -1561,16 +1624,20 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public startConversation(user: Pick<UserSearchResult, 'id'>, video?: boolean): void {
-        if (this.contactPending || (video !== undefined && this.callEntryDisabled)) return;
+        if (this.searchComposing || this.contactPending || (video !== undefined && this.callEntryDisabled)) return;
         this.cancelPushNavigation();
         const intent = ++this.navigationIntentVersion;
         this.contactPending = true;
         this.contactError = false;
-        this.socketSubscriptions.add(this.conversationService.create(user.id).pipe(finalize(() => {
+        this.contactRequest = this.conversationService.create(user.id).pipe(finalize(() => {
             this.contactPending = false;
             this.changeDetector.markForCheck();
         })).subscribe({next: conversation => {
-            if (intent !== this.navigationIntentVersion || conversation.kind === 'group' || conversation.otherUserId !== user.id) return;
+            if (intent !== this.navigationIntentVersion || (video !== undefined && this.callEntryDisabled)) return;
+            if (conversation.kind === 'group' || conversation.otherUserId !== user.id) {
+                this.contactError = true;
+                return;
+            }
             const items = this.conversations.getValue();
             // Opening an existing direct conversation must not implicitly restore it.
             if (this.archiveMode === 'active' && !items.some(item => item.id === conversation.id)) this.loadActiveContact(conversation.id);
@@ -1583,7 +1650,8 @@ export class HomeComponent implements OnInit, OnDestroy {
             this.selectConversation(conversation);
             if (video !== undefined && !this.callEntryDisabled) this.startCall(video);
             this.dataProvider.send({type: 'presence.refresh'});
-        }, error: () => { if (intent === this.navigationIntentVersion) this.contactError = true; }}));
+        }, error: () => { if (intent === this.navigationIntentVersion) this.contactError = true; }});
+        this.socketSubscriptions.add(this.contactRequest);
     }
 
     private loadActiveContact(id: string): void {
@@ -1879,6 +1947,11 @@ export class HomeComponent implements OnInit, OnDestroy {
         const clientMessageId = createRandomID();
         const trimOffset = /^\s*/u.exec(originalDraft)?.[0].length || 0;
         const mentions = this.draftMentions.filter(mention => mention.start >= trimOffset && mention.end <= trimOffset + body.length).map(mention => ({...mention, start: mention.start - trimOffset, end: mention.end - trimOffset}));
+        if (this.replyTarget && !this.canActOnMessage(this.replyTarget)) {
+            this.replyTarget = undefined;
+            this.sendStatus = 'The original message is unavailable. Review your draft before sending.';
+            return;
+        }
         const targetID = this.replyTarget?.id;
         const bodyFormat = this.draftFormatted ? 'basic_v1' as const : undefined;
         const command = toMessageSendEvent(createRandomID(), conversation.id, clientMessageId, body, mentions, targetID, bodyFormat);
@@ -1970,8 +2043,9 @@ export class HomeComponent implements OnInit, OnDestroy {
             return;
         }
         if (event.type === 'conversation.created') {
+            const id = event.payload.conversation_id;
             this.refreshConversations();
-            this.groupAccess.conversationCreated(event.payload.conversation_id, this.groupAccessContext(event.payload.conversation_id));
+            if (!this.isKnownDirectConversation(id)) this.groupAccess.conversationCreated(id, this.groupAccessContext(id));
             this.dataProvider.send({type: 'presence.refresh'});
             return;
         }
@@ -2904,6 +2978,11 @@ export class HomeComponent implements OnInit, OnDestroy {
         return [...groups.values()];
     }
 
+    private isKnownDirectConversation(id: string): boolean {
+        const chat = this.selectedConversation?.id === id ? this.selectedConversation : this.conversations.value.find(item => item.id === id);
+        return !!chat && chat.kind !== 'group';
+    }
+
     private groupAccessContext(groupID: string): HomeGroupAccessContext {
         return {
             selected: this.selectedConversation?.id === groupID && this.selectedConversation.kind === 'group',
@@ -2961,6 +3040,8 @@ export class HomeComponent implements OnInit, OnDestroy {
                 break;
             }
             case 'removed':
+                // A direct chat can become known while the speculative group lookup is in flight.
+                if (this.isKnownDirectConversation(outcome.groupID)) return;
                 this.discardOutgoingMessagesFor(outcome.groupID);
                 this.staleGroupIDs.delete(outcome.groupID);
                 const removedCallMatches = this.groupCall?.state.room?.conversation_id === outcome.groupID || this.groupCall?.canRejoin?.(outcome.groupID) === true;
@@ -3053,10 +3134,15 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.changeDetector.markForCheck();
     }
 
+    public canActOnMessage(message: Message): boolean {
+        return message.conversationId === this.selectedConversation?.id && actionableMessage(message) &&
+            !(this.selectedConversation.kind === 'group' && this.selectedConversation.accessNeedsVerification);
+    }
+
     public startReply(message: Message): void {
-        if (message.deletedAt) return;
-        if (message.kind === 'system' || message.pending || message.uncertain || message.sequence < 1 || message.conversationId !== this.selectedConversation?.id) return;
+        if (!this.canActOnMessage(message)) return;
         this.replyTarget = message;
+        this.messageDraft?.nativeElement.focus({preventScroll: true});
     }
 
     public jumpToReply(messageID: string): void {

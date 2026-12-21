@@ -1,4 +1,4 @@
-import {ChangeDetectionStrategy, Component, Input} from '@angular/core';
+import {ChangeDetectionStrategy, Component, Input, model} from '@angular/core';
 import {CallCameraTile} from '../call-presentation.model';
 
 @Component({
@@ -15,7 +15,7 @@ import {CallCameraTile} from '../call-presentation.model';
                     <figcaption>
                         <button *ngIf="!compact && tiles.length > 1; else name" type="button"
                             [attr.aria-pressed]="focused === tile.id" [attr.aria-label]="'Focus ' + tile.name"
-                            (click)="focusID = focused === tile.id ? undefined : tile.id">
+                            (click)="focusID.set(focused === tile.id ? undefined : tile.id)">
                             <span>{{ tile.name }}</span><zwei-icon [name]="focused === tile.id ? 'fullscreen_exit' : 'fullscreen'"></zwei-icon>
                         </button>
                         <ng-template #name>{{ tile.name }}</ng-template>
@@ -44,8 +44,9 @@ import {CallCameraTile} from '../call-presentation.model';
 export class CallCameraTilesComponent {
     @Input({required: true}) public tiles: readonly CallCameraTile[] = [];
     @Input() public compact = false;
-    protected focusID?: string;
+    public readonly focusID = model<string>();
     protected get focused(): string | undefined {
-        return !this.compact && this.tiles.length > 1 && this.tiles.some(tile => tile.id === this.focusID) ? this.focusID : undefined;
+        const id = this.focusID();
+        return !this.compact && this.tiles.length > 1 && this.tiles.some(tile => tile.id === id) ? id : undefined;
     }
 }
