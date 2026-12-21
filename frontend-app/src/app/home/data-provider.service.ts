@@ -168,6 +168,12 @@ export interface ConversationCreatedEvent {
     payload: { conversation_id: string };
 }
 
+export interface MessageChangedEvent {
+    version: typeof WEBSOCKET_PROTOCOL_VERSION;
+    type: 'message.changed';
+    payload: { conversation_id: string };
+}
+
 export interface ConversationReadSocketEvent {
     version: typeof WEBSOCKET_PROTOCOL_VERSION;
     type: 'conversation.read';
@@ -269,7 +275,7 @@ export interface GroupCallInvalidCandidateEvent { version: typeof WEBSOCKET_PROT
 export interface GroupCallCredentialsSocketEvent { version: typeof WEBSOCKET_PROTOCOL_VERSION; type: 'group.call.credentials'; request_id: string; payload: {conversation_id: string; room_id: string; generation: number; ice_servers: ICEServer[]; ice_expires_at: string}; }
 
 export type CallSocketEvent = CallStateSocketEvent | CallAcceptedSocketEvent | CallSignalSocketEvent | CallRejectedSocketEvent | CallRecoveredSocketEvent;
-export type MessageSocketEvent = MessageAcceptedEvent | MessageCreatedEvent | MessageRejectedEvent | PresenceSnapshotEvent | PresenceChangedEvent | TypingSocketEvent | ConversationCreatedEvent | ConversationReadSocketEvent | GroupMembershipChangedSocketEvent | ConversationReconciledSocketEvent | CallSocketEvent | GroupCallRoomSocketEvent | GroupCallSyncedSocketEvent | GroupCallDiscoveredSocketEvent | GroupCallStartPreparedSocketEvent | GroupCallStartAcceptedSocketEvent | GroupCallStartCancelledSocketEvent | GroupCallSignalSocketEvent | GroupCallInvalidCandidateEvent | GroupCallCredentialsSocketEvent;
+export type MessageSocketEvent = MessageAcceptedEvent | MessageCreatedEvent | MessageChangedEvent | MessageRejectedEvent | PresenceSnapshotEvent | PresenceChangedEvent | TypingSocketEvent | ConversationCreatedEvent | ConversationReadSocketEvent | GroupMembershipChangedSocketEvent | ConversationReconciledSocketEvent | CallSocketEvent | GroupCallRoomSocketEvent | GroupCallSyncedSocketEvent | GroupCallDiscoveredSocketEvent | GroupCallStartPreparedSocketEvent | GroupCallStartAcceptedSocketEvent | GroupCallStartCancelledSocketEvent | GroupCallSignalSocketEvent | GroupCallInvalidCandidateEvent | GroupCallCredentialsSocketEvent;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -468,6 +474,8 @@ function isValidSocketEvent(event: unknown): event is MessageSocketEvent {
         case 'typing.started':
         case 'typing.stopped':
             return isRecord(event.payload) && typeof event.payload.conversation_id === 'string' && typeof event.payload.user_id === 'string';
+        case 'message.changed':
+            return isRecord(event.payload) && isUUID(event.payload.conversation_id);
         case 'conversation.created':
             return isRecord(event.payload) && typeof event.payload.conversation_id === 'string';
         case 'conversation.read':

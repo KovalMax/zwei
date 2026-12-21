@@ -3,6 +3,7 @@ package postgres
 import (
 	"errors"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -69,11 +70,25 @@ func TestChangePagesAndMutationPolicy(t *testing.T) {
 		t.Fatal("system allowed")
 	}
 	ids := make([]uuid.UUID, changePageSize+1)
+	exec(`UPDATE user_read_cursors SET last_read_sequence=1 WHERE user_id=$1 AND conversation_id=$2`, peer, direct.ID)
+	snapshot, err := repo.HistorySnapshot(ctx, author, direct.ID)
+	check(err)
+	if snapshot.Watermark != 0 || !strings.Contains(string(snapshot.Cursors), peer.String()) || strings.Contains(string(snapshot.Cursors), author.String()) {
+		t.Fatalf("invalid initial history snapshot: %+v", snapshot)
+	}
+	if _, err := repo.HistorySnapshot(ctx, uuid.New(), direct.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unauthorized snapshot: %v", err)
+	}
 	for i := range ids {
 		ids[i] = send()
 		check(change(ids[i], 1, false))
 	}
-	first, err := repo.Changes(ctx, peer, direct.ID, 0)
+	latest, err := repo.HistorySnapshot(ctx, peer, direct.ID)
+	check(err)
+	if latest.Watermark != int64(len(ids)) {
+		t.Fatalf("unexpected watermark: %d", latest.Watermark)
+	}
+	first, err := repo.Changes(ctx, peer, direct.ID, snapshot.Watermark)
 	check(err)
 	if len(first.Messages) != changePageSize || first.Next != changePageSize || !first.More {
 		t.Fatal("invalid first page")

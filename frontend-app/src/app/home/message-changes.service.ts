@@ -27,6 +27,9 @@ export class MessageChanges implements OnDestroy {
     private read?: Subscription;
     private write?: Subscription;
     private cursor = 0;
+    private awaitingHistory = false;
+    private trailing = false;
+    private continuation?: Subscription;
     private dialog?: HTMLDialogElement;
     readonly target = signal<Message | undefined>(undefined);
     readonly saving = signal(false);
@@ -42,9 +45,12 @@ export class MessageChanges implements OnDestroy {
             .subscribe(() => { if (!document.hidden) this.refresh(); }));
     }
 
-    select(id?: string): void {
+    select(id?: string, waitForHistory = false): void {
         this.close();
         this.read?.unsubscribe();
+        this.continuation?.unsubscribe();
+        this.awaitingHistory = waitForHistory;
+        this.trailing = false;
         this.latest.clear();
         this.failed.set(false);
         this.cursor = 0;
@@ -52,9 +58,23 @@ export class MessageChanges implements OnDestroy {
         this.refresh();
     }
 
+    startFromHistory(watermark = 0): boolean {
+        if (!this.awaitingHistory) return false;
+        this.awaitingHistory = false;
+        this.cursor = watermark;
+        this.refresh();
+        return true;
+    }
+
     refresh(): void {
         const id = this.conversation;
-        if (!id || (this.read && !this.read.closed)) return;
+        if (!id || this.awaitingHistory) return;
+        if (this.read && !this.read.closed) {
+            this.trailing = true;
+            return;
+        }
+        this.continuation?.unsubscribe();
+        this.trailing = false;
         this.read = this.http.get<ChangePage>(`${base(id)}/changes`, {params:{after:this.cursor}, timeout:10000}).subscribe({
             next: page => {
                 if (!page || !Array.isArray(page.changes) || !Number.isSafeInteger(page.next) ||
@@ -72,7 +92,8 @@ export class MessageChanges implements OnDestroy {
                 }
                 this.failed.set(false);
                 this.cursor = page.next;
-                if (page.more) queueMicrotask(() => this.refresh());
+                // Yield between pages and cancel queued work on navigation.
+                if (page.more || this.trailing) this.continuation = timer(page.more ? 600 : 0).subscribe(() => this.refresh());
             },
             error: () => this.failed.set(true),
         });
