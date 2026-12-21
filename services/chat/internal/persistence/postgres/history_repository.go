@@ -20,6 +20,29 @@ type HistoryRepository struct {
 	key []byte
 }
 
+type HistorySnapshot struct {
+	Watermark int64           `json:"change_watermark"`
+	Cursors   json.RawMessage `json:"peer_read_cursors"`
+}
+
+// Sample before List: concurrent mutations may be returned twice, never skipped.
+func (r *Repository) HistorySnapshot(ctx context.Context, user, conversation uuid.UUID) (*HistorySnapshot, error) {
+	var s HistorySnapshot
+	err := r.db.QueryRow(ctx, `SELECT c.message_change_number, COALESCE((
+		SELECT jsonb_agg(jsonb_build_object('user_id',peer.user_id,'sequence',rc.last_read_sequence,
+			'visible_from_sequence',peer.visible_from_sequence))
+		FROM conversation_members peer JOIN user_read_cursors rc USING(conversation_id,user_id)
+		WHERE peer.conversation_id=c.id AND peer.active AND peer.user_id<>$1
+		AND rc.last_read_sequence >= me.visible_from_sequence
+	), '[]'::jsonb)
+	FROM conversations c JOIN conversation_members me ON me.conversation_id=c.id
+	WHERE c.id=$2 AND me.user_id=$1 AND me.active`, user, conversation).Scan(&s.Watermark, &s.Cursors)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &s, err
+}
+
 func NewHistoryRepository(db *pgxpool.Pool, encryptionSecret string) *HistoryRepository {
 	key := sha256.Sum256([]byte(encryptionSecret))
 	return &HistoryRepository{db: db, key: key[:]}

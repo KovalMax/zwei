@@ -1764,10 +1764,10 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.selectConversationInternal(conversation, preserveCallSurface);
     }
 
-    private selectConversationInternal(conversation: Conversation, preserveCallSurface: boolean): void {
+    private selectConversationInternal(conversation: Conversation, preserveCallSurface: boolean, acknowledgeMisses = true): void {
         const authorized = conversation.kind !== 'group' || !conversation.accessNeedsVerification;
-        this.receipts?.select(authorized ? conversation.id : undefined);
-        this.changes?.select(authorized ? conversation.id : undefined);
+        this.receipts?.select(authorized ? conversation.id : undefined, () => this.messages);
+        this.changes?.select(authorized ? conversation.id : undefined, authorized);
         this.resetTimeline(conversation.unreadCount);
         if (this.selectedConversation?.id !== conversation.id) this.cancelDraftComposition();
         this.groupCall?.cancelDeferredIntentForConversation(conversation.id);
@@ -1783,7 +1783,10 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (selectedConversation.kind === 'group') this.groupName = selectedConversation.name;
         this.selectedConversation = selectedConversation;
         this.contactOpen = false;
-        if (this.callHistory) this.callHistory.open(this.callHistory.thread, conversation.id);
+        if (this.callHistory) {
+            if (!authorized || !acknowledgeMisses) this.callHistory.thread.reset(authorized ? conversation.id : undefined);
+            else this.callHistory.open(this.callHistory.thread, conversation.id);
+        }
         this.preserveHistoryScroll = undefined;
         this.historyLoadError = false;
         this.historyPullRefreshing = false;
@@ -1965,6 +1968,10 @@ export class HomeComponent implements OnInit, OnDestroy {
             this.changes?.close();
             this.selectIncomingCallConversation(event.payload.conversation_id);
             this.changeDetector.markForCheck();
+            return;
+        }
+        if (event.type === 'message.changed') {
+            if (event.payload.conversation_id === this.selectedConversation?.id) this.changes?.refresh();
             return;
         }
         if (event.type === 'conversation.created') {
@@ -2470,10 +2477,10 @@ export class HomeComponent implements OnInit, OnDestroy {
         const messages = event.payload.messages.map(toMessage).filter((message): message is Message => message !== null);
         this.messages = this.mergeHistoryMessages(messages);
         this.changes?.refresh();
-        this.receipts?.applied(this.messages, this.profile?.id);
+        this.receipts?.applied(messages, this.profile?.id);
         this.loadReplyQuotes(true);
         this.historyCursor = event.payload.has_more ? String(event.payload.next_after_sequence) : undefined;
-        this.ownReadSequences.set(request.conversationID, event.payload.own_read_sequence);
+        this.ownReadSequences.set(request.conversationID, Math.max(this.ownReadSequences.get(request.conversationID) ?? 0, event.payload.own_read_sequence));
         const reconciledConversation = this.conversations.getValue().find(item => item.id === request.conversationID) || this.selectedConversation;
         if (reconciledConversation?.kind === 'group') {
             for (const wireCursor of event.payload.peer_read_cursors || []) {
@@ -2481,7 +2488,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                 if (cursor && cursor.userId !== this.profile?.id && reconciledConversation.members.some(member => member.userId === cursor.userId)) this.storeGroupPeerReadCursor(request.conversationID, cursor);
             }
         } else {
-            this.peerReadSequences.set(request.conversationID, event.payload.peer_read_sequence);
+            this.peerReadSequences.set(request.conversationID, Math.max(this.peerReadSequences.get(request.conversationID) ?? 0, event.payload.peer_read_sequence));
         }
         this.clearSelectedConversationUnreadCount();
         this.changeDetector.markForCheck();
@@ -2494,7 +2501,8 @@ export class HomeComponent implements OnInit, OnDestroy {
     private storeGroupPeerReadCursor(conversationID: string, cursor: GroupPeerReadCursor): void {
         const cursors = this.groupPeerReadCursors.get(conversationID) || new Map<string, GroupPeerReadCursor>();
         const current = cursors.get(cursor.userId);
-        if (!current || cursor.sequence > current.sequence) cursors.set(cursor.userId, cursor);
+        if (!current || cursor.visibleFromSequence > current.visibleFromSequence ||
+            (cursor.visibleFromSequence === current.visibleFromSequence && cursor.sequence > current.sequence)) cursors.set(cursor.userId, cursor);
         this.groupPeerReadCursors.set(conversationID, cursors);
     }
 
@@ -2827,7 +2835,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         return subscription;
     }
     private recheckReceipts(group: GroupConversation): void {
-        this.receipts?.select(group.accessNeedsVerification ? undefined : group.id);
+        this.receipts?.select(group.accessNeedsVerification ? undefined : group.id, () => this.messages);
         if (!group.accessNeedsVerification) this.receipts?.applied(this.messages, this.profile?.id);
     }
 
@@ -3031,7 +3039,9 @@ export class HomeComponent implements OnInit, OnDestroy {
             return;
         }
         this.pendingIncomingCallConversation = undefined;
-        if (this.selectedConversation?.id !== conversation.id) this.selectConversationInternal(conversation, true);
+        // Incoming-call presentation is automatic, not a user opening the
+        // conversation. A delayed projection must not clear its own miss.
+        if (this.selectedConversation?.id !== conversation.id) this.selectConversationInternal(conversation, true, false);
     }
 
     private stopTyping(): void {
@@ -3213,6 +3223,27 @@ export class HomeComponent implements OnInit, OnDestroy {
                 this.historyLoadError = false;
                 this.historyPullRefreshing = false;
                 this.historyPullError = false;
+                if (!before) {
+                    if (this.changes?.startFromHistory(history.changeWatermark) && history.changeWatermark !== undefined) {
+                        // Pre-snapshot replay outside the first page belongs to
+                        // older pagination. Do not retain stale plaintext from
+                        // before the watermark. Keep newer live and pending rows.
+                        const newest = history.messages[0]?.sequence ?? 0;
+                        this.messages = this.messages.filter(row => row.pending || row.uncertain ||
+                            row.sequence <= 0 || row.sequence > newest);
+                    }
+                    const selected = this.selectedConversation;
+                    for (const cursor of history.peerReadCursors ?? []) {
+                        if (selected?.kind === 'group') {
+                            if (cursor.userId !== this.profile?.id && selected.members.some(member =>
+                                member.userId === cursor.userId && member.visibleFromSequence === cursor.visibleFromSequence)) {
+                                this.storeGroupPeerReadCursor(conversationID, cursor);
+                            }
+                        } else if (selected?.otherUserId === cursor.userId) {
+                            this.peerReadSequences.set(conversationID, Math.max(this.peerReadSequences.get(conversationID) ?? 0, cursor.sequence));
+                        }
+                    }
+                }
                 this.messages = this.mergeHistoryMessages([...history.messages].reverse());
                 this.receipts?.applied(history.messages, this.profile?.id);
                 if (!prepend) this.openingSequence ??= history.messages[0]?.sequence ?? 0;
@@ -3508,7 +3539,8 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (!selectedConversationID) return;
         const selectedConversation = conversations.find(item => item.id === selectedConversationID);
         if (selectedConversation) {
-            this.selectConversationInternal(selectedConversation, true);
+            // Restoring persisted navigation is not an explicit acknowledgement.
+            this.selectConversationInternal(selectedConversation, true, false);
             return;
         }
         window.localStorage.removeItem(this.selectedConversationKey);

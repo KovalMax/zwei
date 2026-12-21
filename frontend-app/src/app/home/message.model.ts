@@ -82,6 +82,8 @@ export function updateMentionRanges(previousBody: string, nextBody: string, ment
 }
 
 export interface MessageHistory {
+    changeWatermark?: number;
+    peerReadCursors?: import('./conversation.model').GroupPeerReadCursor[];
     messages: Message[];
     nextCursor?: string;
 }
