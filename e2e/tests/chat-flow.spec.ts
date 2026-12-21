@@ -1,6 +1,7 @@
 import { errors, expect, Locator, Page, test } from '@playwright/test';
 import {restoreSession, fixtureToken, reloadSession} from './session-helpers';
 import {markPersistedMessageAsLegacySticker} from './legacy-message-fixture';
+import {profileDirectCalls, installTrackCleanup} from './direct-call-lifecycle';
 
 const password = 'Password123!';
 const adminBase = process.env.ADMIN_BASE_URL ?? 'https://kyc.localhost';
@@ -1509,6 +1510,7 @@ async function callThemeColors(page: Page): Promise<{panel: string; text: string
 }
 
 async function installDeterministicGroupMedia(page: Page, color: string): Promise<void> {
+  await page.addInitScript(installTrackCleanup);
   await page.addInitScript(fill => {
     Object.defineProperty(window, '__groupSyncRequests', {configurable: true, value: [] as string[]});
     Object.defineProperty(window, '__groupLocalTracks', {configurable: true, value: [] as MediaStreamTrack[]});
@@ -1543,6 +1545,10 @@ async function installDeterministicGroupMedia(page: Page, color: string): Promis
       gain.connect(destination);
       oscillator.start();
       const stream = destination.stream;
+      window.registerFixtureTrackCleanup(stream.getAudioTracks()[0], () => {
+        oscillator.stop();
+        void context.close();
+      });
       (window as Window & {__groupLocalTracks: MediaStreamTrack[]}).__groupLocalTracks.push(...stream.getTracks());
       return stream;
     };
@@ -1558,7 +1564,8 @@ async function installDeterministicGroupMedia(page: Page, color: string): Promis
       }
       const stream = canvas.captureStream(0);
       const videoTrack = stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack | undefined;
-      if (context && videoTrack) window.setInterval(() => {
+      if (!context || !videoTrack) throw new Error('Canvas capture unavailable');
+      const timer = window.setInterval(() => {
         context.fillStyle = fill;
         context.fillRect(0, 0, canvas.width, canvas.height);
         context.fillStyle = frame % 2 === 0 ? '#ffffff' : '#000000';
@@ -1566,6 +1573,7 @@ async function installDeterministicGroupMedia(page: Page, color: string): Promis
         frame += 1;
         videoTrack.requestFrame();
       }, 100);
+      window.registerFixtureTrackCleanup(videoTrack, () => window.clearInterval(timer));
       return stream;
     };
     const nativeCapture = mediaDevices.getUserMedia.bind(mediaDevices);
@@ -2430,6 +2438,76 @@ test('four group call participants can turn their cameras on independently', asy
         await toolbar.getByText('Focus video').click();
       }
     }
+    const focused = owner.getByRole('button', {name: 'Focus Camera D', exact: true});
+    await focused.click();
+    for (const page of pages) await page.getByRole('button', {name: 'Turn camera off'}).click();
+    for (const page of [owner, lateJoiner]) await expect(page.locator('.camera-tiles video')).toHaveCount(0);
+    await expect(focused).toHaveAttribute('aria-pressed', 'true');
+    await owner.getByRole('button', {name: 'Minimize group call'}).click();
+    await owner.getByRole('button', {name: 'Return to group call'}).click();
+    await expect(focused).toHaveAttribute('aria-pressed', 'true');
+    await expect(owner.locator('.camera-tiles .camera-off:visible')).toHaveCount(1);
+    await focused.click();
+    for (const [page, artifact] of [[owner, 'desktop-dark'], [lateJoiner, 'mobile-light'],
+      [owner, 'desktop-light'], [lateJoiner, 'mobile-dark']] as const) {
+      await setTheme(page, artifact.endsWith('light') ? 'light' : 'dark');
+      const body = page.locator('.group-call-content');
+      await body.evaluate(element => { element.scrollTop = 0; });
+      await expect(page.locator('.video-toolbar')).toBeVisible();
+      await expect(page.locator('.camera-tiles .camera-off:visible')).toHaveCount(4);
+      const fits = await page.locator('.group-call-content').evaluate(body => {
+        const viewport = body.getBoundingClientRect();
+        const footer = body.closest('.group-call-card')?.querySelector('.zwei-call-frame-footer')?.getBoundingClientRect();
+        const grid = body.querySelector('.camera-tiles');
+        return grid && getComputedStyle(grid).display === 'grid' && body.scrollWidth <= body.clientWidth &&
+          document.documentElement.scrollWidth <= innerWidth && footer && footer.bottom <= innerHeight &&
+          Array.from(grid.querySelectorAll('figure')).every(tile => {
+            const rect = tile.getBoundingClientRect();
+            const button = tile.querySelector('button')?.getBoundingClientRect();
+            return button && button.height >= 44 && button.bottom <= rect.bottom + 1 &&
+              rect.top >= viewport.top - 1 && rect.bottom <= Math.min(footer.top, viewport.bottom) + 1 &&
+              rect.left >= viewport.left - 1 && rect.right <= viewport.right + 1;
+          });
+      });
+      expect(fits, artifact).toBe(true);
+      await page.screenshot({path: testInfo.outputPath(`group-cameras-off-${artifact}.png`)});
+      const chips = body.locator('.group-call-participants span');
+      await expect(chips).toHaveCount(4);
+      for (const label of [body.locator('.camera-off').first(), chips.first()]) {
+        expect((await measureRenderedTextContrastAtSurface(label)).ratio, artifact).toBeGreaterThanOrEqual(4.5);
+      }
+      const layout = await body.evaluate(element => {
+        const viewport = element.getBoundingClientRect();
+        const footer = element.closest('.group-call-card')?.querySelector('.zwei-call-frame-footer')?.getBoundingClientRect();
+        const contained = (item: Element) => {
+          const box = item.getBoundingClientRect();
+          return !!footer && box.height > 0 && box.top >= viewport.top - 1 &&
+            box.bottom <= Math.min(footer.top, viewport.bottom) + 1 &&
+            box.left >= viewport.left - 1 && box.right <= viewport.right + 1 &&
+            item.scrollWidth <= item.clientWidth + 1;
+        };
+        const participants = Array.from(element.querySelectorAll('.group-call-participants span'));
+        const startFits = participants.every(contained);
+        element.scrollTop = element.scrollHeight;
+        const controls = Array.from(element.querySelectorAll('.group-call-devices [role="combobox"], .share-audio-toggle'));
+        return {startFits, endFits: participants.every(contained), controlsFit: controls.length === 4 && controls.every(contained),
+          scrollTop: element.scrollTop, scrollHeight: element.scrollHeight, clientHeight: element.clientHeight,
+          scrollWidth: element.scrollWidth, clientWidth: element.clientWidth, footerTop: footer?.top,
+          chips: participants.map(item => item.getBoundingClientRect().toJSON())};
+      });
+      await page.screenshot({path: testInfo.outputPath(`group-cameras-off-${artifact}-end.png`)});
+      const context = `${artifact} ${JSON.stringify(layout)}`;
+      expect(layout.scrollTop + layout.clientHeight, context).toBeGreaterThanOrEqual(layout.scrollHeight - 1);
+      expect(layout.scrollWidth, context).toBeLessThanOrEqual(layout.clientWidth + 1);
+      expect(layout.endFits, context).toBe(true);
+      expect(layout.controlsFit, context).toBe(true);
+      expect(layout.startFits, context).toBe(true);
+      await body.evaluate(element => { element.scrollTop = 0; });
+    }
+    await setTheme(owner, 'dark');
+    await setTheme(lateJoiner, 'light');
+    for (const page of pages) await page.getByRole('button', {name: 'Turn camera on'}).click();
+    await expectCameraFrame(owner, 'Camera D');
     await departing.setViewportSize({width: 390, height: 844});
     await departing.locator('.video-toolbar').getByText('Messages').click();
     await departing.locator('.composer textarea').click();
@@ -2438,6 +2516,7 @@ test('four group call participants can turn their cameras on independently', asy
     await departing.locator('.video-toolbar').getByRole('button', {name: 'Leave', exact: true}).click();
     await setKeyboardViewport(departing, null);
     await expect(owner.locator('app-call-camera-tiles video')).toHaveCount(3);
+    await focused.click();
     await owner.getByRole('button', {name: 'Present screen'}).click();
     const presentation = lateJoiner.locator('.group-presentation');
     await expect(presentation).toBeVisible({timeout: 10_000});
@@ -2477,6 +2556,8 @@ test('four group call participants can turn their cameras on independently', asy
     await expect(presentation).toBeVisible();
     await expectCameraFrame(lateJoiner, 'Camera B');
     await assertGroupCallAudioConnected(lateJoiner);
+    await owner.getByRole('button', {name: 'Stop presenting'}).click();
+    await expect(focused).toHaveAttribute('aria-pressed', 'true');
     owner.once('dialog', dialog => dialog.accept());
     await owner.getByRole('button', {name: 'End group call for everyone'}).click();
     await expect(lateJoiner.locator('app-call-camera-tiles video')).toHaveCount(0);
@@ -2530,6 +2611,28 @@ test('direct video waits for disclosed acceptance before recipient capture', asy
   } finally {
     await Promise.allSettled([alice.close(), bob.close()]);
   }
+});
+
+const lifecycleTest = test.extend({trace: 'off'});
+lifecycleTest('ten connected calls release media in the same document', async ({browser}, testInfo) => {
+    test.setTimeout(240_000);
+    const emails = [uniqueEmail('cycle-a'), uniqueEmail('cycle-b')];
+    const pages = await Promise.all(emails.map(() => browser.newPage({viewport: {width: 1440, height: 900}})));
+    try {
+      for (const [i, page] of pages.entries()) {
+        await register(page, emails[i], i ? 'Bob' : 'Alice');
+        await waitForLiveConnection(page);
+      }
+      for (const [i, page] of pages.entries()) {
+        const peer = emails[1 - i];
+        await page.getByPlaceholder('Name or email').fill(peer);
+        await page.locator('.search-result').filter({hasText: peer}).click();
+        await expect(page.getByPlaceholder('Write a message…')).toBeEnabled();
+      }
+      await profileDirectCalls(pages, testInfo);
+    } finally {
+      await Promise.all(pages.map(page => page.close()));
+    }
 });
 
 test('direct call offers and answers connect in the browser UI', async ({browser}, testInfo) => {
@@ -3251,7 +3354,10 @@ test('favorites stay independent when archiving unpins a synchronized chat', asy
     await owner.getByPlaceholder('Name or email').fill(contact);
     await owner.locator('.search-result').filter({hasText:contact}).click();
     const pin = owner.getByRole('button', {name:'Pin Willow Contact', exact:true});
+    const pinned = owner.waitForResponse(response => response.request().method() === 'PUT'
+      && /^\/api\/chat\/organization\/pins\/[^/]+$/.test(new URL(response.url()).pathname));
     await pin.click();
+    expect((await pinned).status()).toBe(204);
     await expect(owner.getByRole('heading', {name:'Pinned'})).toBeVisible();
     await owner.setViewportSize({width:390,height:844});
     await owner.getByRole('button',{name:'Back to chats'}).click();
@@ -4894,6 +5000,7 @@ test('register, create conversation, and deliver a message', async ({ browser },
           const screenAudioCheckbox = alice.getByRole('checkbox', {name: 'Share audio'});
           await expect(screenAudioCheckbox).toBeVisible();
           await screenAudioCheckbox.check();
+         await alice.evaluate(installTrackCleanup);
          await alice.evaluate(() => {
            const mediaDevices = navigator.mediaDevices;
            Object.defineProperty(mediaDevices, 'getDisplayMedia', {
@@ -4927,7 +5034,8 @@ test('register, create conversation, and deliver a message', async ({ browser },
                if (!context) return;
                  drawTestCapture(context);
               }, 200);
-              stream.getVideoTracks()[0]?.addEventListener('ended', () => window.clearInterval(timer));
+              window.registerFixtureTrackCleanup(stream.getVideoTracks()[0], () => window.clearInterval(timer));
+              if (audioTrack) window.registerFixtureTrackCleanup(audioTrack, () => void audioContext.close());
               return stream;
             },
           });
@@ -5762,10 +5870,11 @@ test('register, create conversation, and deliver a message', async ({ browser },
   await expect(alice.locator('app-direct-call-surface')).toHaveCount(0);
   await bob.getByRole('link', {name: 'Back to chats'}).click();
   await expect(bob.getByRole('heading', {name: 'Chats'})).toBeVisible();
-  // The heading can appear before Angular has registered the search control.
-  // Filling it earlier is overwritten by the control's initial model value.
-  await expect(bob.locator('input[name="userSearch"].ng-untouched')).toBeVisible();
-  await bob.getByPlaceholder('Name or email').fill(aliceEmail);
+  const restoredSearch = bob.getByRole('textbox', {name: 'Search chats and people', exact: true});
+  await expect(restoredSearch).toBeVisible();
+  await expect(restoredSearch).toHaveValue('');
+  await restoredSearch.fill(aliceEmail);
+  await expect(restoredSearch).toHaveValue(aliceEmail);
   const restoredBobSearchResult = bob.locator('.search-result').filter({hasText: aliceEmail});
   await expect(restoredBobSearchResult).toBeVisible();
   await restoredBobSearchResult.click();
@@ -6344,7 +6453,9 @@ test('Home people search clears results, distinguishes empty and failed states, 
         await route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify([{...result, id: 'stale-user', display_name: 'Stale Search Person'}])});
         return;
       }
-      if (query === pluralQuery) {
+      if (query === '松林') {
+        await route.fulfill({json: [result, {...result, id: 'other', email: 'second@example.test'}]});
+      } else if (query === pluralQuery) {
         await route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify([result, {...result, id: 'second-search-result-user', display_name: 'Another Search Person', email: 'another-search-result@example.test'}])});
       } else if (query === validQuery || query === currentQuery) {
         await route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify([result])});
@@ -6367,6 +6478,33 @@ test('Home people search clears results, distinguishes empty and failed states, 
     await expect(resultOptions.first()).toHaveAttribute('aria-label', 'Start a conversation with Search Result Person');
     await expect(searchStatus).toHaveRole('status');
     await expect(searchStatus).toHaveText('1 person found.');
+
+    await search.evaluate((input: HTMLInputElement) => {
+      input.dispatchEvent(new CompositionEvent('compositionstart', {bubbles: true}));
+      input.value = '松';
+      input.dispatchEvent(new InputEvent('input', {bubbles: true, isComposing: true}));
+    });
+    await expect(page.locator('.search-results button')).toHaveCount(0);
+    await expect(searchStatus).toHaveCount(0);
+    await search.evaluate((input: HTMLInputElement) => {
+      input.value = '松林';
+      input.dispatchEvent(new CompositionEvent('compositionend', {bubbles: true, data: input.value}));
+    });
+    await expect(resultOptions).toHaveCount(2);
+    for (const email of [result.email, 'second@example.test']) {
+      const row = page.locator('.search-person').filter({hasText: email});
+      for (const action of ['Start a conversation with', 'Audio call', 'Video call']) {
+        await expect(row.getByRole('button', {name: `${action} ${result.display_name}, ${email}`, exact: true})).toBeVisible();
+      }
+    }
+    for (const width of [1440, 320]) {
+      await page.setViewportSize({width, height: 844});
+      expect(await page.locator('.search-person small').evaluateAll(labels =>
+        labels.length === 2 && labels.every(label => label.scrollWidth <= label.clientWidth && label.scrollHeight <= label.clientHeight)
+        && document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.screenshot({path: testInfo.outputPath(`people-duplicate-names-${width}.png`)});
+    }
+    await page.setViewportSize({width: 1440, height: 900});
 
     await search.fill(pluralQuery);
     await expect(resultOptions).toHaveCount(2);
@@ -6482,6 +6620,107 @@ test('plays a background message sound without duplicating the visible message o
   } finally {
     await aliceContext.close();
     await bobContext.close();
+  }
+});
+
+test('contextual message actions preserve selection, edge navigation and swipe reply drafts', async ({browser}, testInfo) => {
+  const author = await browser.newPage();
+  const peer = await browser.newPage({hasTouch: true, viewport: {width: 390, height: 844}});
+  const email = uniqueEmail('actions-author');
+  const other = uniqueEmail('actions-peer');
+  try {
+    await register(author, email, 'Actions Author');
+    await register(peer, other, 'Actions Peer');
+    for (const [page, contact] of [[author, other], [peer, email]] as const) {
+      await page.getByPlaceholder('Name or email').fill(contact);
+      await page.locator('.search-result').filter({hasText: contact}).click();
+    }
+    const text = 'Selectable text https://example.test/hello';
+    const input = author.getByPlaceholder('Write a message…');
+    await input.fill(text);
+    await input.press('Enter');
+    const sent = author.locator('.message-own:not(.message-pending)').filter({hasText: text});
+    const received = peer.locator('.message-bubble').filter({hasText: text});
+    await expect(received).toBeVisible();
+    const reply = sent.getByRole('button', {name: 'Reply to message'});
+    await author.mouse.move(1, 1);
+    await expect(reply).toHaveCSS('opacity', '0');
+    await sent.hover();
+    await expect(reply).toHaveCSS('opacity', '1');
+    await reply.focus();
+    await author.mouse.move(1, 1);
+    await expect(reply).toHaveCSS('opacity', '1');
+    const dialog = (page: Page) => page.getByRole('dialog', {name: 'Message actions'});
+    for (const theme of ['light', 'dark'] as const) {
+      for (const [page, width, height] of [[author, 2560, 1440], [author, 1440, 900], [author, 1024, 768],
+        [peer, 390, 844], [peer, 320, 640], [peer, 844, 390]] as const) {
+        await page.setViewportSize({width, height});
+        await setTheme(page, theme);
+        if (page === author) await sent.locator('p').click({button: 'right', position: {x: 4, y: 6}});
+        else await received.getByRole('button', {name: 'Message actions'}).click();
+        const sheet = dialog(page);
+        await expect(sheet.getByRole('button', {name: 'Reply', exact: true})).toBeFocused();
+        const contrast = await measureRenderedTextContrastAtSurface(sheet.getByRole('button', {name: 'Reply', exact: true}));
+        expect(contrast.ratio, `${theme}/${width} reply action`).toBeGreaterThanOrEqual(4.5);
+        await expect(sheet.getByRole('button', {name: /Edit or delete/})).toHaveCount(page === author ? 1 : 0);
+        expect(await sheet.evaluate(panel => {
+          const box = panel.getBoundingClientRect();
+          const buttons = Array.from(panel.querySelectorAll('button'), node => node.getBoundingClientRect());
+          return panel.scrollWidth <= panel.clientWidth && box.left >= 0 && box.right <= innerWidth &&
+            box.top >= 0 && box.bottom <= innerHeight && buttons.every((button, index) =>
+              button.width >= 44 && button.height >= 44 && button.left >= box.left && button.right <= box.right &&
+              button.top >= (buttons[index - 1]?.bottom ?? box.top) && button.bottom <= box.bottom);
+        }), `${theme} ${width}`).toBe(true);
+        await page.screenshot({path: testInfo.outputPath(`message-actions-${theme}-${width}.png`)});
+        await page.keyboard.press('Escape');
+        await expect(sheet).toBeHidden();
+        if (page === peer) await expect(received.getByRole('button', {name: 'Message actions'})).toBeFocused();
+      }
+    }
+    await peer.setViewportSize({width: 390, height: 844});
+    const draft = peer.getByPlaceholder('Write a message…');
+    await draft.fill('Keep this draft');
+    const preview = peer.locator('.reply-composer-preview');
+    const gesture = (selector: string, x: number, dx: number, dy: number, hold = false) =>
+      received.locator(selector).evaluate(async (target, args) => {
+        const fire = (type: string, x: number, y: number) => {
+          const point = new Touch({identifier: 1, target, clientX: x, clientY: y});
+          return target.dispatchEvent(new TouchEvent(type, {bubbles: true, cancelable: true,
+            touches: type === 'touchend' ? [] : [point], changedTouches: [point]}));
+        };
+        const start = fire('touchstart', args.x, 300);
+        if (args.hold) await new Promise(resolve => setTimeout(resolve, 700));
+        const move = fire('touchmove', args.x + args.dx, 300 + args.dy);
+        return fire('touchend', args.x + args.dx, 300 + args.dy) && start && move;
+      }, {x, dx, dy, hold});
+    expect(await gesture('a', 110, 110, 1)).toBe(true);
+    expect(await gesture('p', 110, 100, 110)).toBe(true);
+    expect(await gesture('p', 110, 30, 2)).toBe(true);
+    await received.locator('p').evaluate(p => window.getSelection()?.selectAllChildren(p));
+    expect(await gesture('p', 110, 110, 1)).toBe(true);
+    expect(await received.locator('p').evaluate(p => p.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true})))).toBe(true);
+    expect(await peer.evaluate(() => window.getSelection()?.toString())).toContain('Selectable text');
+    await peer.evaluate(() => window.getSelection()?.removeAllRanges());
+    await expect(preview).toHaveCount(0);
+    expect(await gesture('.message-heading', 110, 0, 0, true)).toBe(true);
+    await expect(dialog(peer)).toBeVisible();
+    await peer.mouse.click(2, 2);
+    await expect(dialog(peer)).toBeHidden();
+    await received.getByRole('button', {name: 'Message actions'}).click();
+    await dialog(peer).getByRole('button', {name: 'Reply', exact: true}).press('Enter');
+    await expect(preview).toContainText('Selectable text');
+    await expect(draft).toHaveValue('Keep this draft');
+    await peer.getByRole('button', {name: 'Cancel reply'}).click();
+    expect(await gesture('p', 110, 100, 2)).toBe(true);
+    await expect(preview).toContainText('Selectable text');
+    await expect(draft).toHaveValue('Keep this draft');
+    await expect(draft).toBeFocused();
+    await peer.getByRole('button', {name: 'Cancel reply'}).click();
+    expect(await gesture('p', 30, 100, 0)).toBe(true);
+    await expect(peer.locator('.conversation-rail')).toBeVisible();
+    await expect(preview).toHaveCount(0);
+  } finally {
+    await Promise.allSettled([author.close(), peer.close()]);
   }
 });
 
@@ -6937,7 +7176,7 @@ test('measures visible Home rail and composer text contrast in light and dark th
 
     for (const theme of ['light', 'dark'] as const) {
       await setTheme(page, theme);
-      await expect(searchLabel).toHaveText('Search people');
+      await expect(searchLabel).toHaveText('Search chats and people');
       await expect(searchLabel).toBeVisible();
       const unfocusedLabel = await measureRenderedTextContrastAtSurface(searchLabel);
       expect(unfocusedLabel.ratio, `${theme} unfocused search label contrast: ${JSON.stringify(unfocusedLabel)}`).toBeGreaterThanOrEqual(4.5);
@@ -8271,6 +8510,80 @@ test('attributes group messages and system actions to their members', async ({br
   }
 });
 
+test('discovery separates scoped chat names from global People and launches calls by keyboard', async ({browser}, testInfo) => {
+  const owner = await browser.newPage();
+  const peer = await browser.newPage();
+  const email = uniqueEmail('discovery-peer');
+  const ownerEmail = uniqueEmail('discovery-owner');
+  try {
+    await register(owner, ownerEmail, 'Forest Owner');
+    await register(peer, email, 'Birch Peer');
+    const search = owner.getByPlaceholder('Name or email');
+    await search.fill(email);
+    await owner.locator('.search-result').filter({hasText: email}).click();
+    await expect(owner.locator('.chat-header h2')).toHaveText('Birch Peer');
+    const token = await authenticatedToken(owner.context(), ownerEmail, 'discovery');
+    const created = await owner.request.post(`${chatBase}/api/chat/groups`, {
+      headers: {Authorization: `${token.token_type} ${token.access_token}`},
+      data: {name: 'Birch group', member_ids: [await userID(owner.context(), token, email)]},
+    });
+    expect(created.status()).toBe(201);
+    await reloadSession(owner);
+    await search.fill('birch');
+    const chats = owner.locator('.people-list');
+    await expect(chats.getByRole('heading', {name: 'Active chats'})).toBeVisible();
+    await expect(chats.locator('.person-option')).toHaveCount(2);
+    await expect(chats).not.toContainText(email);
+    await expect(owner.getByRole('region', {name: 'People results'})).toContainText('Birch Peer');
+    await owner.screenshot({path: testInfo.outputPath('discovery-active.png')});
+    await search.fill('group');
+    await expect(chats.locator('.person-option')).toHaveCount(1);
+    await expect(chats.locator('.person-option')).toContainText('Birch group');
+    await search.fill('birch');
+    await chats.getByRole('button', {name: 'Archive Birch Peer'}).click();
+    await expect(chats.locator('.person-option')).toHaveCount(1);
+    await owner.locator('.archive-navigation').click();
+    await expect(chats.getByRole('heading', {name: 'Archived chats'})).toBeVisible();
+    await expect(chats.locator('.person-option')).toHaveCount(1);
+    await expect(chats.locator('.person-option')).toContainText('Birch Peer');
+    await owner.screenshot({path: testInfo.outputPath('discovery-archived.png')});
+    await owner.getByRole('navigation', {name: 'Workspace'}).getByRole('button', {name: 'People'}).click();
+    await search.fill(email);
+    const results = owner.getByRole('region', {name: 'People results'});
+    const message = results.getByRole('button', {name: 'Message Birch Peer'});
+    const audio = results.getByRole('button', {name: 'Audio call Birch Peer'});
+    const video = results.getByRole('button', {name: 'Video call Birch Peer'});
+    for (const theme of ['dark', 'light'] as const) {
+      await setTheme(owner, theme);
+      for (const [width, height] of [[1440, 900], [390, 844], [320, 640], [844, 390]]) {
+        await owner.setViewportSize({width, height});
+        await search.focus();
+        for (const button of [message, audio, video]) {
+          await owner.keyboard.press('Tab');
+          await expect(button).toBeFocused();
+          expect(await button.evaluate(node => node.matches(':focus-visible') && getComputedStyle(node).outlineStyle !== 'none')).toBe(true);
+        }
+        expect(await results.evaluate(region => {
+          const box = region.getBoundingClientRect();
+          const buttons = Array.from(region.querySelectorAll('button'), node => node.getBoundingClientRect());
+          return region.scrollWidth <= region.clientWidth && document.documentElement.scrollWidth <= innerWidth &&
+            box.top >= 0 && box.bottom <= innerHeight && buttons.every((button, index) =>
+              button.height >= 44 && button.width >= 44 && button.top >= box.top && button.bottom <= box.bottom &&
+              button.left >= (buttons[index - 1]?.right ?? box.left) && button.right <= box.right);
+        }), `${theme} ${width}`).toBe(true);
+        await owner.screenshot({path: testInfo.outputPath(`discovery-${theme}-${width}.png`)});
+      }
+    }
+    await video.press('Enter');
+    await expect(peer.getByText('Accept turns on your camera and microphone.')).toBeVisible();
+    await peer.getByRole('button', {name: 'Accept', exact: true}).click();
+    await expectCameraFrame(owner, 'Birch Peer');
+    await owner.getByRole('button', {name: 'End call', exact: true}).click();
+  } finally {
+    await Promise.allSettled([owner.close(), peer.close()]);
+  }
+});
+
 test('keeps long People search scrollable and keyboard-accessible across themes and viewports', async ({browser}, testInfo) => {
   const ownerContext = await browser.newContext({viewport: {width: 2560, height: 1440}});
   const owner = await ownerContext.newPage();
@@ -8297,7 +8610,7 @@ test('keeps long People search scrollable and keyboard-accessible across themes 
     await login(owner, adminEmail);
     await waitForLiveConnection(owner);
     const peopleSearch = owner.getByPlaceholder('Name or email');
-    await peopleSearch.fill('e2e-search-member');
+    await peopleSearch.fill('Member');
     const searchResults = owner.locator('.search-results');
     await expect(owner.locator('.group-search-status')).toContainText('11 people found.');
     await expect(searchResults.locator('.search-result')).toHaveCount(11);
@@ -8305,7 +8618,7 @@ test('keeps long People search scrollable and keyboard-accessible across themes 
     await expect(owner.locator('.chat-header h2')).toHaveText('Member 0');
     await owner.setViewportSize({width: 390, height: 844});
     await owner.getByRole('button', {name: 'Back to chats'}).click();
-    await peopleSearch.fill('e2e-search-member');
+    await peopleSearch.fill('Member');
     await owner.setViewportSize({width: 2560, height: 1440});
 
     for (const theme of ['dark', 'light'] as const) {
@@ -8339,7 +8652,7 @@ test('keeps long People search scrollable and keyboard-accessible across themes 
             scrollTop: results.scrollTop, scrollHeight: results.scrollHeight, clientHeight: results.clientHeight,
             scrollWidth: results.scrollWidth, clientWidth: results.clientWidth,
             firstResult: rect(results.querySelector<HTMLElement>('.search-result') ?? undefined),
-            lastResult: rect(results.querySelector<HTMLElement>('.search-result:last-child') ?? undefined),
+            lastResult: rect(results.querySelector<HTMLElement>('.search-person:last-child .search-result') ?? undefined),
             surface: getComputedStyle(results).backgroundColor, maxHeight: getComputedStyle(results).maxHeight,
             overflowY: getComputedStyle(results).overflowY,
             railScrollWidth: rail?.scrollWidth, railClientWidth: rail?.clientWidth,
@@ -8363,6 +8676,8 @@ test('keeps long People search scrollable and keyboard-accessible across themes 
         expect(searchGeometry.modeTabs?.bottom, context).toBeLessThanOrEqual(viewport.height + 1);
         expect(searchGeometry.modeTabs?.top, context).toBeGreaterThanOrEqual(0);
         expect(searchGeometry.firstConversation?.bottom, context).toBeLessThanOrEqual(viewport.height + 1);
+        expect(searchGeometry.firstConversation?.bottom, context).toBeLessThanOrEqual((searchGeometry.modeTabs?.top ?? 0) + 1);
+        expect(searchGeometry.firstConversation?.top, context).toBeGreaterThanOrEqual(searchGeometry.results.bottom - 1);
         expect(searchGeometry.firstConversation?.top, context).toBeGreaterThanOrEqual(0);
         expect(searchGeometry.scrollWidth, context).toBeLessThanOrEqual(searchGeometry.clientWidth + 1);
         expect(searchGeometry.railScrollWidth, context).toBeLessThanOrEqual((searchGeometry.railClientWidth ?? 0) + 1);
@@ -8372,10 +8687,16 @@ test('keeps long People search scrollable and keyboard-accessible across themes 
         const firstResult = searchResults.locator('.search-result').first();
         const lastResult = searchResults.locator('.search-result').last();
         await firstResult.focus();
-        for (let tab = 1; tab < people.length; tab += 1) await owner.keyboard.press('Tab');
+        for (let tab = 1; tab < people.length; tab += 1) {
+          await owner.keyboard.press('Tab');
+          await expect(searchResults.getByRole('button', {name: `Audio call Member ${tab - 1}`, exact: true})).toBeFocused();
+          await owner.keyboard.press('Tab');
+          await expect(searchResults.getByRole('button', {name: `Video call Member ${tab - 1}`, exact: true})).toBeFocused();
+          await owner.keyboard.press('Tab');
+        }
         await expect(lastResult, `${context} keyboard focus should reach the final result`).toBeFocused();
         const searchEnd = await searchResults.evaluate(results => {
-          const last = results.querySelector<HTMLElement>('.search-result:last-child');
+          const last = results.querySelector<HTMLElement>('.search-person:last-child .search-result');
           const bounds = last?.getBoundingClientRect();
           const region = results.getBoundingClientRect();
           const resultStyle = last ? getComputedStyle(last) : undefined;
@@ -9770,6 +10091,68 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     await owner.getByRole('button', {name: 'Return to group call'}).click();
     await expect(owner.locator('.group-call-panel')).toBeVisible();
     await expect(owner.locator('.call-minimized-banner-rail')).toHaveCount(0);
+    await expect(owner.locator('.person-option').filter({hasText: 'Deterministic media group'})).toHaveClass(/selected/);
+    // The last camera turning off no longer returns this room to audio-only
+    // layout. Check both edges of the restored video body's scrollport:
+    // offscreen device controls have layout boxes behind the fixed footer.
+    const restoredBody = owner.locator('.group-call-content');
+    for (const theme of ['light', 'dark'] as const) {
+      for (const viewport of [{width: 1440, height: 900}, {width: 390, height: 844}]) {
+        await owner.setViewportSize(viewport);
+        await setTheme(owner, theme);
+        await expect(owner.locator('.video-toolbar')).toBeVisible();
+        await expect(restoredBody.locator('.camera-off')).toHaveCount(2);
+        await expect(restoredBody.locator('video')).toHaveCount(0);
+        for (const edge of ['top', 'end'] as const) {
+          const layout = await restoredBody.evaluate((body, position) => {
+            body.scrollTop = position === 'top' ? 0 : body.scrollHeight;
+            const panel = body.closest('.group-call-panel')!;
+            const footer = panel.querySelector('.zwei-call-frame-footer')!.getBoundingClientRect();
+            const clip = body.getBoundingClientRect();
+            const target = position === 'top' ? '.camera-tiles button' : '.call-quality-trigger';
+            const targets = Array.from(body.querySelectorAll(target));
+            const visible = targets.every(button => {
+              const rect = button.getBoundingClientRect();
+              return rect.top >= clip.top - 1 && rect.bottom <= clip.bottom + 1 &&
+                rect.left >= clip.left - 1 && rect.right <= clip.right + 1 &&
+                button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+            });
+            const controls = Array.from(panel.querySelectorAll('button'), button => {
+              const rect = button.getBoundingClientRect();
+              const bounds = body.contains(button) ? clip : panel.getBoundingClientRect();
+              return {left: rect.left, right: rect.right, top: Math.max(rect.top, bounds.top), bottom: Math.min(rect.bottom, bounds.bottom)};
+            }).filter(rect => rect.bottom > rect.top);
+            const overlap = controls.some((a, i) => controls.slice(i + 1).some(b =>
+              a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top));
+            return {count: targets.length, visible, overlap, contained: clip.bottom <= footer.top + 1 &&
+              footer.bottom <= innerHeight && body.scrollWidth <= body.clientWidth && document.documentElement.scrollWidth <= innerWidth};
+          }, edge);
+          expect(layout, `${theme}/${viewport.width}px restored video ${edge}`).toEqual({
+            count: edge === 'top' ? 2 : 1, visible: true, overlap: false, contained: true,
+          });
+          await owner.screenshot({path: testInfo.outputPath(`group-video-restored-${theme}-${viewport.width}-${edge}.png`)});
+        }
+      }
+    }
+
+    // Keep the original audio-only card, restore and navigation contracts on
+    // a fresh room. Only a call boundary should clear the video stage.
+    owner.once('dialog', dialog => dialog.accept());
+    await owner.getByRole('button', {name: 'End group call for everyone'}).click();
+    await Promise.all([owner, observer].map(page => expect(page.locator('.group-call-terminal')).toContainText('Group call ended.')));
+    await owner.getByRole('button', {name: 'Join or start group audio call'}).click();
+    await observer.getByRole('button', {name: 'Join call', exact: true}).click();
+    await Promise.all([owner, observer].map(page => assertGroupCallAudioConnected(page)));
+    // The third invitee is absent. Exercise the transition to the same settled
+    // two-person state as before, not a race with the 30s ringing deadline.
+    await expect(owner.locator('.group-invitation-status')).toBeVisible();
+    await expect(owner.locator('.group-invitation-status')).toHaveCount(0, {timeout: 35_000});
+    await expect(owner.locator('.group-call-panel')).toContainText('2 participants in the group call.');
+    await owner.getByRole('button', {name: 'Minimize group call'}).click();
+    await owner.getByRole('button', {name: 'Back to chats'}).click();
+    await railGroupCall.getByRole('button', {name: 'Return to group call'}).click();
+    await expect(owner.locator('.group-call-panel')).toBeVisible();
+    await expect(owner.locator('.video-toolbar, app-call-camera-tiles')).toHaveCount(0);
     await expect(owner.locator('.person-option').filter({hasText: 'Deterministic media group'})).toHaveClass(/selected/);
     for (const theme of ['light', 'dark'] as const) {
       for (const viewport of [{width: 1440, height: 900}, {width: 390, height: 844}]) {

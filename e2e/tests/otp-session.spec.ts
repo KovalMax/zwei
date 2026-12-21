@@ -176,8 +176,10 @@ async function confirmedScope(page: Page): Promise<string> {
 }
 
 async function waitForCleanOTPRequestWindow(database: Client): Promise<void> {
-  const deadline = Date.now() + 120_000;
-  while (Date.now() < deadline) {
+  // A Docker VM clock correction must not skip the next database check.
+  // Only PostgreSQL determines whether the rolling window has cleared.
+  const deadline = performance.now() + 120_000;
+  while (performance.now() < deadline) {
     const result = await database.query<{remaining_ms: number}>(
       `SELECT COALESCE(GREATEST(0, CEIL(EXTRACT(EPOCH FROM (MAX(occurred_at) + interval '1 minute' - clock_timestamp())) * 1000)::integer), 0) AS remaining_ms
        FROM login_otp_budget_events

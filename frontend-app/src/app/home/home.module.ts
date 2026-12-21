@@ -23,6 +23,8 @@ import {GroupMemberListComponent} from './group-member-list.component';
 import {GroupRemoteAudioDirective} from './group-remote-audio.directive';
 import {HomeComponent} from './home.component';
 import {InlineGiphyComponent} from './inline-giphy.component';
+import {MessageActionsDirective} from './message-actions.directive';
+import {MessageActionSheetComponent} from './message-action-sheet.component';
 
 const routes: Routes = [{path: '', component: HomeComponent}];
 
@@ -47,6 +49,8 @@ const routes: Routes = [{path: '', component: HomeComponent}];
     exports: [CallSurfaceFrameComponent],
     imports: [
         CommonModule,
+        MessageActionsDirective,
+        MessageActionSheetComponent,
         ProfileComponent,
         WorkspaceNavigationComponent,
         AvatarComponent,

@@ -56,6 +56,7 @@ describe('HomeComponent', () => {
         expect(home.contactPending).toBe(true);
         home.searchQuery = 'Pine';
         home.searchUsers();
+        expect(home.contactPending).toBe(false);
         late.next({...conversation('fern'), kind:'direct'});
         late.complete();
         expect(home.searchQuery).toBe('Pine');
@@ -167,6 +168,157 @@ describe('HomeComponent', () => {
         const parts = component.messageDisplaySegments(base).filter(part => part.format === 'code' || part.format === 'code-block');
         for (const part of parts) await component.copyCode(part.text);
         expect(write.mock.calls).toEqual([['inline\\'], ['line\nend\\']]);
+    });
+
+    it('searches only loaded, authorized conversation names in the current scope independently of people', () => {
+        fixture.detectChanges();
+        const service = TestBed.inject(ConversationService);
+        vi.spyOn(service, 'searchUsers').mockReturnValue(throwError(() => new Error('unavailable')));
+        const page = vi.spyOn(service, 'listGroupPage').mockReturnValue(of({items: [groupConversation('Pine grove')], nextCursor: null}));
+        component.isLoading = false;
+        component.conversationsError = false;
+        component.groupSnapshotLoading = false;
+        component.conversations.next([conversation('Pine'), groupConversation('Spruce'),
+            {...groupConversation('Pine secret'), accessNeedsVerification: true as const}]);
+        component.groupNextCursor = 'more';
+        component.searchQuery = '  pINe ';
+        component.searchUsers();
+        fixture.detectChanges();
+        const host: HTMLElement = fixture.nativeElement;
+        const names = () => Array.from(host.querySelectorAll('.person-option'), row => row.getAttribute('aria-label'));
+        expect(names()).toEqual(['Pine']);
+        expect(host.textContent).toContain('Could not search for people');
+        expect(host.textContent).toContain('More groups may match');
+        expect(page).not.toHaveBeenCalled();
+        host.querySelector<HTMLButtonElement>('.load-more-groups')?.click();
+        fixture.detectChanges();
+        expect(names().sort()).toEqual(['Pine', 'Pine grove']);
+        expect(host.textContent).not.toContain('More groups may match');
+        component.archiveMode = 'archived';
+        component.conversations.next([groupConversation('Archived Pine')]);
+        fixture.detectChanges();
+        expect(names()).toEqual(['Archived Pine']);
+        component.searchQuery = 'example.test';
+        component.searchUsers();
+        fixture.detectChanges();
+        expect(names()).toEqual([]);
+        expect(host.textContent).toContain('No matching archived chats');
+    });
+
+    it('invalidates results and pending calls during IME input, searching once at commit without another input', () => {
+        fixture.detectChanges();
+        const service = TestBed.inject(ConversationService);
+        const person = {id: 'user-Pine', display_name: 'Pine', email: 'pine@example.test'};
+        const late = new Subject<UserSearchResult[]>();
+        const created = new Subject<Conversation>();
+        vi.spyOn(service, 'create').mockReturnValue(created);
+        const search = vi.spyOn(service, 'searchUsers').mockReturnValueOnce(of([person])).mockReturnValueOnce(late).mockReturnValue(of([]));
+        const start = vi.spyOn(component.call, 'start');
+        component.socketReady = true;
+        const host: HTMLElement = fixture.nativeElement;
+        const field = host.querySelector<HTMLInputElement>('[name="userSearch"]');
+        if (!field) throw new Error('Missing discovery field');
+        field.value = 'Pine';
+        field.dispatchEvent(new Event('input'));
+        fixture.detectChanges();
+        const video = host.querySelector<HTMLButtonElement>('[aria-label="Video call Pine"]');
+        video?.click();
+        expect(component.contactPending).toBe(true);
+        field.dispatchEvent(new CompositionEvent('compositionstart'));
+        field.value = '松';
+        field.dispatchEvent(new InputEvent('input', {isComposing: true}));
+        fixture.detectChanges();
+        expect(host.querySelector('.search-results')).toBeNull();
+        expect(component.contactPending).toBe(false);
+        expect(search).toHaveBeenCalledTimes(1);
+        created.next({...conversation('Pine'), kind: 'direct'});
+        expect(start).not.toHaveBeenCalled();
+        field.value = '松木';
+        field.dispatchEvent(new CompositionEvent('compositionend'));
+        expect(search).toHaveBeenLastCalledWith('松木');
+        field.dispatchEvent(new InputEvent('input'));
+        expect(search).toHaveBeenCalledTimes(2);
+        field.dispatchEvent(new CompositionEvent('compositionstart'));
+        field.value = '松林';
+        field.dispatchEvent(new InputEvent('input', {isComposing: false}));
+        late.next([person]);
+        expect(component.searchResults).toEqual([]);
+        expect(search).toHaveBeenCalledTimes(2);
+        field.dispatchEvent(new CompositionEvent('compositionend'));
+        expect(search).toHaveBeenLastCalledWith('松林');
+        expect(component.searchState).toBe('empty');
+        // Some mobile keyboards only flag composing input events.
+        field.value = '杉';
+        field.dispatchEvent(new InputEvent('input', {isComposing: true}));
+        expect(search).toHaveBeenCalledTimes(3);
+        field.value = '杉木';
+        field.dispatchEvent(new InputEvent('input', {isComposing: false}));
+        expect(search).toHaveBeenLastCalledWith('杉木');
+    });
+
+    it('distinguishes all duplicate People actions by visible email without changing unique labels', () => {
+        fixture.detectChanges();
+        const people = ['birch', 'pine', 'oak'].map((id, i) => ({id, display_name: i === 2 ? 'Oak' : 'Fern', email: `${id}@example.test`}));
+        vi.spyOn(TestBed.inject(ConversationService), 'searchUsers').mockReturnValue(of(people));
+        component.changeSection('people');
+        component.searchQuery = 'example';
+        component.searchUsers();
+        fixture.detectChanges();
+        const host: HTMLElement = fixture.nativeElement;
+        const rows = host.querySelectorAll('.search-person');
+        expect(rows).toHaveLength(3);
+        rows.forEach((row, i) => {
+            const label = i === 2 ? 'Oak' : `Fern, ${people[i].email}`;
+            expect(row.querySelector('small')?.textContent).toBe(people[i].email);
+            expect(Array.from(row.querySelectorAll('button'), button => button.getAttribute('aria-label')))
+                .toEqual([`Message ${label}`, `Audio call ${label}`, `Video call ${label}`]);
+        });
+    });
+
+    it('guards global People launches against duplicate clicks and a call arriving during creation', () => {
+        fixture.detectChanges();
+        const service = TestBed.inject(ConversationService);
+        const created = new Subject<Conversation>();
+        const create = vi.spyOn(service, 'create').mockReturnValue(created);
+        vi.spyOn(service, 'searchUsers').mockReturnValue(of([{id: 'user-Pine', display_name: 'Pine', email: 'pine@example.test'}]));
+        const start = vi.spyOn(component.call, 'start');
+        const select = vi.spyOn(component, 'selectConversation');
+        component.socketReady = true;
+        component.changeSection('people');
+        component.searchQuery = 'pine';
+        component.searchUsers();
+        fixture.detectChanges();
+        const host: HTMLElement = fixture.nativeElement;
+        const action = (name: string) => host.querySelector<HTMLButtonElement>(`.search-results [aria-label="${name} Pine"]`);
+        expect(action('Message')).not.toBeNull();
+        action('Video call')?.click();
+        action('Audio call')?.click();
+        expect(create).toHaveBeenCalledTimes(1);
+        vi.spyOn(component.call, 'state', 'get').mockReturnValue({...component.call.state, phase: 'incoming'});
+        created.next({...conversation('Pine'), kind: 'direct'});
+        created.complete();
+        expect(select).not.toHaveBeenCalled();
+        expect(start).not.toHaveBeenCalled();
+        expect(component.searchQuery).toBe('pine');
+    });
+
+    it('starts an audio-only call from People using the resolved direct conversation', () => {
+        fixture.detectChanges();
+        const service = TestBed.inject(ConversationService);
+        const direct = {...conversation('Pine'), kind: 'direct' as const};
+        component.conversations.next([direct]);
+        vi.spyOn(service, 'create').mockReturnValue(of(direct));
+        vi.spyOn(service, 'searchUsers').mockReturnValue(of([{id: 'user-Pine', display_name: 'Pine', email: 'pine@example.test'}]));
+        const start = vi.spyOn(component.call, 'start').mockResolvedValue(undefined);
+        component.socketReady = true;
+        component.changeSection('people');
+        component.searchQuery = 'pine';
+        component.searchUsers();
+        fixture.detectChanges();
+        const host: HTMLElement = fixture.nativeElement;
+        host.querySelector<HTMLButtonElement>('.search-results [aria-label="Audio call Pine"]')?.click();
+        expect(start).toHaveBeenCalledExactlyOnceWith('Pine', 'user-Pine', false);
+        expect(component.searchQuery).toBe('');
     });
 
     it('renders people-search failures as actionable shared notices', () => {
@@ -349,6 +501,33 @@ describe('HomeComponent', () => {
         } finally {
             if (width) Object.defineProperty(window, 'innerWidth', width);
         }
+    });
+
+    it('keeps the group video stage after the last remote camera stops only for this room', () => {
+        const group = component.groupCall;
+        if (!group) throw new Error('Group call facade missing');
+        const states = new BehaviorSubject(group.state);
+        Object.defineProperty(group, 'state$', {value: states.asObservable()});
+        vi.spyOn(group, 'state', 'get').mockImplementation(() => states.value);
+        fixture.detectChanges();
+        component.selectedConversation = groupConversation('group-active-call');
+        const room = {room_id: 'room-1', conversation_id: 'group-active-call', generation: 1, membership_revision: 1,
+            status: 'active' as const, expires_at: '2026-01-01T00:00:00Z', participants: []};
+        const peer = {userID: 'member', deviceID: 'device'};
+        const audio: GroupCallState = {...states.value, phase: 'active', room, peers: [peer]};
+        states.next(audio);
+        expect(component.groupCallCameras()).toHaveLength(0);
+        states.next({...audio, peers: [{...peer, cameraStream: new MediaStream()}]});
+        expect(component.videoStage).toBe(true);
+        states.next(audio);
+        expect(component.videoStage).toBe(true);
+        expect(component.groupCallCameras().map(tile => tile.stream)).toEqual([undefined, undefined]);
+        states.next({...audio, room: {...room, generation: 2}});
+        expect(component.videoStage).toBe(false);
+        states.next({...audio, cameraStream: new MediaStream()});
+        states.next({...audio, phase: 'left'});
+        states.next(audio);
+        expect(component.groupCallCameras()).toHaveLength(0);
     });
 
     it('minimizes an ongoing group call and shows its restore action on the chats rail', async () => {
@@ -3704,6 +3883,38 @@ describe('HomeComponent', () => {
         expect(historyComponent.peerPresenceLabel()).toBe('Online');
     });
 
+    for (const order of ['selected', 'listed', 'listed after lookup', 'unknown'] as const) {
+        it(`does not mistake a direct chat for a revoked group on conversation.created (${order})`, () => {
+            const chat = conversation('created');
+            const refresh = new Subject<Conversation[]>();
+            const lookup = new Subject<GroupConversation>();
+            const getGroup = vi.fn().mockReturnValue(lookup);
+            const list = vi.fn().mockReturnValue(refresh);
+            const send = vi.fn();
+            const organization = {invalidate: vi.fn(), reload: vi.fn(), missingGroups: () => []};
+            const home = createHomeComponent({list, getGroup} as unknown as ConversationService, {} as AuthService,
+                {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {send, close: vi.fn()} as unknown as DataProviderService,
+                {close: vi.fn()} as unknown as CallFacade);
+            Object.assign(home, {organization});
+            if (order === 'selected') home.selectedConversation = chat;
+            if (order === 'listed') home.conversations.next([chat]);
+
+            home.handleSocketEvent({version: WEBSOCKET_PROTOCOL_VERSION, type: 'conversation.created', payload: {conversation_id: chat.id}});
+            expect(list).toHaveBeenCalledTimes(1);
+            expect(send).toHaveBeenCalledWith({type: 'presence.refresh'});
+            const pending = order === 'listed after lookup' || order === 'unknown';
+            expect(getGroup).toHaveBeenCalledTimes(pending ? 1 : 0);
+            if (pending) {
+                expect(lookup.observed).toBe(true);
+                refresh.next(order === 'unknown' ? [] : [chat]);
+                refresh.complete();
+                lookup.error(new GroupProjectionNotFoundError());
+            }
+            expect(organization.invalidate).toHaveBeenCalledTimes(order === 'unknown' ? 1 : 0);
+            home.ngOnDestroy();
+        });
+    }
+
     it('retries a failed conversation refresh after a conversation-created event', fakeAsync(async () => {
         const list = vi.fn().mockName('list').mockReturnValueOnce(throwError(() => new Error('temporary failure'))).mockReturnValueOnce(of([conversation('new')]));
         const historyComponent = createHomeComponent({ list } as unknown as ConversationService, {} as AuthService, { markForCheck: vi.fn().mockName('markForCheck') } as unknown as ChangeDetectorRef, { send: vi.fn().mockName('send').mockReturnValue(true), close: () => undefined } as unknown as DataProviderService, { close: () => undefined } as CallFacade);
@@ -4332,6 +4543,40 @@ describe('HomeComponent', () => {
             [{ type: 'typing.stop', payload: { conversation_id: 'typing-conversation' } }],
         ]);
         expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects expired or unavailable swipe and keyboard reply targets without disturbing a draft', () => {
+        component.selectedConversation = conversation('active');
+        component.draft = 'unsent';
+        const row = ownMessage('active', 1);
+        for (const invalid of [{expiresAt: new Date(Date.now() - 1).toISOString()}, {pending: true}, {uncertain: true},
+            {deletedAt: row.createdAt}, {sequence: 0}, {conversationId: 'old'}, {kind: 'system' as const}, {contentType: 'sticker' as const}]) {
+            component.startReply({...row, ...invalid});
+            expect(component.replyTarget).toBeUndefined();
+        }
+        expect(component.draft).toBe('unsent');
+    });
+
+    it('opens message actions only for eligible rows and dismisses a deleted target', () => {
+        fixture.detectChanges();
+        const row = ownMessage('active', 1);
+        component.selectedConversation = conversation('active');
+        component.messages = [row];
+        component.cancelGroupCreation();
+        fixture.detectChanges();
+        const host: HTMLElement = fixture.nativeElement;
+        const bubble = host.querySelector('article.message-bubble');
+        expect(bubble).not.toBeNull();
+        const context = new MouseEvent('contextmenu', {bubbles: true, cancelable: true});
+        bubble?.dispatchEvent(context);
+        fixture.detectChanges();
+        expect(context.defaultPrevented).toBe(true);
+        expect(host.querySelector('dialog[open]')?.textContent).toContain('Reply');
+        component.messages = [{...row, deletedAt: row.createdAt}];
+        component.cancelGroupCreation();
+        fixture.detectChanges();
+        expect(host.querySelector('dialog[open]')).toBeNull();
+        expect(host.querySelector('.reply-action')).toBeNull();
     });
 
     it('preserves the reply target and draft on enqueue failure, and sends a correlated reply on retry', () => {

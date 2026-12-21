@@ -309,7 +309,7 @@ test('stable authenticated Home, search, and group-create visual baselines', asy
         expect(shell).toEqual({separate: true, usable: true});
         await nav.getByRole('button', {name: 'People'}).click();
         await page.getByPlaceholder('Name or email').fill('E2E Admin');
-        await expect(page.getByRole('button', {name: 'Start a conversation with E2E Admin'})).toBeVisible();
+        await expect(page.getByRole('button', {name: 'Message E2E Admin', exact: true})).toBeVisible();
         await nav.getByRole('button', {name: 'Me', exact: true}).click();
         const profile = page.locator('.conversation-rail .profile-page');
         await expect(profile.getByRole('heading', {name: 'Profile', exact: true})).toBeVisible();
