@@ -1,3 +1,4 @@
+import {audioDeviceLabel, audioDevices, hasAudioOutputSink} from './audio-devices';
 import {Injectable, OnDestroy} from '@angular/core';
 import {preferredCapture, readPreference} from '../shared/browser-preferences';
 import {BehaviorSubject, Subscription} from 'rxjs';
@@ -751,13 +752,12 @@ export class CallFacade implements OnDestroy {
     }
     private async applyOutputDevice(audio: HTMLAudioElement, deviceID: string, generation = this.callGeneration): Promise<boolean> {
         if (!this.isCurrentGeneration(generation)) return false;
-        const selectableAudio = audio as HTMLAudioElement & {setSinkId?: (sinkID: string) => Promise<void>};
-        if (typeof selectableAudio.setSinkId !== 'function') {
+        if (!hasAudioOutputSink(audio)) {
             if (this.isCurrentGeneration(generation)) this.setState({...this.state, outputSelectionSupported: false, statusLabel: 'This browser does not support speaker selection.'});
             return false;
         }
         try {
-            await selectableAudio.setSinkId(deviceID);
+            await audio.setSinkId(deviceID);
             return this.isCurrentGeneration(generation);
         } catch {
             if (this.isCurrentGeneration(generation)) this.setState({...this.state, outputSelectionSupported: true, statusLabel: 'Could not change the speaker.'});
@@ -769,8 +769,10 @@ export class CallFacade implements OnDestroy {
         try {
             const devices = await navigator.mediaDevices.enumerateDevices();
             if (!this.isCurrentGeneration(generation)) return;
-            const inputDevices = devices.filter(device => device.kind === 'audioinput').map(device => ({deviceID: device.deviceId, label: device.label || 'Microphone'}));
-            const outputDevices = devices.filter(device => device.kind === 'audiooutput').map(device => ({deviceID: device.deviceId, label: device.label || 'Speaker'}));
+            const audio = audioDevices(devices);
+            const option = (device: MediaDeviceInfo) => ({deviceID: device.deviceId, label: audioDeviceLabel(device)});
+            const inputDevices = audio.inputDevices.map(option);
+            const outputDevices = audio.outputDevices.map(option);
             const outputSelectionSupported = typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype;
             const selectedInputDeviceID = inputDevices.some(device => device.deviceID === this.selectedInputDeviceID) ? this.selectedInputDeviceID : inputDevices[0]?.deviceID;
             const selectedOutputDeviceID = outputSelectionSupported && outputDevices.some(device => device.deviceID === this.selectedOutputDeviceID) ? this.selectedOutputDeviceID : undefined;

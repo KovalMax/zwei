@@ -1,5 +1,6 @@
 import {ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, HostListener, Inject, OnDestroy, OnInit, Optional, QueryList, ViewChild, ViewChildren} from '@angular/core';
 import {MatTooltip} from '@angular/material/tooltip';
+import {audioDeviceLabel} from './audio-devices';
 import {WorkspaceSection} from './workspace-navigation.component';
 import {IdentityService} from '../shared/identity.service';
 import {PictureDirectory} from '../shared/picture-directory.service';
@@ -9,8 +10,8 @@ import {MessageChanges} from './message-changes.service';
 import {CallHistoryService, CallRecord, mergeTimeline} from './call-history.service';
 import {unreadBoundary} from './timeline';
 import {applyChatAppearance} from '../shared/browser-preferences';
-import {BehaviorSubject, finalize, fromEvent, map, merge, Observable, Subscription, timeout, timer} from 'rxjs';
-import {Conversation, GroupConversation, GroupMember, GroupPeerReadCursor, GroupRole} from './conversation.model';
+import {BehaviorSubject, finalize, fromEvent, map, merge, Observable, Subscription, timer} from 'rxjs';
+import {Conversation, GroupConversation, GroupMember, GroupRole} from './conversation.model';
 import {compareConversationActivityDescending} from './conversation-activity';
 import {ConversationService, GroupProjectionNotFoundError} from './conversation.service';
 import {HomeGroupAccessContext, HomeGroupAccessFacade, HomeGroupAccessOutcome} from './home-group-access-facade.service';
@@ -38,7 +39,9 @@ import {parseGiphyMedia} from './giphy-media';
 import {GiphySearchPage, GiphySearchResult, GiphySearchService} from './giphy-search.service';
 import {PwaService} from '../pwa/pwa.service';
 import {PushClickIntent, PushClickService} from '../pwa/push-click.service';
-import {HttpErrorResponse} from '@angular/common/http';
+import {GroupReadProjection} from './group-read-projection';
+import {PushNavigation} from './push-navigation';
+import {ReplyQuoteQueue} from './reply-quote-queue';
 
 const GIPHY_SEARCH_COOLDOWN_MS = 750;
 const REPLY_JUMP_PAGE_LIMIT = 10;
@@ -135,13 +138,23 @@ export class HomeComponent implements OnInit, OnDestroy {
     public draftFormatted = false;
     public replyTarget?: Message;
     public replyQuotes = new Map<string, {state: 'loading' | 'available' | 'unavailable' | 'error'; message?: Message}>();
-    private replyRequests = new Subscription();
     private replyJumpID?: string;
-    private replyQueue: string[] = [];
-    private replyActive = false;
-    private replyTimer?: number;
-    private replyLastRequestAt = 0;
-    private replyGeneration = 0;
+    private readonly replyLookups = new ReplyQuoteQueue(
+        () => this.selectedConversation?.id,
+        (conversationID, targetID) => this.conversationService.message(conversationID, targetID),
+        (targetID, target, missing) => {
+            const current = target && (this.changes?.current(target) ?? target);
+            if (current && !current.deletedAt) {
+                this.replyQuotes.set(targetID, {state: 'available', message: current});
+                if (this.replyJumpID === targetID) this.beginReplyJump(targetID);
+            } else {
+                this.replyQuotes.set(targetID, {state: missing || current?.deletedAt ? 'unavailable' : 'error'});
+                if (missing && this.replyTarget?.id === targetID) this.replyTarget = undefined;
+                if (this.replyJumpID === targetID) this.replyJumpID = undefined;
+            }
+            this.changeDetector.markForCheck();
+        },
+    );
     public emojiPickerOpen = false;
     public giphyPickerOpen = false;
     public giphyQuery = '';
@@ -322,13 +335,12 @@ export class HomeComponent implements OnInit, OnDestroy {
     private callStateSubscription?: Subscription;
     private groupCallStateSubscription?: Subscription;
     private readonly peerReadSequences = new Map<string, number>();
-    private readonly groupPeerReadCursors = new Map<string, Map<string, GroupPeerReadCursor>>();
+    private readonly groupReads = new GroupReadProjection();
     private readonly ownReadSequences = new Map<string, number>();
     public showDepartedGroupStatus = false;
     public pushCallNotice = '';
     public highlightedMessageID?: string;
-    private pendingPushIntent?: PushClickIntent;
-    private pendingPushConversationLoadID?: string;
+    private readonly pushNavigation = new PushNavigation();
     private pendingPushMessageID?: string;
     private pendingPushRecoveryRequest?: string;
     private pendingPushRecoveryCallID?: string;
@@ -337,8 +349,6 @@ export class HomeComponent implements OnInit, OnDestroy {
     private pendingPushGroupConversationID?: string;
     private pendingPushRequestGeneration?: number;
     private pushIntentGeneration = 0;
-    private pendingPushCallTimeout?: number;
-    private pushConversationLoadGeneration = 0;
     private pushMessageScrollTimer?: number;
     private pushMessageClearTimer?: number;
     private readonly groupAccess: HomeGroupAccessFacade;
@@ -385,11 +395,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.replyJumpID = undefined;
         this.pendingPushMessageID = undefined;
         this.clearPendingPushCallRequests();
-        this.pushConversationLoadGeneration++;
-        this.pendingPushConversationLoadID = undefined;
-        this.pendingPushIntent = undefined;
-        if (this.pendingPushCallTimeout !== undefined) window.clearTimeout(this.pendingPushCallTimeout);
-        this.pendingPushCallTimeout = undefined;
+        this.pushNavigation.finish();
         window.clearTimeout(this.pushMessageScrollTimer);
         window.clearTimeout(this.pushMessageClearTimer);
         this.highlightedMessageID = undefined;
@@ -397,15 +403,10 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     private handlePushClickIntent(intent: PushClickIntent): void {
         this.cancelPushNavigation();
-        this.pendingPushIntent = intent;
-        if (intent.kind !== 'message') this.pendingPushCallTimeout = window.setTimeout(() => {
-            if (this.pendingPushIntent !== intent) return;
-            this.pendingPushIntent = undefined;
-            this.pendingPushConversationLoadID = undefined;
-            this.pendingPushCallTimeout = undefined;
+        this.pushNavigation.start(intent, () => {
             this.pushCallNotice = 'This call notification has expired. Open Zwei to check again.';
             this.changeDetector.markForCheck();
-        }, 30_000);
+        });
         this.applyPushIntentIfReady();
     }
 
@@ -489,7 +490,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.cancelPushNavigation();
         this.resetTimeline(0);
         this.cancelDraftComposition();
-        this.resetReplyLookups();
+        this.replyLookups.reset();
         this.clearGiphyPicker();
         window.clearTimeout(this.giphySearchCooldownTimer);
         this.conversationRefreshGeneration++;
@@ -592,8 +593,9 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     public groupCallControls(): readonly CallPresentationControl[] {
         const state = this.groupCall?.state;
-        const inputDevices = state?.inputDevices.map(device => ({id: device.deviceId, label: device.label || 'Microphone'})) || [];
-        const outputDevices = state?.outputDevices.map(device => ({id: device.deviceId, label: device.label || 'Speaker'})) || [];
+        const option = (device: MediaDeviceInfo) => ({id: device.deviceId, label: audioDeviceLabel(device)});
+        const inputDevices = state?.inputDevices.map(option) || [];
+        const outputDevices = state?.outputDevices.map(option) || [];
         return [
             this.deviceControl('microphone', 'Microphone input', state?.selectedInputID || '', [{id: '', label: 'Current microphone'}, ...inputDevices], !state?.localStream),
             this.deviceControl('speaker', 'Speaker output', state?.selectedOutputID || '', [{id: '', label: 'System default'}, ...outputDevices], !state?.localStream || !state.outputDevices.length),
@@ -972,14 +974,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (message.kind === 'system' || message.contentType === 'sticker') return false;
         const conversation = this.conversations.getValue().find(item => item.id === message.conversationId) || (this.selectedConversation?.id === message.conversationId ? this.selectedConversation : undefined);
         if (conversation?.kind === 'group') {
-            if (message.pending || !this.isOwnMessage(message)) return false;
-            const activeOtherMembers = conversation.members.filter(member => member.userId !== this.profile?.id);
-            const cursors = this.groupPeerReadCursors.get(message.conversationId);
-            const qualifies = (candidate: Message): boolean => candidate.contentType !== 'sticker' && activeOtherMembers.some(member => {
-                const cursor = cursors?.get(member.userId);
-                return cursor !== undefined && cursor.sequence >= candidate.sequence && cursor.visibleFromSequence <= candidate.sequence && member.visibleFromSequence <= candidate.sequence;
-            });
-            return qualifies(message);
+            return this.groupReads.readByMember(conversation, message.sequence, this.profile?.id);
         }
         const readSequence = this.peerReadSequences.get(message.conversationId) || 0;
         return message.sequence > 0 && message.sequence <= readSequence;
@@ -1121,7 +1116,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                 : 'Select text without partial mentions, backticks, or existing formatting to apply this style.';
             return;
         }
-        if (this.pendingPushIntent) this.cancelPushNavigation();
+        if (this.pushNavigation.intent) this.cancelPushNavigation();
         this.draft = result.body;
         this.draftSnapshot = result.body;
         this.draftMentions.splice(0, this.draftMentions.length, ...result.mentions);
@@ -1343,7 +1338,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public onDraftCompositionStart(): void {
-        if (this.pendingPushIntent) this.cancelPushNavigation();
+        if (this.pushNavigation.intent) this.cancelPushNavigation();
         this.pendingDraftEdit = undefined;
         this.draftComposing = true;
         this.draftCompositionGeneration++;
@@ -1382,7 +1377,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public onDraftChange(edit?: DraftEditRange, textarea = this.messageDraft?.nativeElement): void {
-        if (this.pendingPushIntent) this.cancelPushNavigation();
+        if (this.pushNavigation.intent) this.cancelPushNavigation();
         this.pendingDraftEdit = undefined;
         const previous = this.draftSnapshot;
         const inlineLineBreak = this.draftFormatted && hasUnsafeInlineLineBreak(previous, this.draft, edit);
@@ -2000,7 +1995,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                 const cursor = toGroupPeerReadCursor(wireCursor);
                 const candidate = this.conversations.getValue().find(item => item.id === event.payload.conversation_id) || (this.selectedConversation?.id === event.payload.conversation_id ? this.selectedConversation : undefined);
                 const group = candidate?.kind === 'group' ? candidate : undefined;
-                if (cursor && group?.members.some(member => member.userId === cursor.userId && member.userId !== this.profile?.id)) this.storeGroupPeerReadCursor(event.payload.conversation_id, cursor);
+                if (cursor && group) this.groupReads.apply(group, cursor, this.profile?.id, 'realtime');
             }
             this.changeDetector.markForCheck();
             return;
@@ -2262,19 +2257,18 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     private applyPushIntentIfReady(): void {
-        const intent = this.pendingPushIntent;
+        const intent = this.pushNavigation.intent;
         if (!intent || this.initialConversationLoadState !== 'ready') return;
         const conversation = this.conversations.getValue().find(item => item.id === intent.conversationID);
         if (!conversation) {
-            if (this.pendingPushConversationLoadID === intent.conversationID) return;
-            this.pendingPushConversationLoadID = intent.conversationID;
-            const loadGeneration = ++this.pushConversationLoadGeneration;
+            const loadGeneration = this.pushNavigation.beginLookup(intent);
+            if (loadGeneration === undefined) return;
             const request = this.conversationService.getGroup(intent.conversationID).subscribe({
                 next: group => {
-                    if (loadGeneration !== this.pushConversationLoadGeneration || this.pendingPushConversationLoadID !== intent.conversationID || this.pendingPushIntent !== intent) return;
-                    this.pendingPushConversationLoadID = undefined;
+                    if (!this.pushNavigation.isCurrent(intent, loadGeneration)) return;
+                    this.pushNavigation.lookupComplete();
                     if (group.id !== intent.conversationID) {
-                        this.pendingPushIntent = undefined;
+                        this.pushNavigation.finish();
                         this.pushCallNotice = 'This notification is no longer available.';
                         this.changeDetector.markForCheck();
                         return;
@@ -2283,15 +2277,14 @@ export class HomeComponent implements OnInit, OnDestroy {
                     this.applyPushIntentIfReady();
                 },
                 error: (error: unknown) => {
-                    if (loadGeneration !== this.pushConversationLoadGeneration || this.pendingPushConversationLoadID !== intent.conversationID || this.pendingPushIntent !== intent) return;
+                    if (!this.pushNavigation.isCurrent(intent, loadGeneration)) return;
                     // A group-detail 404 is not proof that an authorized direct
                     // conversation is unavailable: direct conversations may be archived.
                     if (intent.kind === 'message' && error instanceof GroupProjectionNotFoundError) {
                         this.recoverArchivedDirectPushIntent(intent, loadGeneration);
                         return;
                     }
-                    this.pendingPushConversationLoadID = undefined;
-                    this.pendingPushIntent = undefined;
+                    this.pushNavigation.finish();
                     this.pushCallNotice = 'This notification is no longer available.';
                     this.changeDetector.markForCheck();
                 },
@@ -2303,10 +2296,7 @@ export class HomeComponent implements OnInit, OnDestroy {
             this.selectConversation(conversation, true);
             return;
         }
-        this.pendingPushIntent = undefined;
-        this.pendingPushConversationLoadID = undefined;
-        if (this.pendingPushCallTimeout !== undefined) window.clearTimeout(this.pendingPushCallTimeout);
-        this.pendingPushCallTimeout = undefined;
+        this.pushNavigation.finish();
         if (conversation.kind === 'group' && conversation.accessNeedsVerification) {
             this.pushCallNotice = 'This notification is no longer available.';
             this.changeDetector.markForCheck();
@@ -2357,23 +2347,21 @@ export class HomeComponent implements OnInit, OnDestroy {
     private recoverArchivedDirectPushIntent(intent: PushClickIntent, loadGeneration: number): void {
         const request = this.conversationService.listDirect(true).subscribe({
             next: archivedDirect => {
-                if (loadGeneration !== this.pushConversationLoadGeneration || this.pendingPushIntent !== intent) return;
+                if (!this.pushNavigation.isCurrent(intent, loadGeneration)) return;
                 const conversation = archivedDirect.find(item => item.id === intent.conversationID && item.kind !== 'group');
                 if (!conversation) {
-                    this.pendingPushConversationLoadID = undefined;
-                    this.pendingPushIntent = undefined;
+                    this.pushNavigation.finish();
                     this.pushCallNotice = 'This notification is no longer available.';
                     this.changeDetector.markForCheck();
                     return;
                 }
-                this.pendingPushConversationLoadID = undefined;
+                this.pushNavigation.lookupComplete();
                 if (this.archiveMode !== 'archived') this.changeArchiveMode('archived', false, true);
                 else this.startInitialConversationLoad(0);
             },
             error: () => {
-                if (loadGeneration !== this.pushConversationLoadGeneration || this.pendingPushIntent !== intent) return;
-                this.pendingPushConversationLoadID = undefined;
-                this.pendingPushIntent = undefined;
+                if (!this.pushNavigation.isCurrent(intent, loadGeneration)) return;
+                this.pushNavigation.finish();
                 this.pushCallNotice = 'This notification is no longer available.';
                 this.changeDetector.markForCheck();
             },
@@ -2485,7 +2473,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (reconciledConversation?.kind === 'group') {
             for (const wireCursor of event.payload.peer_read_cursors || []) {
                 const cursor = toGroupPeerReadCursor(wireCursor);
-                if (cursor && cursor.userId !== this.profile?.id && reconciledConversation.members.some(member => member.userId === cursor.userId)) this.storeGroupPeerReadCursor(request.conversationID, cursor);
+                if (cursor) this.groupReads.apply(reconciledConversation, cursor, this.profile?.id, 'realtime');
             }
         } else {
             this.peerReadSequences.set(request.conversationID, Math.max(this.peerReadSequences.get(request.conversationID) ?? 0, event.payload.peer_read_sequence));
@@ -2496,14 +2484,6 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (event.payload.has_more) {
             this.reconcileSelectedConversation(request.generation, event.payload.next_after_sequence);
         }
-    }
-
-    private storeGroupPeerReadCursor(conversationID: string, cursor: GroupPeerReadCursor): void {
-        const cursors = this.groupPeerReadCursors.get(conversationID) || new Map<string, GroupPeerReadCursor>();
-        const current = cursors.get(cursor.userId);
-        if (!current || cursor.visibleFromSequence > current.visibleFromSequence ||
-            (cursor.visibleFromSequence === current.visibleFromSequence && cursor.sequence > current.sequence)) cursors.set(cursor.userId, cursor);
-        this.groupPeerReadCursors.set(conversationID, cursors);
     }
 
     private clearRemoteTypingState(): void {
@@ -2897,7 +2877,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         }
         this.clearedGroupProjections.add(groupID);
         this.groupAccess.markProjectionChanged();
-        this.groupPeerReadCursors.delete(groupID);
+        this.groupReads.forget(groupID);
         this.ownReadSequences.delete(groupID);
         this.peerReadSequences.delete(groupID);
         if (this.groupMembershipRefreshErrorConversationID === groupID) {
@@ -3104,7 +3084,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     private clearReplies(): void {
-        this.resetReplyLookups();
+        this.replyLookups.reset();
         this.replyQuotes.clear();
         this.replyTarget = undefined;
         if (this.replyJumpID && this.pendingPushMessageID === this.replyJumpID) {
@@ -3114,21 +3094,11 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.replyJumpID = undefined;
     }
 
-    private resetReplyLookups(): void {
-        this.replyGeneration++;
-        window.clearTimeout(this.replyTimer);
-        this.replyTimer = undefined;
-        this.replyRequests.unsubscribe();
-        this.replyRequests = new Subscription();
-        this.replyQueue = [];
-        this.replyActive = false;
-    }
-
     private loadReplyQuotes(revalidate = false): void {
         const conversationID = this.selectedConversation?.id;
         if (!conversationID) return;
         if (revalidate) {
-            this.resetReplyLookups();
+            this.replyLookups.reset();
             this.replyQuotes.clear();
         }
         for (const message of [...this.messages].reverse()) {
@@ -3144,55 +3114,7 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     private enqueueReplyQuote(targetID: string, priority = false): void {
         this.replyQuotes.set(targetID, {state: 'loading'});
-        this.replyQueue = this.replyQueue.filter(id => id !== targetID);
-        if (priority) this.replyQueue.unshift(targetID); else this.replyQueue.push(targetID);
-        this.pumpReplyQueue();
-    }
-
-    private pumpReplyQueue(): void {
-        if (this.replyActive || this.replyTimer || !this.replyQueue.length || !this.selectedConversation) return;
-        const delay = Math.max(0, this.replyLastRequestAt + 1000 - Date.now());
-        if (delay) {
-            this.replyTimer = window.setTimeout(() => { this.replyTimer = undefined; this.pumpReplyQueue(); }, delay);
-            return;
-        }
-        const targetID = this.replyQueue.shift();
-        if (!targetID) return;
-        const conversationID = this.selectedConversation.id;
-        const generation = this.replyGeneration;
-        this.replyActive = true;
-        this.replyLastRequestAt = Date.now();
-        this.replyRequests.add(this.conversationService.message(conversationID, targetID).pipe(timeout({first: 15_000}), finalize(() => {
-            if (generation !== this.replyGeneration) return;
-            this.replyActive = false;
-            this.pumpReplyQueue();
-        })).subscribe({
-            next: target => {
-                if (generation !== this.replyGeneration || this.selectedConversation?.id !== conversationID) return;
-                const current = this.changes?.current(target) ?? target;
-                if (current.deletedAt) {
-                    this.replyQuotes.set(targetID, {state:'unavailable'});
-                    if (this.replyJumpID === targetID) this.replyJumpID = undefined;
-                    this.changeDetector.markForCheck();
-                    return;
-                }
-                this.replyQuotes.set(targetID, {state: 'available', message: current});
-                if (this.replyJumpID === targetID) this.beginReplyJump(targetID);
-                this.changeDetector.markForCheck();
-            },
-            error: (error: unknown) => {
-                if (generation !== this.replyGeneration || this.selectedConversation?.id !== conversationID) return;
-                if (error instanceof HttpErrorResponse && error.status === 429) {
-                    const retrySeconds = Number(error.headers.get('Retry-After'));
-                    const wait = Number.isFinite(retrySeconds) && retrySeconds > 0 ? Math.min(retrySeconds, 3600) * 1000 : 60_000;
-                    this.replyLastRequestAt = Date.now() + wait - 1000;
-                }
-                this.replyQuotes.set(targetID, {state: error instanceof HttpErrorResponse && error.status === 404 ? 'unavailable' : 'error'});
-                if (error instanceof HttpErrorResponse && error.status === 404 && this.replyTarget?.id === targetID) this.replyTarget = undefined;
-                if (this.replyJumpID === targetID) this.replyJumpID = undefined;
-                this.changeDetector.markForCheck();
-            },
-        }));
+        this.replyLookups.enqueue(targetID, priority);
     }
 
     private loadHistory(before?: string, prepend = false, pushPagination?: {messageID: string; generation: number; requestedCursors: Set<string>}, recoveryConversationID?: string): void {
@@ -3235,10 +3157,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                     const selected = this.selectedConversation;
                     for (const cursor of history.peerReadCursors ?? []) {
                         if (selected?.kind === 'group') {
-                            if (cursor.userId !== this.profile?.id && selected.members.some(member =>
-                                member.userId === cursor.userId && member.visibleFromSequence === cursor.visibleFromSequence)) {
-                                this.storeGroupPeerReadCursor(conversationID, cursor);
-                            }
+                            this.groupReads.apply(selected, cursor, this.profile?.id, 'history');
                         } else if (selected?.otherUserId === cursor.userId) {
                             this.peerReadSequences.set(conversationID, Math.max(this.peerReadSequences.get(conversationID) ?? 0, cursor.sequence));
                         }

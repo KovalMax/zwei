@@ -891,6 +891,24 @@ describe('HomeComponent', () => {
         home.ngOnDestroy();
     });
 
+    it('expires only the latest pending call notification and cancels expiry on teardown', fakeAsync(async () => {
+        const intents = new Subject<PushClickIntent>();
+        const {home, snapshot} = pushIntentHome(intents);
+        const click = () => intents.next({kind: 'direct-call', callID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', conversationID: snapshot.id});
+        click();
+        await tick(15_000);
+        click();
+        await tick(15_000);
+        expect(home.pushCallNotice).toBe('');
+        await tick(15_000);
+        expect(home.pushCallNotice).toContain('expired');
+        home.pushCallNotice = '';
+        click();
+        home.ngOnDestroy();
+        await tick(30_000);
+        expect(home.pushCallNotice).toBe('');
+    }));
+
     it('recovers a direct call from the correlated ringing projection without auto-answer', () => {
         const intents = new Subject<PushClickIntent>();
         const {home, snapshot, send, showRecoveredRinging} = pushIntentHome(intents);

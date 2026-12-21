@@ -82,7 +82,12 @@ func main() {
 	presence := postgresinfra.NewPresenceRepository(db)
 	groupCall := postgresinfra.NewGroupCallRepository(db)
 	delivery := messaging.NewDeliveryRepository(db, encryptionSecret)
-	hub := application.NewHubWithGroupCallAuthorizer(messaging.NewSender(db, encryptionSecret), presence, groupCall, coordination, delivery, postgresinfra.NewReadCursorRepository(db), postgresinfra.NewReconciliationRepository(db, encryptionSecret), coordination, turnIssuer, logger)
+	hub := application.NewDistributedHub(
+		messaging.NewSender(db, encryptionSecret), presence, groupCall,
+		coordination, coordination, coordination, delivery,
+		postgresinfra.NewReadCursorRepository(db), postgresinfra.NewReconciliationRepository(db, encryptionSecret),
+		coordination, turnIssuer, logger,
+	)
 	var pushDispatcher *messagepush.Dispatcher
 	var callPushQueue *callpush.Queue
 	if dispatcher, enabled, err := newMessagePushDispatcher(db, coordination); err != nil {

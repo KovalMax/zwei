@@ -12,8 +12,8 @@ func (h *Hub) handleGroupStartAttempt(ctx context.Context, client Client, reques
 	if conversationID == uuid.Nil || (command == "group.call.cancel_start" && attemptID == uuid.Nil) {
 		return &RequestError{RequestID: requestID, Err: errors.New("conversation and attempt are required")}
 	}
-	attempts, ok := h.coord.(GroupStartAttemptCoordinator)
-	if !ok || h.groupCallAuth == nil {
+	attempts := h.callPorts.attempts
+	if attempts == nil || h.groupCallAuth == nil {
 		return &RequestError{RequestID: requestID, Err: ErrCallUnavailable}
 	}
 	unlock, err := h.lockGroupConversation(ctx, conversationID)

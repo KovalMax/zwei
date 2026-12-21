@@ -1,3 +1,4 @@
+import {audioDevices, AudioOutputSink, hasAudioOutputSink} from './audio-devices';
 import {Injectable, OnDestroy} from '@angular/core';
 import {preferredCapture, readPreference} from '../shared/browser-preferences';
 import {BehaviorSubject, Subscription} from 'rxjs';
@@ -137,10 +138,6 @@ interface RemotePlayback {
     routed: boolean;
     blocked: boolean;
     failedSwitchID?: string;
-}
-
-interface AudioOutputSink {
-    setSinkId(deviceID: string): Promise<void>;
 }
 
 type GroupCallControlType = 'group.call.leave' | 'group.call.end';
@@ -2386,7 +2383,7 @@ export class GroupCallFacade implements OnDestroy {
         if (!navigator.mediaDevices?.enumerateDevices || !this.current(generation)) return;
         const devices = await navigator.mediaDevices.enumerateDevices();
         if (!this.current(generation)) return;
-        this.setState({...this.state, inputDevices: devices.filter(device => device.kind === 'audioinput'), outputDevices: devices.filter(device => device.kind === 'audiooutput')});
+        this.setState({...this.state, ...audioDevices(devices)});
         if (!this.deviceListener) { this.deviceListener = () => void this.refreshDevices(this.generation); navigator.mediaDevices.addEventListener?.('devicechange', this.deviceListener); }
     }
     private observerRoom(): GroupCallRoomPayload | undefined {
@@ -2553,10 +2550,6 @@ function controlRejectionLabel(type: GroupCallControlType): string {
 }
 
 function isEndedTrack(track: MediaStreamTrack): boolean { return track.readyState === 'ended'; }
-
-function hasAudioOutputSink(audio: object): audio is AudioOutputSink {
-    return 'setSinkId' in audio && typeof Reflect.get(audio, 'setSinkId') === 'function';
-}
 
 function isPositiveGeneration(value: number): boolean {
     return Number.isSafeInteger(value) && value > 0;
