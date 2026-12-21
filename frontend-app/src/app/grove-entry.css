@@ -44,6 +44,17 @@ body main.auth-page .auth-card {
         radial-gradient(circle at 75% 37%, #fff5c8 21px, transparent 22px) #d9f1e4;
 }
 .dark-theme .auth-card::before { background-color: #28443e; }
+body main.grove-login {
+    background: #f6f4ee;
+    --login-field-surface: #faf9f6;
+}
+.dark-theme body main.grove-login {
+    background: #171b20;
+    --login-card-surface: #22292f;
+    --login-field-surface: #191f24;
+}
+body main.grove-login .auth-card { padding-top: var(--zwei-card-padding); }
+main.grove-login .auth-card::before { content: none; }
 body main.auth-page .auth-card:has(> .auth-loading) { --landscape-logo: none; }
 body main.auth-page .auth-card > .auth-loading {
     position: absolute;
@@ -54,6 +65,11 @@ body main.auth-page .auth-card > .auth-loading {
     place-items: center;
 }
 body main.auth-page .auth-loading app-loading-spinner { width: 38px; height: 38px; box-shadow: none; }
+body main.grove-login .auth-card > .auth-loading {
+    inset: 0 var(--zwei-card-padding) auto auto;
+    height: var(--zwei-card-padding);
+}
+body main.grove-login .auth-loading app-loading-spinner { width: 18px; height: 18px; }
 body .auth-card :is(h1, button, input, .mdc-floating-label) { font-family: var(--zwei-font); }
 body .auth-card .auth-form .mat-mdc-form-field {
     --mat-form-field-outlined-container-shape: 14px;

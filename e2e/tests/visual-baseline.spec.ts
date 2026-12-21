@@ -164,6 +164,8 @@ for (const theme of themes) {
         });
         const label = `${theme} ${viewport.width}x${viewport.height}: ${JSON.stringify(metrics)}`;
         expect(metrics.viewport, label).toEqual(viewport);
+        await expect(page.locator('.brand-mark')).toHaveCount(1);
+        await expect(page.locator('#login-title img')).toHaveCount(0);
         for (const overflow of metrics.overflow) expect(overflow, label).toBeLessThanOrEqual(1);
         expect(metrics.page.left, label).toBeGreaterThanOrEqual(0);
         expect(metrics.page.right, label).toBeLessThanOrEqual(viewport.width + 1);
@@ -182,7 +184,7 @@ for (const theme of themes) {
         expect(metrics.cardStyle.borderStyle, label).toBe('solid');
         expect(metrics.cardStyle.borderWidth, label).toBe('1px');
         expect(metrics.cardStyle.borderColor, label).toBe(theme === 'dark' ? 'rgb(48, 70, 94)' : 'rgb(207, 217, 232)');
-        expect(metrics.cardStyle.background, label).toBe(theme === 'dark' ? 'rgb(32, 44, 42)' : 'rgb(255, 255, 255)');
+        expect(metrics.cardStyle.background, label).toBe(theme === 'dark' ? 'rgb(34, 41, 47)' : 'rgb(255, 255, 255)');
         expect(metrics.titleColor, label).toBe(theme === 'dark' ? 'rgb(241, 245, 249)' : 'rgb(23, 28, 43)');
         expect(metrics.titleContrast, label).toBeGreaterThanOrEqual(4.5);
         expect(metrics.buttonBackground, label).toBe('rgb(102, 112, 133)');
@@ -207,7 +209,7 @@ for (const theme of themes) {
           expect(field.input.left, label).toBeGreaterThanOrEqual(field.wrapper.left);
           expect(field.input.right, label).toBeLessThanOrEqual(field.wrapper.right + 1);
           expect(field.border, label).toBe(theme === 'dark' ? 'rgb(131, 151, 173)' : 'rgb(111, 107, 102)');
-          expect(field.surface, label).toBe(theme === 'dark' ? 'rgb(23, 31, 30)' : 'rgb(244, 246, 239)');
+          expect(field.surface, label).toBe(theme === 'dark' ? 'rgb(25, 31, 36)' : 'rgb(250, 249, 246)');
         }
         expect(metrics.button.left, label).toBeGreaterThanOrEqual(metrics.form.left - 1);
         expect(metrics.button.right, label).toBeLessThanOrEqual(metrics.form.right + 1);
