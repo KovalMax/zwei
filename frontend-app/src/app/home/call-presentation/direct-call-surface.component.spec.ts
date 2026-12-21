@@ -14,6 +14,39 @@ describe('DirectCallSurfaceComponent', () => {
         component = fixture.componentInstance;
     });
 
+    it('detaches camera elements on minimize and destruction without stopping shared capture', () => {
+        const capture = document.createElement('canvas').captureStream();
+        const replacement = new MediaStream(capture.getTracks());
+        const state: CallState = {
+            phase: 'active', role: 'caller', callID: 'call-1', conversationID: 'conversation-1', peerID: 'peer-1',
+            muted: false, screenShareQuality: '720p', screenShareAudioEnabled: false, screenShareAudioActive: false,
+            screenShareTransition: false, statusLabel: 'Call connected.', cameraStream: capture,
+        };
+        const host: HTMLElement = fixture.nativeElement;
+        try {
+            fixture.componentRef.setInput('state', state);
+            fixture.componentRef.setInput('full', true);
+            fixture.detectChanges();
+            const preview = host.querySelector('video');
+            expect(preview?.srcObject).toBe(capture);
+            fixture.componentRef.setInput('state', {...state, cameraStream: replacement});
+            fixture.detectChanges();
+            expect(preview?.srcObject).toBe(replacement);
+            fixture.componentRef.setInput('full', false);
+            fixture.detectChanges();
+            expect(preview?.srcObject).toBeNull();
+            fixture.componentRef.setInput('full', true);
+            fixture.detectChanges();
+            const restored = host.querySelector('video');
+            expect(restored?.srcObject).toBe(replacement);
+            fixture.destroy();
+            expect(restored?.srcObject).toBeNull();
+            expect(capture.getVideoTracks()[0].readyState).toBe('live');
+        } finally {
+            capture.getTracks().forEach(track => track.stop());
+        }
+    });
+
     it('scopes theme-specific notification styling to incoming calls', () => {
         const incomingState: CallState = {
             phase: 'incoming', role: 'recipient', callID: 'call-1', conversationID: 'conversation-1', peerID: 'peer-1',

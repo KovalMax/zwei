@@ -1,6 +1,7 @@
 import {randomBytes} from 'node:crypto';
 import {createSocket, type Socket} from 'node:dgram';
-import {expect, Page, request, test} from '@playwright/test';
+import {expect, Page, test} from '@playwright/test';
+import {fixtureToken, registerFixtureAccount} from '../tests/session-helpers';
 
 const password = 'Password123!';
 const base = 'https://chat.localhost';
@@ -232,28 +233,46 @@ async function coturnUdpResponses(messageType: number, count: number, waitMs: nu
   });
 }
 
-async function createAccount(email: string, name: string): Promise<void> {
-  const api = await request.newContext({ignoreHTTPSErrors: true});
+async function createAccount(page: Page, email: string, name: string): Promise<void> {
+  const token = await fixtureToken(admin, 'e2e-admin@example.test', password, 'TURN test');
+  let code: string;
   try {
-    const login = await api.post(`${admin}/api/auth/v2/login`, {headers: {Origin: admin}, data: {email: 'e2e-admin@example.test', password, device_id: `admin-${crypto.randomUUID()}`, device_name: 'TURN test'}});
-    expect(login.status(), 'admin login status').toBe(200);
-    const token = await login.json() as {access_token: string; token_type: string};
-    const invitation = await api.post(`${admin}/api/admin/invitations`, {headers: {Authorization: `${token.token_type} ${token.access_token}`}, data: {email}});
-    expect(invitation.status(), 'invitation status').toBe(201);
-    const code = (await invitation.json() as {code: string}).code;
-    const registered = await api.post(`${base}/api/auth/v2/register`, {headers: {Origin: base}, data: {email, password, display_name: name, device_id: `registration-${crypto.randomUUID()}`, device_name: 'TURN test', invitation_code: code}});
-    expect(registered.status(), 'registration status').toBe(201);
-  } finally { await api.dispose(); }
-}
-
-async function login(page: Page, email: string): Promise<void> {
+    const invitation = await page.context().request.post(`${admin}/api/admin/invitations`, {
+      headers: {Authorization: `${token.token_type} ${token.access_token}`}, data: {email},
+    });
+    if (invitation.status() !== 201) throw new Error();
+    const payload = await invitation.json() as {code: unknown};
+    if (typeof payload.code !== 'string' || !payload.code) throw new Error();
+    code = payload.code;
+  } catch {
+    throw new Error('TURN fixture invitation failed');
+  }
+  await registerFixtureAccount(base, email, password, `Relay ${name}`, code);
   await page.goto('/login');
+  await page.getByRole('button', {name: 'Use password'}).click();
   await page.locator('[formControlName="email"]').fill(email);
   await page.locator('[formControlName="password"]').fill(password);
   await page.getByRole('button', {name: 'Sign in'}).click();
-  await expect(page).toHaveURL(/\/home$/);
+  await page.waitForURL(/\/home$/);
   await expect.poll(() => page.locator('.chat-presence').textContent(), {timeout: 15_000}).toBe('Live connection');
 }
+
+test('fixture authentication failures report only HTTP status', async () => {
+  const email = `unused-${crypto.randomUUID()}@example.test`;
+  for (const issue of [
+    () => fixtureToken(admin, email, password, 'Negative fixture'),
+    () => registerFixtureAccount(base, email, password, 'Negative fixture', randomBytes(32).toString('hex')),
+  ]) {
+    let sanitized = false;
+    try {
+      await issue();
+    } catch (error) {
+      sanitized = error instanceof Error && /^Fixture authentication failed: HTTP 4\d\d$/.test(error.message);
+    }
+    // Never pass the error, response body, or request fields to the reporter.
+    expect(sanitized).toBe(true);
+  }
+});
 
 type SourceSnapshot = {duration: number; reports: number; sent: number; sameSender: boolean; sameTrack: boolean; sameTransceiver: boolean};
 type Sample = {relay: boolean; sent: number; received: number; sentBytes: number; receivedBytes: number; pairSentBytes: number; pairReceivedBytes: number; sourceDuration: number; sourceReports: number; lost: number; outboundReports: number; inboundReports: number; newLocal: boolean; newPair: boolean; correlated: boolean; configured: boolean; restarted: boolean; currentMatches: boolean; configuredTurnTransports: string[]; rtpIDChanges: number; initialExpiry: number; refreshedExpiry: number; refreshedAt: number; now: number; states: string[]; iceErrors: number[]; relayCandidates: number; tracks: string[]; transceivers: string[]; events: string[]; sourceSteps: {step: string; snapshot: SourceSnapshot}[]; rollbackBefore?: SourceSnapshot; rollbackAfter?: SourceSnapshot};
@@ -422,9 +441,8 @@ for (const scenario of [
   try {
     const owner = await ownerContext.newPage(), member = await memberContext.newPage();
     await Promise.all([installRelayObserver(owner, scenario.coordinated, scenario.transport), installRelayObserver(member, scenario.coordinated, scenario.transport)]);
-    await createAccount(ownerEmail, 'Relay Owner');
-    await createAccount(memberEmail, 'Relay Member');
-    await Promise.all([login(owner, ownerEmail), login(member, memberEmail)]);
+    await createAccount(owner, ownerEmail, 'Owner');
+    await createAccount(member, memberEmail, 'Member');
     await owner.getByRole('button', {name: 'Create group'}).click();
     await owner.getByLabel('Group name').fill('Relay acceptance');
     await owner.locator('.group-create-card').getByRole('button', {name: 'Create group'}).click();
@@ -460,6 +478,7 @@ for (const scenario of [
       expect(result.errorTransports, 'the authentication rejection must come from the selected TURN transport').toContain(scenario.transport);
     }
     if (scenario.transport === 'tcp') {
+      owner.once('dialog', dialog => dialog.accept());
       await owner.getByRole('button', {name: 'End group call for everyone'}).click();
       await expect(member.locator('.group-call-terminal')).toContainText('Group call ended.');
       return;
@@ -524,6 +543,7 @@ for (const scenario of [
       rtpIDChanges: s.rtpIDChanges, states: s.states, tracks: s.tracks,
       transceivers: s.transceivers, events: s.events, sourceDuration: s.sourceDuration,
     }))));
+    owner.once('dialog', dialog => dialog.accept());
     await owner.getByRole('button', {name: 'End group call for everyone'}).click();
     await expect(member.locator('.group-call-terminal')).toContainText('Group call ended.');
   } finally {

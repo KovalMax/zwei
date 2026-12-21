@@ -1,4 +1,14 @@
 app-home .workspace > app-workspace-navigation { grid-area: 1 / 1; }
+@media (max-width: 760px) and (max-height: 700px) {
+    /* The focused call already identifies the conversation. */
+    app-home .chat-panel:has(.group-call-panel-full .support-reference-manual) > .chat-header { display: none; }
+}
+@media (min-width: 761px) and (max-height: 500px) {
+    /* Collapse the inbox while the full call needs both columns. Minimize restores it. */
+    app-home .workspace:not(.video-stage):has(.group-call-panel-full .support-reference-manual) > .conversation-rail,
+    app-home .chat-panel:has(.group-call-panel-full .support-reference-manual) > .chat-header { display: none; }
+    app-home .workspace:not(.video-stage) > .chat-panel:has(.group-call-panel-full .support-reference-manual) { grid-column: 2 / -1; }
+}
 app-workspace-navigation button zwei-icon svg { fill: var(--nav-ink); transition: none; }
 app-home .conversation-rail .search-result > span:not(.person-avatar) {
     flex: 1;
