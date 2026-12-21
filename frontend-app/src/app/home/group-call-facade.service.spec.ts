@@ -27,6 +27,8 @@ describe('GroupCallFacade', () => {
     }>;
     let mediaDevices: PropertyDescriptor | undefined;
     let peerConnectionDescriptor: PropertyDescriptor | undefined;
+    let confirmationPresenterID: string | undefined;
+    let claimNeedsSync: boolean;
 
     // Model the private acknowledgement separately from the public room event.
     function acceptStarted(started: GroupCallRoomSocketEvent & {payload: GroupCallRoomEventPayload}): void {
@@ -39,8 +41,22 @@ describe('GroupCallFacade', () => {
     beforeEach(() => {
         events = new Subject<MessageSocketEvent>();
         ready = new BehaviorSubject<boolean>(true);
+        confirmationPresenterID = undefined;
+        claimNeedsSync = false;
         send = vi.fn().mockName('send').mockImplementation(command => {
             if (command.type === 'group.call.prepare_start') events.next({version: WEBSOCKET_PROTOCOL_VERSION, type: 'group.call.start_prepared', request_id: command.request_id, payload: {conversation_id: command.payload.conversation_id, attempt_id: 'f9ad4b72-67a1-40fb-b307-428aa956d762', expires_at: '2099-01-01T00:00:00Z'}});
+            if (command.type === 'group.call.presenter.start') claimNeedsSync = true;
+            if (command.type === 'group.call.sync' && claimNeedsSync) {
+                claimNeedsSync = false;
+                const presenterID = confirmationPresenterID;
+                confirmationPresenterID = undefined;
+                if (presenterID) {
+                    const current = facade.state.room;
+                    const presenter = current?.participants.find(participant => participant.user_id === presenterID);
+                    if (!current || !presenter || !('state_revision' in current) || typeof current.state_revision !== 'number') throw new Error('Expected an active room when confirming presentation');
+                    events.next(synced(command.request_id, {...current, status: 'active', presenter, state_revision: current.state_revision + 1}));
+                }
+            }
             return true;
         });
         addedTrackKinds = [];
@@ -86,6 +102,11 @@ describe('GroupCallFacade', () => {
         Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: vi.fn().mockName('getUserMedia').mockResolvedValue({ getTracks: () => [track], getAudioTracks: () => [track] }) } });
         facade = new GroupCallFacade({ getObservable: () => events.asObservable(), readyChanges: ready.asObservable(), get ready() { return ready.value; }, send } as unknown as DataProviderService);
     });
+
+    function startConfirmedPresentation(presenterID = 'self-1'): Promise<void> {
+        confirmationPresenterID = presenterID;
+        return facade.startPresentation('720p');
+    }
 
     it('queues a future ICE generation and applies it only after its SDP is installed', fakeAsync(async () => {
         await facade.start('group-1', 'self-1');
@@ -223,7 +244,7 @@ describe('GroupCallFacade', () => {
         vi.spyOn(peerConnections[0], 'addTrack').mockReturnValue({replaceTrack: () => new Promise<void>(resolve => { release = resolve; })} as unknown as RTCRtpSender);
         const remoteA = vi.spyOn(peerConnections[0], 'setRemoteDescription');
         const remoteB = vi.spyOn(peerConnections[1], 'setRemoteDescription');
-        const presentation = facade.startPresentation('720p');
+        const presentation = startConfirmedPresentation();
         await tick(0);
         const signal = (peer: GroupCallParticipant): void => events.next({version: 4, type: 'group.call.signal', payload: {room_id: 'room-1', generation: 1, from_user_id: peer.user_id, from_device_id: peer.device_id, signal: {type: 'offer', sdp: iceSDP(peer.user_id), negotiation_id: '8c72dd14-fafe-4e2d-9735-e09c37358bf1'}}});
         signal(a); signal(b);
@@ -503,7 +524,7 @@ describe('GroupCallFacade', () => {
         const newVideo = {kind: 'video', readyState: 'live', stop: vi.fn(), addEventListener: vi.fn()};
         const stream = (video: typeof oldVideo): MediaStream => ({getTracks: () => [video], getVideoTracks: () => [video], getAudioTracks: () => []} as unknown as MediaStream);
         Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {configurable: true, value: vi.fn().mockResolvedValueOnce(stream(oldVideo)).mockResolvedValueOnce(stream(newVideo))});
-        const previous = facade.startPresentation('720p');
+        const previous = startConfirmedPresentation();
         await tick(0);
         facade.abort('group-1');
         expect(oldVideo.stop).toHaveBeenCalled();
@@ -511,7 +532,7 @@ describe('GroupCallFacade', () => {
         const started = room('group.call.started', 'active', 'group-2', 2, 1, [{user_id: 'self-1', device_id: 'device-1'}, {user_id: 'peer-b', device_id: 'device-b'}]);
         acceptStarted({...started, payload: {...started.payload, room_id: 'room-2'}});
         await tick(0);
-        const next = facade.startPresentation('720p');
+        const next = startConfirmedPresentation();
         await tick(0);
         await next;
         expect(facade.state.sharing).toBe(true);
@@ -534,10 +555,12 @@ describe('GroupCallFacade', () => {
         vi.spyOn(peerConnections[0], 'addTrack').mockReturnValue({replaceTrack: () => new Promise<void>((_resolve, fail) => { reject = fail; })} as unknown as RTCRtpSender);
         const video = {kind: 'video', readyState: 'live', stop: vi.fn(), addEventListener: vi.fn()};
         Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {configurable: true, value: vi.fn().mockResolvedValue({getTracks: () => [video], getVideoTracks: () => [video], getAudioTracks: () => []})});
-        const presentation = facade.startPresentation('720p');
+        const presentation = startConfirmedPresentation();
         await tick(0);
-        events.next(room('group.call.participant.left', 'active', 'group-1', 1, 2, [self]));
-        events.next(room('group.call.participant.joined', 'active', 'group-1', 1, 3, [self, peer]));
+        const left = room('group.call.participant.left', 'active', 'group-1', 1, 3, [self]);
+        events.next({...left, payload: {...left.payload, presenter: self}});
+        const joined = room('group.call.participant.joined', 'active', 'group-1', 1, 4, [self, peer]);
+        events.next({...joined, payload: {...joined.payload, presenter: self}});
         await tick(0);
         reject?.(new Error('old peer failed'));
         await tick(0);
@@ -3189,11 +3212,12 @@ describe('GroupCallFacade', () => {
         const audio = {kind: 'audio', readyState: 'live', stop: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn()};
         Object.defineProperty(navigator, 'mediaDevices', {configurable: true, value: {getDisplayMedia: vi.fn().mockResolvedValue({getTracks: () => [video, audio], getVideoTracks: () => [video], getAudioTracks: () => [audio]})}});
         facade.setScreenShareAudioEnabled(true);
-        await facade.startPresentation('720p');
+        await startConfirmedPresentation();
         expect(facade.state.presentation).toBeDefined();
+        const previousSyncs = syncCount();
         for (let index = 0; index < 3; index++) {
             await tick(10000);
-            const id = sentRequestID('group.call.sync', index);
+            const id = sentRequestID('group.call.sync', previousSyncs + index);
             if (outcome === 'rejection') events.next(rejected(id, 'unavailable'));
             if (outcome === 'room_unavailable') events.next({version: WEBSOCKET_PROTOCOL_VERSION, type: 'group.call.synced', request_id: id, payload: {room_id: 'room-1', generation: 1, status: 'ended', ownership_status: 'room_unavailable'}});
             if (outcome === 'timeout') await tick(8000);
@@ -3423,22 +3447,433 @@ describe('GroupCallFacade', () => {
                 getDisplayMedia: vi.fn().mockName('getDisplayMedia').mockResolvedValue({ getTracks: () => [videoTrack, audioTrack], getVideoTracks: () => [videoTrack], getAudioTracks: () => [audioTrack] }),
             } });
         facade.setScreenShareAudioEnabled(true);
-        await facade.startPresentation('720p');
+        await startConfirmedPresentation('a-self');
         expect(facade.state.presentation).toBeDefined();
         expect(facade.state.screenShareAudioActive).toBe(true);
         expect(facade.state.statusLabel).toBe('You are presenting.');
         expect(addedTrackKinds.filter(kind => kind === 'audio')).toHaveLength(2);
 
         const offersBeforeLateJoin = signalCount('offer');
-        events.next(room('group.call.participant.joined', 'active', 'group-1', 1, 2, [
+        const joined = room('group.call.participant.joined', 'active', 'group-1', 1, 3, [
             { user_id: 'a-self', device_id: 'a-device' },
             { user_id: 'z-member', device_id: 'member-device' },
             { user_id: 'm-observer', device_id: 'observer-device' },
-        ]));
+        ]);
+        events.next({...joined, payload: {...joined.payload, presenter: {user_id: 'a-self', device_id: 'a-device'}}});
         await flush();
 
         expect(addedTrackKinds.filter(kind => kind === 'video')).toHaveLength(2);
         expect(signalCount('offer')).toBe(offersBeforeLateJoin + 1);
+    });
+
+    it('discards a late display selection after another participant takes over', async () => {
+        const self = {user_id: 'a-self', device_id: 'a-device'};
+        const peer = {user_id: 'z-peer', device_id: 'z-device'};
+        await facade.start('group-1', self.user_id);
+        acceptStarted(room('group.call.started', 'active', 'group-1', 1, 1, [self, peer]));
+
+        const video = testDisplayTrack('video').track;
+        const audio = testDisplayTrack('audio').track;
+        let chooseScreen: (stream: MediaStream) => void = () => undefined;
+        const selection = new Promise<MediaStream>(resolve => { chooseScreen = resolve; });
+        const getDisplayMedia = vi.fn().mockReturnValue(selection);
+        Object.defineProperty(navigator, 'mediaDevices', {configurable: true, value: {getDisplayMedia}});
+        facade.setScreenShareAudioEnabled(true);
+
+        const startup = facade.startPresentation('720p');
+        const openedInGesture = getDisplayMedia.mock.calls.length === 1;
+        await flush();
+        const takeover = room('group.call.presenter.start', 'active', 'group-1', 1, 2, [self, peer]);
+        events.next({...takeover, payload: {...takeover.payload, presenter: peer}});
+        chooseScreen(testDisplayStream(video, audio));
+        await startup;
+
+        expect(senders.filter(({sender}) => sender.track === video || sender.track === audio)).toHaveLength(0);
+        expect(openedInGesture).toBe(true);
+        expect(video.stop).toHaveBeenCalledOnce();
+        expect(audio.stop).toHaveBeenCalledOnce();
+        expect(facade.state.room?.presenter).toEqual(peer);
+        expect(facade.state.presentation).toBeUndefined();
+        expect(facade.state.shareTransitioning).toBe(false);
+        expect(sentEvent('group.call.presenter.start')).toBeUndefined();
+        expect(sentEvent('group.call.presenter.stop')).toBeUndefined();
+    });
+
+    it.each(['rejection', 'timeout', 'takeover', 'owned elsewhere'] as const)('releases an observed presenter claim only while still owned after %s', outcome => fakeAsync(async () => {
+        const self = {user_id: 'a-self', device_id: 'a-device'};
+        const peer = {user_id: 'z-peer', device_id: 'z-device'};
+        const participants = [self, peer];
+        await facade.start('group-1', self.user_id);
+        acceptStarted(room('group.call.started', 'active', 'group-1', 1, 1, participants));
+
+        const video = testDisplayTrack('video').track;
+        const audio = testDisplayTrack('audio').track;
+        Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {configurable: true, value: vi.fn().mockResolvedValue(testDisplayStream(video, audio))});
+        facade.setScreenShareAudioEnabled(true);
+        const startup = facade.startPresentation('720p');
+        await tick(0);
+        const requestID = sentRequestID('group.call.sync');
+        expect(requestID).not.toBe('');
+        const claim = room('group.call.presenter.start', 'active', 'group-1', 1, 2, participants);
+        events.next({...claim, payload: {...claim.payload, presenter: self}});
+        expect(facade.state.room?.presenter).toEqual(self);
+
+        if (outcome === 'takeover') {
+            const takeover = room('group.call.presenter.start', 'active', 'group-1', 1, 3, participants);
+            events.next({...takeover, payload: {...takeover.payload, presenter: peer}});
+        }
+        if (outcome === 'timeout') await tick(8_000);
+        else if (outcome === 'owned elsewhere') {
+            events.next({version: WEBSOCKET_PROTOCOL_VERSION, type: 'group.call.synced', request_id: requestID, payload: {
+                room_id: claim.payload.room_id, generation: claim.payload.generation, status: 'ended', ownership_status: 'owned_elsewhere',
+            }});
+        } else events.next(rejected(requestID, 'room unavailable'));
+        await tick(0);
+        await startup;
+
+        const releases = send.mock.calls.map(([command]) => command).filter(command => command.type === 'group.call.presenter.stop');
+        if (outcome === 'rejection' || outcome === 'timeout') {
+            expect(releases).toHaveLength(1);
+            expect(releases[0].payload).toEqual({conversation_id: 'group-1', room_id: 'room-1', generation: 1});
+        } else expect(releases).toHaveLength(0);
+        expect(senders.filter(({sender}) => sender.track === video || sender.track === audio)).toHaveLength(0);
+        expect(video.stop).toHaveBeenCalledOnce();
+        expect(audio.stop).toHaveBeenCalledOnce();
+        expect(facade.state.room?.presenter).toEqual(outcome === 'takeover' ? peer : self);
+        expect(facade.state.presentation).toBeUndefined();
+        expect(facade.state.shareTransitioning).toBe(false);
+    })());
+
+    it.each(['later sync', 'rejected sync', 'late room event', 'new local attempt', 'cancelled picker', 'another device', 'expired release'] as const)(
+        'handles a presenter claim with no initial confirmation after %s',
+        outcome => fakeAsync(async () => {
+            const self = {user_id: 'a-self', device_id: 'a-device'};
+            const peer = {user_id: 'z-peer', device_id: 'z-device'};
+            const participants = [self, peer];
+            await facade.start('group-1', self.user_id);
+            acceptStarted(room('group.call.started', 'active', 'group-1', 1, 1, participants));
+
+            const video = testDisplayTrack('video').track;
+            const audio = testDisplayTrack('audio').track;
+            const getDisplayMedia = vi.fn().mockResolvedValueOnce(testDisplayStream(video, audio));
+            Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {configurable: true, value: getDisplayMedia});
+            facade.setScreenShareAudioEnabled(true);
+            const startup = facade.startPresentation('720p');
+            await tick(0);
+            const confirmationRequestID = sentRequestID('group.call.sync');
+            expect(confirmationRequestID).not.toBe('');
+            if (outcome === 'rejected sync') events.next(rejected(confirmationRequestID, 'room unavailable'));
+            else await tick(8_000);
+            await startup;
+
+            expect(sentEvent('group.call.presenter.stop')).toBeUndefined();
+            expect(facade.state.shareTransitioning).toBe(false);
+            expect(video.stop).toHaveBeenCalledOnce();
+            expect(audio.stop).toHaveBeenCalledOnce();
+            expect(senders.filter(({sender}) => sender.track === video || sender.track === audio)).toHaveLength(0);
+
+            let retry: Promise<void> | undefined;
+            let chooseAnother: (stream: MediaStream) => void = () => undefined;
+            let cancelPicker = () => {};
+            if (outcome === 'new local attempt' || outcome === 'cancelled picker') {
+                getDisplayMedia.mockReturnValueOnce(new Promise<MediaStream>((resolve, reject) => {
+                    chooseAnother = resolve;
+                    cancelPicker = () => reject(new DOMException('Screen selection cancelled.', 'NotAllowedError'));
+                }));
+                retry = outcome === 'new local attempt' ? startConfirmedPresentation(self.user_id) : facade.startPresentation('720p');
+            }
+            if (outcome === 'another device') {
+                const successor = {...self, device_id: 'replacement-device'};
+                const takeover = room('group.call.presenter.start', 'active', 'group-1', 1, 2, [successor, peer]);
+                events.next({...takeover, payload: {...takeover.payload, presenter: successor}});
+                expect(facade.state.room?.presenter).toEqual(successor);
+                expect(sentEvent('group.call.presenter.stop')).toBeUndefined();
+            }
+
+            if (outcome === 'late room event' || outcome === 'another device') {
+                const lateClaim = room('group.call.presenter.start', 'active', 'group-1', 1, 3, participants);
+                events.next({...lateClaim, payload: {...lateClaim.payload, presenter: self}});
+            } else {
+                const waitForSync = outcome === 'expired release' ? 28_001 : outcome === 'rejected sync' ? 10_000 : 2_000;
+                await tick(waitForSync);
+                const requestID = sentRequestID('group.call.sync', syncCount() - 1);
+                expect(requestID).not.toBe(confirmationRequestID);
+                const snapshot = {state_revision: 2, participants, presenter: self};
+                events.next(synced('unrelated-request', snapshot));
+                expect(sentEvent('group.call.presenter.stop')).toBeUndefined();
+                events.next(synced(requestID, snapshot));
+            }
+            expect(facade.state.room?.presenter).toEqual(self);
+
+            const shouldRelease = outcome === 'later sync' || outcome === 'rejected sync' || outcome === 'late room event';
+            const releases = (): {payload: unknown}[] => send.mock.calls.map(([command]) => command).filter(command => command.type === 'group.call.presenter.stop');
+            expect(releases()).toHaveLength(shouldRelease ? 1 : 0);
+            if (shouldRelease) {
+                expect(releases()[0].payload).toEqual({conversation_id: 'group-1', room_id: 'room-1', generation: 1});
+                await tick(outcome === 'late room event' ? 2_000 : 10_000);
+                events.next(synced(sentRequestID('group.call.sync', syncCount() - 1), {state_revision: 4, participants, presenter: self}));
+                expect(releases()).toHaveLength(1);
+            }
+            if (retry && outcome === 'cancelled picker') {
+                cancelPicker();
+                await retry;
+                expect(releases()).toHaveLength(1);
+                expect(releases()[0].payload).toEqual({conversation_id: 'group-1', room_id: 'room-1', generation: 1});
+                expect(send.mock.calls.filter(([command]) => command.type === 'group.call.presenter.start')).toHaveLength(1);
+                expect(facade.state.presentation).toBeUndefined();
+                expect(facade.state.shareTransitioning).toBe(false);
+            } else if (retry) {
+                const newScreen = testDisplayStream(testDisplayTrack('video').track, testDisplayTrack('audio').track);
+                chooseAnother(newScreen);
+                await tick(0);
+                await retry;
+                expect(facade.state.presentation).toBe(newScreen);
+                expect(releases()).toHaveLength(0);
+            }
+        })(),
+    );
+
+    it.each(['before cleanup', 'in the next room sync', 'after another presenter starts', 'after the other presenter stops', 'on another device', 'during a retry'] as const)(
+        'handles a revoked presentation claim reported %s',
+        outcome => fakeAsync(async () => {
+            const self = {user_id: 'a-self', device_id: 'a-device'};
+            const peer = {user_id: 'z-peer', device_id: 'z-device'};
+            const anotherPeer = {user_id: 'm-peer', device_id: 'm-device'};
+            const participants = [self, peer, anotherPeer];
+            await facade.start('group-1', self.user_id);
+            acceptStarted(room('group.call.started', 'active', 'group-1', 1, 1, participants));
+
+            const video = testDisplayTrack('video').track;
+            const audio = testDisplayTrack('audio').track;
+            const capture = testDisplayStream(video, audio);
+            const retryCapture = testDisplayStream(testDisplayTrack('video').track, testDisplayTrack('audio').track);
+            const getDisplayMedia = vi.fn().mockResolvedValueOnce(capture).mockResolvedValueOnce(retryCapture);
+            Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {configurable: true, value: getDisplayMedia});
+            facade.setScreenShareAudioEnabled(true);
+            const startup = facade.startPresentation('720p');
+            await tick(0);
+            const claimSync = sentRequestID('group.call.sync');
+            expect(claimSync).not.toBe('');
+
+            const presenterStarted = (revision: number, presenter: GroupCallParticipant, roster = participants): void => {
+                const event = room('group.call.presenter.start', 'active', 'group-1', 1, revision, roster);
+                events.next({...event, payload: {...event.payload, presenter}});
+            };
+            const stops = (): {payload: unknown}[] => send.mock.calls.map(([command]) => command)
+                .filter(command => command.type === 'group.call.presenter.stop');
+            presenterStarted(2, peer);
+            expect(facade.state.room?.presenter).toEqual(peer);
+            expect(video.stop).toHaveBeenCalledOnce();
+            expect(audio.stop).toHaveBeenCalledOnce();
+            expect(stops()).toHaveLength(0);
+
+            if (outcome === 'before cleanup') presenterStarted(3, self);
+            await startup;
+            await tick(0);
+            expect(facade.state.presentation).toBeUndefined();
+            expect(senders.filter(({sender}) => sender.track === video || sender.track === audio)).toHaveLength(0);
+
+            if (outcome === 'in the next room sync') {
+                await tick(10_000);
+                const requestID = sentRequestID('group.call.sync', 1);
+                expect(requestID).not.toBe('');
+                events.next(synced(requestID, {state_revision: 3, participants, presenter: self}));
+            } else if (outcome === 'after another presenter starts' || outcome === 'after the other presenter stops') {
+                if (outcome === 'after another presenter starts') presenterStarted(3, anotherPeer);
+                else events.next(room('group.call.presenter.stop', 'active', 'group-1', 1, 3, participants));
+                expect(stops()).toHaveLength(0);
+                presenterStarted(4, self);
+            } else if (outcome === 'on another device') {
+                const otherDevice = {...self, device_id: 'a-replacement'};
+                presenterStarted(3, otherDevice, [otherDevice, peer, anotherPeer]);
+                expect(facade.state.room?.presenter).toEqual(otherDevice);
+                expect(stops()).toHaveLength(0);
+                presenterStarted(4, self);
+            } else if (outcome === 'during a retry') {
+                const retry = facade.startPresentation('720p');
+                await tick(0);
+                const requestID = sentRequestID('group.call.sync', 1);
+                expect(requestID).not.toBe('');
+                presenterStarted(3, self);
+                expect(facade.state.presentation).toBeUndefined();
+                expect(stops()).toHaveLength(0);
+                events.next(synced(requestID, {state_revision: 4, participants, presenter: self}));
+                await retry;
+                expect(facade.state.presentation).toBe(retryCapture);
+            }
+
+            if (outcome !== 'on another device' && outcome !== 'during a retry') {
+                expect(stops()).toEqual([expect.objectContaining({payload: {conversation_id: 'group-1', room_id: 'room-1', generation: 1}})]);
+            } else expect(stops()).toHaveLength(0);
+        })(),
+    );
+
+    it('keeps a second presentation pending when the previous stop arrives during its claim', fakeAsync(async () => {
+        const self = {user_id: 'a-self', device_id: 'a-device'};
+        const peer = {user_id: 'z-peer', device_id: 'z-device'};
+        const joiningPeer = {user_id: 'm-peer', device_id: 'm-device'};
+        const participants = [self, peer];
+        await facade.start('group-1', self.user_id);
+        acceptStarted(room('group.call.started', 'active', 'group-1', 1, 1, participants));
+
+        const expiredCapture = testDisplayStream(testDisplayTrack('video').track, testDisplayTrack('audio').track);
+        const video = testDisplayTrack('video').track;
+        const audio = testDisplayTrack('audio').track;
+        const retryCapture = testDisplayStream(video, audio);
+        const getDisplayMedia = vi.fn().mockResolvedValueOnce(expiredCapture).mockResolvedValueOnce(retryCapture);
+        Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {configurable: true, value: getDisplayMedia});
+        facade.setScreenShareAudioEnabled(true);
+        const expired = facade.startPresentation('720p');
+        await tick(0);
+        await tick(8_000);
+        await expired;
+
+        const firstClaim = room('group.call.presenter.start', 'active', 'group-1', 1, 2, participants);
+        events.next({...firstClaim, payload: {...firstClaim.payload, presenter: self}});
+        const commands = (type: string): number => send.mock.calls.filter(([command]) => command.type === type).length;
+        expect(commands('group.call.presenter.stop')).toBe(1);
+
+        const retry = facade.startPresentation('720p');
+        await tick(0);
+        const confirmation = sentRequestID('group.call.sync', 1);
+        expect(confirmation).not.toBe('');
+        expect(commands('group.call.presenter.start')).toBe(2);
+        const currentParticipants = [...participants, joiningPeer];
+        const joined = room('group.call.participant.joined', 'active', 'group-1', 1, 3, currentParticipants);
+        events.next({...joined, payload: {...joined.payload, presenter: self}});
+        events.next(room('group.call.presenter.stop', 'active', 'group-1', 1, 4, currentParticipants));
+
+        expect(facade.state.room?.presenter).toBeUndefined();
+        expect(facade.state.shareTransitioning).toBe(true);
+        expect(senders.filter(({sender}) => sender.track === video || sender.track === audio)).toHaveLength(0);
+        expect(video.stop).not.toHaveBeenCalled();
+        expect(audio.stop).not.toHaveBeenCalled();
+
+        events.next(synced(confirmation, {state_revision: 5, participants: currentParticipants, presenter: self}));
+        await tick(0);
+        await retry;
+        expect(facade.state.presentation).toBe(retryCapture);
+        expect(facade.state.screenShareAudioActive).toBe(true);
+        expect(commands('group.call.presenter.stop')).toBe(1);
+    }));
+
+    it.each(['video', 'audio'] as const)('waits for confirmation and revokes both tracks during a pending %s update', async kind => {
+        const self = {user_id: 'a-self', device_id: 'a-device'};
+        const peer = {user_id: 'z-peer', device_id: 'z-device'};
+        const participants = [self, peer];
+        await facade.start('group-1', self.user_id);
+        acceptStarted(room('group.call.started', 'active', 'group-1', 1, 1, participants));
+        await flush();
+
+        const video = testDisplayTrack('video').track;
+        const audio = testDisplayTrack('audio').track;
+        const delayedTrack = kind === 'video' ? video : audio;
+        const capture = testDisplayStream(video, audio);
+        Object.defineProperty(navigator, 'mediaDevices', {configurable: true, value: {getDisplayMedia: vi.fn().mockResolvedValue(capture)}});
+        facade.setScreenShareAudioEnabled(true);
+
+        let releaseReplacement = () => {};
+        const replacement = new Promise<void>(resolve => { releaseReplacement = resolve; });
+        let replacing = false;
+        const connection = peerConnections[0];
+        const addTrack = connection.addTrack.bind(connection);
+        vi.spyOn(connection, 'addTrack').mockImplementation((track, ...streams) => {
+            const sender = addTrack(track, ...streams);
+            if (track === delayedTrack) {
+                const replaceTrack = sender.replaceTrack.bind(sender);
+                vi.spyOn(sender, 'replaceTrack').mockImplementationOnce(async next => {
+                    replacing = true;
+                    await replacement;
+                    await replaceTrack(next);
+                });
+            }
+            return sender;
+        });
+
+        const startup = facade.startPresentation('720p');
+        try {
+            await vi.waitFor(() => expect(sentEvent('group.call.sync')).toBeDefined());
+            const confirmedRoom = {state_revision: 2, participants, presenter: self};
+            events.next(synced('unrelated-request', confirmedRoom));
+            await flush();
+            expect(senders.filter(({sender}) => sender.track === video || sender.track === audio)).toHaveLength(0);
+            events.next(synced(sentRequestID('group.call.sync'), confirmedRoom));
+            await vi.waitFor(() => expect(replacing).toBe(true));
+
+            const takeover = room('group.call.presenter.start', 'active', 'group-1', 1, 3, participants);
+            events.next({...takeover, payload: {...takeover.payload, presenter: peer}});
+            expect(video.stop).toHaveBeenCalledOnce();
+            expect(audio.stop).toHaveBeenCalledOnce();
+        } finally {
+            releaseReplacement();
+            await startup;
+        }
+
+        await vi.waitFor(() => expect(facade.state.shareTransitioning).toBe(false));
+        expect(senders.filter(({sender}) => sender.track === video || sender.track === audio)).toHaveLength(0);
+        if (kind === 'video') expect(addedTrackKinds.filter(added => added === 'audio')).toHaveLength(1);
+        expect(facade.state.room?.presenter).toEqual(peer);
+        expect(facade.state.sharing).toBe(false);
+        expect(facade.state.presentation).toBeUndefined();
+        expect(sentEvent('group.call.presenter.stop')).toBeUndefined();
+    });
+
+    it('preserves the terminal notice when presentation startup fails during sender cleanup', async () => {
+        const self = {user_id: 'self-1', device_id: 'device-1'};
+        const peer = {user_id: 'z-peer', device_id: 'z-device'};
+        await facade.start('group-1', self.user_id);
+        acceptStarted(room('group.call.started', 'active', 'group-1', 1, 1, [self, peer]));
+        await flush();
+
+        const display = testDisplayTrack('video');
+        const audio = testDisplayTrack('audio').track;
+        Object.defineProperty(navigator, 'mediaDevices', {configurable: true, value: {
+            getDisplayMedia: vi.fn().mockResolvedValue(testDisplayStream(display.track, audio)),
+            getUserMedia: vi.fn().mockResolvedValue({getTracks: () => [track], getAudioTracks: () => [track]}),
+        }});
+        let releaseDetachment = () => {};
+        const detachment = new Promise<void>(resolve => { releaseDetachment = resolve; });
+        let detaching = false;
+        const connection = peerConnections[0];
+        const addTrack = connection.addTrack.bind(connection);
+        vi.spyOn(connection, 'addTrack').mockImplementation((track, ...streams) => {
+            const sender = addTrack(track, ...streams);
+            if (track === display.track) {
+                const replaceTrack = sender.replaceTrack.bind(sender);
+                sender.replaceTrack = async next => {
+                    if (next === display.track) display.end();
+                    if (next === null) {
+                        detaching = true;
+                        await detachment;
+                    }
+                    await replaceTrack(next);
+                };
+            }
+            return sender;
+        });
+
+        const startup = startConfirmedPresentation();
+        try {
+            await vi.waitFor(() => expect(detaching).toBe(true));
+            events.next(room('group.call.ended', 'ended', 'group-1', 1, 3, [self, peer]));
+            await startup;
+            expect(facade.state.phase).toBe('ended');
+            expect(facade.state.statusLabel).toBe('Group call ended.');
+            expect(sentEvent('group.call.presenter.stop')).toBeUndefined();
+
+            await facade.start('group-2', self.user_id);
+            const newRoom = room('group.call.started', 'active', 'group-2', 2, 1, [self]);
+            acceptStarted({...newRoom, payload: {...newRoom.payload, room_id: 'room-2'}});
+        } finally {
+            releaseDetachment();
+            await startup;
+        }
+        await flush();
+        expect(facade.state.room?.room_id).toBe('room-2');
+        expect(facade.state.phase).toBe('active');
+        expect(facade.state.statusLabel).toContain('participant');
+        expect(display.track.stop).toHaveBeenCalledOnce();
+        expect(audio.stop).toHaveBeenCalledOnce();
     });
 
     it('restores the same live remote receiver after presenter stop/start without another ontrack and fences its cleanup', async () => {
@@ -3588,7 +4023,7 @@ describe('GroupCallFacade', () => {
         Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getDisplayMedia } });
         facade.setScreenShareAudioEnabled(true);
 
-        await facade.startPresentation('720p');
+        await startConfirmedPresentation();
 
         expect(getDisplayMedia).toHaveBeenCalledWith(expect.objectContaining({ audio: true }));
         expect(facade.state.presentation).toBeDefined();
@@ -3620,7 +4055,7 @@ describe('GroupCallFacade', () => {
         Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getDisplayMedia } });
         facade.setScreenShareAudioEnabled(true);
 
-        await facade.startPresentation('720p');
+        await startConfirmedPresentation();
         const videoSender = senders.find(sender => sender.kind === 'video');
         const audioSenders = senders.filter(sender => sender.kind === 'audio');
         expect(videoSender).toBeDefined();
@@ -3642,7 +4077,7 @@ describe('GroupCallFacade', () => {
         expect(videoSender?.replaceTrack).toHaveBeenCalledWith(null);
         expect(presentationAudioSender.replaceTrack).toHaveBeenCalledWith(null);
 
-        await facade.startPresentation('720p');
+        await startConfirmedPresentation();
         expect(getDisplayMedia).toHaveBeenCalledTimes(2);
         expect(senders.filter(sender => sender.kind === 'video')).toHaveLength(1);
         expect(senders.filter(sender => sender.kind === 'audio')).toHaveLength(2);
@@ -3657,7 +4092,7 @@ describe('GroupCallFacade', () => {
         expect(videoSender?.replaceTrack).toHaveBeenCalledWith(null);
         expect(presentationAudioSender.replaceTrack).toHaveBeenCalledWith(null);
 
-        await facade.startPresentation('720p');
+        await startConfirmedPresentation();
         expect(facade.state.presentation).toBe(streams[2]);
         expect(facade.state.screenShareAudioActive).toBe(true);
 
@@ -3677,7 +4112,7 @@ describe('GroupCallFacade', () => {
         expect(videoSender?.replaceTrack).toHaveBeenCalledWith(null);
         expect(presentationAudioSender.replaceTrack).toHaveBeenCalledWith(null);
 
-        await facade.startPresentation('720p');
+        await startConfirmedPresentation();
         expect(getDisplayMedia).toHaveBeenCalledTimes(4);
         expect(senders.filter(sender => sender.kind === 'video')).toHaveLength(1);
         expect(senders.filter(sender => sender.kind === 'audio')).toHaveLength(2);
@@ -3725,7 +4160,7 @@ describe('GroupCallFacade', () => {
             return sender;
         });
 
-        const starting = facade.startPresentation('720p');
+        const starting = startConfirmedPresentation();
         await tick();
         await tick(1_501);
         await starting;
@@ -3739,7 +4174,7 @@ describe('GroupCallFacade', () => {
         expect(peerConnections[0].connectionState).toBe('closed');
         expect(facade.state.peers).toEqual([]);
 
-        await facade.startPresentation('720p');
+        await startConfirmedPresentation();
         expect(facade.state.presentation).toBe(captures[1]);
         expect(facade.state.sharing).toBe(true);
         expect(facade.state.shareTransitioning).toBe(false);
@@ -3928,7 +4363,7 @@ describe('GroupCallFacade', () => {
                 getDisplayMedia: vi.fn().mockName('getDisplayMedia').mockResolvedValue({ getTracks: () => [displayTrack], getVideoTracks: () => [displayTrack], getAudioTracks: () => [] }),
             } });
 
-        await facade.startPresentation('720p');
+        await startConfirmedPresentation();
         expect(sentEvent('group.call.presenter.start')?.payload.generation).toBe(1);
         await facade.stopPresentation();
         expect(sentEvent('group.call.presenter.stop')?.payload.generation).toBe(1);
