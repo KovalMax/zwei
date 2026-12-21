@@ -2,7 +2,7 @@ import {HttpErrorResponse} from '@angular/common/http';
 import {Injectable, inject} from '@angular/core';
 import {Observable, catchError, defer, map, of, shareReplay, switchMap} from 'rxjs';
 import {field} from './browser-cookie-ledger.mapper';
-import {BrowserCookieLedgerError, BrowserCookieReservation} from './browser-cookie-ledger.model';
+import {BrowserCookieLedgerDeadline, BrowserCookieLedgerError, BrowserCookieReservation} from './browser-cookie-ledger.model';
 import {BrowserCookieLedgerService, SelectedBrowserCookieScope} from './browser-cookie-ledger.service';
 import {BrowserV3IntentTransaction, PendingIssuance} from './browser-v3-session-intent';
 import {
@@ -14,6 +14,7 @@ import {HostService} from './host.service';
 
 type Writer = 'password' | 'invitation' | 'setup' | 'rotation' | 'otp';
 type Issuance = {purpose: 'password' | 'invitation' | 'setup'} | {purpose: 'otp'; challenge: BrowserV3OtpChallenge} | {purpose: 'rotation'; prior: BrowserV3Binding};
+type PendingRotation = Extract<PendingIssuance, {purpose: 'rotation'}>;
 const sessionRoute = {password: 'login', invitation: 'register/invitation', setup: 'activate/setup', rotation: 'refresh', otp: 'login/code/verify'} as const;
 
 export type BrowserV3Recovery =
@@ -51,12 +52,27 @@ export class BrowserV3SessionService {
         } catch { return null; }
     }
 
-    /** Rotation keeps the session identity; writers must resolve the current proof under the lock. */
+    /** Writers must resolve the selected proof under the lock. */
     selectedBinding(): BrowserV3Binding | null {
         try {
-            const intent = this.readIntent().current;
-            return intent.pending && intent.pending.purpose !== 'rotation' ? null : intent.binding;
+            const {scopeId, binding, pending} = this.readIntent().current;
+            if (!pending) return binding;
+            if (!scopeId || pending.purpose !== 'rotation') return null;
+            const source = rotationSourceBinding(scopeId, pending);
+            return source && sameV3Binding(binding, source) ? binding : null;
         } catch { return null; }
+    }
+
+    /** Keep an existing tab's memory token while its own generation is being recovered. */
+    isSelectedSession(owned: BrowserV3Binding): boolean {
+        try {
+            const {scopeId, binding, pending} = this.readIntent().current;
+            if (!pending) return sameV3Session(binding, owned);
+            if (!scopeId || pending.purpose !== 'rotation') return false;
+            const source = rotationSourceBinding(scopeId, pending);
+            if (!source || (binding ? !sameV3Binding(binding, source) : pending.phase !== 'dispatched')) return false;
+            return sameV3Session(source, owned);
+        } catch { return false; }
     }
 
     login(command: BrowserV3Login): Observable<BrowserV3Session> {
@@ -148,8 +164,8 @@ export class BrowserV3SessionService {
                         purpose: 'rotation', phase: 'dispatched', source,
                     };
                     if (pending.source) {
-                        // The confirmed predecessor is revoked even if the new
-                        // recovery reservation fails, so preserve its cleanup.
+                        // Keep the pending selectors for recovery and token
+                        // continuity after deselecting the revoked predecessor.
                         tx.write({
                             ...tx.current,
                             binding: tx.current.binding?.cookieName === pending.source.cookieName ? null : tx.current.binding,
@@ -157,11 +173,7 @@ export class BrowserV3SessionService {
                         });
                     }
                     return scope.observe(source.cookieName).pipe(
-                        switchMap(() => {
-                            this.assertInterested(interested);
-                            tx.assertCurrent();
-                            return scope.reserve({...request, cookieName: source.cookieName});
-                        }),
+                        switchMap(() => this.reserveForIssuance(scope, tx, {...request, cookieName: source.cookieName}, interested)),
                         switchMap(() => {
                             this.assertInterested(interested);
                             return this.dispatch(scope, tx, request, {}, interested);
@@ -234,6 +246,35 @@ export class BrowserV3SessionService {
         );
     }
 
+    private reserveForIssuance(
+        scope: SelectedBrowserCookieScope, tx: BrowserV3IntentTransaction,
+        reservation: BrowserCookieReservation, interested: () => boolean,
+    ): Observable<BrowserCookieLedgerDeadline> {
+        const {purpose} = reservation;
+        const candidates = tx.current.retiring.values();
+        const retireNext = (capacityError: BrowserCookieLedgerError): Observable<void> => defer(() => {
+            const candidate = candidates.next();
+            if (candidate.done) throw capacityError;
+            return this.retireRevokedProof(scope, tx, candidate.value, interested).pipe(catchError(error => {
+                // Keep unconfirmed entries, but let another revoked proof make room.
+                if (error instanceof HttpErrorResponse && error.status === 409 &&
+                    field(error.error, 'error') === 'browser cookie operation not available') return retireNext(capacityError);
+                throw error;
+            }));
+        });
+        const reserve = (): Observable<BrowserCookieLedgerDeadline> => defer(() => {
+            this.assertInterested(interested);
+            tx.assertCurrent();
+            return scope.reserve(reservation).pipe(catchError(error => {
+                if ((purpose !== 'password' && purpose !== 'otp' && purpose !== 'rotation') ||
+                    !(error instanceof BrowserCookieLedgerError) || error.kind !== 'capacity') throw error;
+                // Capacity is an explicit reservation rejection. No writer has run.
+                return retireNext(error).pipe(switchMap(reserve));
+            }));
+        });
+        return reserve();
+    }
+
     private issue(operation: Issuance, requestFields: () => Record<string, string>): Observable<BrowserV3Session> {
         return this.owned(interested => this.ledger.runLocked(select => {
             const {purpose} = operation;
@@ -269,28 +310,7 @@ export class BrowserV3SessionService {
                     ? {...request, purpose: pending.purpose, cookieName: pending.source.cookieName}
                     : {...request, purpose: pending.purpose};
                 tx.write({...tx.current, scopeId: scope.id, pending});
-                const candidates = tx.current.retiring.values();
-                const retireNext = (capacityError: BrowserCookieLedgerError): Observable<void> => defer(() => {
-                    const candidate = candidates.next();
-                    if (candidate.done) throw capacityError;
-                    return this.retireRevokedProof(scope, tx, candidate.value, interested).pipe(catchError(error => {
-                        // Keep unconfirmed entries, but let another revoked proof make room.
-                        if (error instanceof HttpErrorResponse && error.status === 409 &&
-                            field(error.error, 'error') === 'browser cookie operation not available') return retireNext(capacityError);
-                        throw error;
-                    }));
-                });
-                const reserve = (): Observable<unknown> => defer(() => {
-                    this.assertInterested(interested);
-                    tx.assertCurrent();
-                    return scope.reserve(reservation).pipe(catchError(error => {
-                        if ((purpose !== 'password' && purpose !== 'otp' && purpose !== 'rotation') ||
-                            !(error instanceof BrowserCookieLedgerError) || error.kind !== 'capacity') throw error;
-                        // Capacity is an explicit reservation rejection. No writer has run.
-                        return retireNext(error).pipe(switchMap(reserve));
-                    }));
-                });
-                return reserve().pipe(
+                return this.reserveForIssuance(scope, tx, reservation, interested).pipe(
                     catchError(error => {
                         // A reservation may have committed; its pending debit
                         // stays on the server. No session writer was dispatched.
@@ -362,14 +382,13 @@ export class BrowserV3SessionService {
     }
 
     private settleRotation(
-        tx: BrowserV3IntentTransaction, scopeId: string, request: Extract<PendingIssuance, {purpose: 'rotation'}>,
+        tx: BrowserV3IntentTransaction, scopeId: string, request: PendingRotation,
         outcome: 'unavailable' | 'rejected',
     ): BrowserV3Binding | null {
         const {binding} = tx.current;
-        const {subject, cookieName} = request.source;
-        const selectedSource = subject !== null && sameV3Binding(binding, {
-            scopeId, browserId: request.browserId, generation: request.generation, subject, cookieName,
-        });
+        const {cookieName} = request.source;
+        const source = rotationSourceBinding(scopeId, request);
+        const selectedSource = source !== null && sameV3Binding(binding, source);
         // A recovery of a different sign-in may still have the older binding
         // in storage. Only the exact source can stay selected after recovery.
         const resume = outcome === 'unavailable' && selectedSource ? binding : null;
@@ -425,6 +444,11 @@ export class BrowserV3SessionService {
             return () => { interested = false; subscription.unsubscribe(); };
         });
     }
+}
+
+function rotationSourceBinding(scopeId: string, {browserId, generation, source}: PendingRotation): BrowserV3Binding | null {
+    const {subject, cookieName} = source;
+    return subject === null ? null : {scopeId, browserId, generation, subject, cookieName};
 }
 
 function rejectedRotation(error: unknown): boolean {

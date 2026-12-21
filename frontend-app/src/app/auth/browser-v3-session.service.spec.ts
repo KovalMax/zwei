@@ -3,6 +3,7 @@ import {HttpTestingController, provideHttpClientTesting} from '@angular/common/h
 import {TestBed} from '@angular/core/testing';
 import {firstValueFrom} from 'rxjs';
 import {SKIP_AUTH_INTERCEPTOR} from './auth-interceptor.service';
+import {BrowserV3AuthFacade} from './browser-v3-auth.facade';
 import {BrowserV3SessionService} from './browser-v3-session.service';
 import {HostService} from './host.service';
 
@@ -158,6 +159,144 @@ describe('BrowserV3SessionService (staged)', () => {
 
     const rotationSelectors = {...selectors, request_id: generation};
     const rotationFields = {...rotationSelectors, cookie_name: cookieName};
+
+    it.each(['confirmed', 'denied', 'confirmation lost'])('handles capacity during committed rotation recovery when retirement is %s', async outcome => {
+        await signIn();
+        const rotation = firstValueFrom(adapter.refresh(binding)).catch(error => error);
+        await reserve('rotation', rotationFields);
+        (await post('refresh', rotationFields)).flush(response(nextCookie));
+        (await post('cookies/observe', {scope_id: scope, cookie_name: nextCookie})).error(new ProgressEvent('error'));
+        await expect(rotation).resolves.toMatchObject({status: 0});
+        reloadAdapter();
+
+        vi.mocked(crypto.randomUUID).mockReturnValueOnce(subject);
+        const recoveryFields = {...rotationSelectors, request_id: subject, cookie_name: nextCookie};
+        const recovery = firstValueFrom(adapter.recoverSession()).catch(error => error);
+        (await post('cookies/request/status', {...rotationSelectors, purpose: 'rotation'}))
+            .flush({state: 'committed_present', cookie_name: nextCookie});
+        (await post('cookies/observe', {scope_id: scope, cookie_name: nextCookie})).flush({newly_observed: false});
+        expect(adapter.selectedBinding()).toBeNull();
+        (await post('cookies/reserve', {...recoveryFields, purpose: 'rotation'}))
+            .flush({reason: 'browser_cookie_capacity'}, {status: 431, statusText: 'Request Header Fields Too Large'});
+        const oldProof = {scope_id: scope, cookie_name: cookieName};
+        (await post('cookies/retire/confirm', oldProof)).flush({}, {status: 409, statusText: 'Conflict'});
+        const retire = await post('cookies/retire', oldProof);
+        if (outcome === 'denied') {
+            retire.flush({error: 'browser cookie operation not available'}, {status: 409, statusText: 'Conflict'});
+            (await post('cookies/retire/expired', oldProof))
+                .flush({error: 'browser cookie operation not available'}, {status: 409, statusText: 'Conflict'});
+            await expect(recovery).resolves.toMatchObject({kind: 'capacity'});
+        } else {
+            retire.flush({deadline});
+            const confirmation = await post('cookies/retire/confirm', oldProof);
+            http.expectNone(root + 'cookies/reserve');
+            http.expectNone(root + 'refresh');
+            if (outcome === 'confirmation lost') {
+                confirmation.error(new ProgressEvent('error'));
+                await expect(recovery).resolves.toMatchObject({status: 0});
+            } else {
+                confirmation.flush(null, {status: 204, statusText: 'No Content'});
+                await reserve('rotation', recoveryFields);
+                const recoveredProof = '__Host-zwei_v3_refresh_11111111111111111111111111111111';
+                (await post('refresh', recoveryFields)).flush(response(recoveredProof));
+                const observation = await post('cookies/observe', {scope_id: scope, cookie_name: recoveredProof});
+                expect(adapter.selectedBinding()).toBeNull();
+                observation.flush({newly_observed: true});
+                await expect(recovery).resolves.toMatchObject({state: 'recovered', session: {binding: {...binding, cookieName: recoveredProof}}});
+                reloadAdapter();
+                expect(adapter.pendingPurpose()).toBeNull();
+                expect(adapter.selectedBinding()).toEqual({...binding, cookieName: recoveredProof});
+                expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toEqual([nextCookie]);
+                return;
+            }
+        }
+        reloadAdapter();
+        expect(adapter.selectedBinding()).toBeNull();
+        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}')).toMatchObject({
+            pending: {purpose: 'rotation', phase: 'dispatched', requestId: generation},
+            retiring: [cookieName],
+        });
+        await expect(firstValueFrom(adapter.refresh(binding))).rejects.toMatchObject({kind: 'operation-pending'});
+        await expect(firstValueFrom(adapter.logoutAccount(binding))).rejects.toMatchObject({kind: 'operation-pending'});
+        http.expectNone(root + 'refresh');
+        http.expectNone(root + 'logout');
+    });
+
+    it.each(['logout', 'replacement'])('keeps the sibling token through recovery and clears it on %s', async end => {
+        const sibling = TestBed.inject(BrowserV3AuthFacade);
+        const recoveringTab = TestBed.runInInjectionContext(() => new BrowserV3AuthFacade());
+        const emitStorage = () => window.dispatchEvent(new StorageEvent('storage', {
+            key: sessionKey, newValue: localStorage.getItem(sessionKey), storageArea: localStorage,
+        }));
+
+        try {
+            const signedIn = firstValueFrom(sibling.login(login));
+            (await post('readiness', {})).flush({ready: true});
+            await confirmScope();
+            await reserve('password');
+            (await post('login', {...selectors, email: login.email, password: login.password, device_id: login.deviceId})).flush(response());
+            (await post('cookies/observe', {scope_id: scope, cookie_name: cookieName})).flush({newly_observed: true});
+            const siblingToken = await signedIn;
+
+            const restore = firstValueFrom(recoveringTab.restore());
+            (await post('readiness', {})).flush({ready: true});
+            await reserve('rotation', rotationFields);
+            (await post('refresh', rotationFields)).flush(response(nextCookie));
+            (await post('cookies/observe', {scope_id: scope, cookie_name: nextCookie})).error(new ProgressEvent('error'));
+            await expect(restore).resolves.toBeNull();
+            emitStorage();
+            expect(sibling.token.value).toBe(siblingToken);
+
+            vi.mocked(crypto.randomUUID).mockReturnValueOnce(subject);
+            const recover = firstValueFrom(recoveringTab.recoverSession());
+            (await post('cookies/request/status', {...rotationSelectors, purpose: 'rotation'}))
+                .flush({state: 'committed_present', cookie_name: nextCookie});
+            const observe = await post('cookies/observe', {scope_id: scope, cookie_name: nextCookie});
+            expect(adapter.selectedBinding()).toBeNull();
+            emitStorage();
+            expect(sibling.token.value).toBe(siblingToken);
+            expect(recoveringTab.token.value).toBeNull();
+
+            observe.flush({newly_observed: true});
+            const recoveryFields = {...rotationSelectors, request_id: subject, cookie_name: nextCookie};
+            const recoveredProof = '__Host-zwei_v3_refresh_11111111111111111111111111111111';
+            await reserve('rotation', recoveryFields);
+            const refresh = await post('refresh', recoveryFields);
+            emitStorage();
+            expect(sibling.token.value).toBe(siblingToken);
+            refresh.flush(response(recoveredProof));
+            (await post('cookies/observe', {scope_id: scope, cookie_name: recoveredProof})).flush({newly_observed: true});
+            await expect(recover).resolves.toMatchObject({token_type: 'Bearer'});
+            expect(adapter.selectedBinding()).toEqual({...binding, cookieName: recoveredProof});
+            emitStorage();
+            await expect(firstValueFrom(sibling.restore())).resolves.toBe(siblingToken);
+
+            if (end === 'logout') {
+                const logout = firstValueFrom(recoveringTab.logout(true));
+                const sent = await post('logout', {...rotationSelectors, subject, cookie_name: recoveredProof, mode: 'account_wide'});
+                emitStorage();
+                expect(sibling.token.value).toBeNull();
+                sent.flush(null, {status: 204, statusText: 'No Content'});
+                await logout;
+            } else {
+                const fresh = {...selectors, request_id: subject, browser_id: requestId, generation: browserId};
+                vi.mocked(crypto.randomUUID).mockReturnValueOnce(subject).mockReturnValueOnce(requestId).mockReturnValueOnce(browserId);
+                const replacement = firstValueFrom(recoveringTab.login(login));
+                await reserve('password', fresh);
+                const sent = await post('login', {...fresh, email: login.email, password: login.password, device_id: login.deviceId});
+                emitStorage();
+                expect(sibling.token.value).toBeNull();
+                const replacementProof = '__Host-zwei_v3_refresh_22222222222222222222222222222222';
+                sent.flush(response(replacementProof, 3, fresh));
+                (await post('cookies/observe', {scope_id: scope, cookie_name: replacementProof})).flush({newly_observed: true});
+                await replacement;
+            }
+            emitStorage();
+            await expect(firstValueFrom(sibling.restore())).resolves.toBeNull();
+        } finally {
+            recoveringTab.ngOnDestroy();
+        }
+    });
 
     it('allows a fresh sign-in after a rejected rotation and a reload', async () => {
         await signIn();

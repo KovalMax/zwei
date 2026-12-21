@@ -2,6 +2,7 @@ import {TestBed} from '@angular/core/testing';
 import {HttpErrorResponse} from '@angular/common/http';
 import {firstValueFrom, of, Subject, throwError} from 'rxjs';
 import {BrowserV3AuthFacade} from './browser-v3-auth.facade';
+import {BrowserV3Binding, sameV3Session} from './browser-v3-session.mapper';
 import {BrowserV3Recovery, BrowserV3SessionService} from './browser-v3-session.service';
 import {HostService} from './host.service';
 
@@ -14,10 +15,12 @@ describe('BrowserV3AuthFacade (selected cutover client)', () => {
     let facade: BrowserV3AuthFacade;
 
     function fakeAdapter() {
+        const selectedBinding = vi.fn(() => binding);
         return {
             capabilities: vi.fn(() => of({ready: false})),
             otpAvailability: vi.fn(() => of(false)),
-            selectedBinding: vi.fn(() => binding),
+            selectedBinding,
+            isSelectedSession: (owned: BrowserV3Binding) => sameV3Session(selectedBinding(), owned),
             pendingPurpose: vi.fn(() => null),
             login: vi.fn(() => of({binding, token})),
             refresh: vi.fn(() => of({binding: next, token})),
