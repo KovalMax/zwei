@@ -44,6 +44,28 @@ describe('Device receipts', () => {
         expect(receipts.delivered().size).toBe(0);
     });
 
+    it('drains retained overflow fairly without confirming unseen or deleted rows', () => {
+        const rows = Array.from({length: 520}, (_, index) => ({...message,id:`out-${index}`}));
+        const incoming = rows.map(row => ({...row,id:`in-${row.id}`,senderId:'peer'}));
+        const retained = [...rows,...incoming];
+        receipts.select('chat', () => retained);
+        receipts.applied(retained,'me');
+        const sent = new Set<string>();
+        const received = new Set<string>();
+        for (let i=0;i<6;i++) {
+            window.dispatchEvent(new Event('online'));
+            const request = http.expectOne(url);
+            expect(request.request.body.sent.length).toBeLessThanOrEqual(100);
+            expect(request.request.body.received.length).toBeLessThanOrEqual(100);
+            for (const id of request.request.body.sent) sent.add(id);
+            for (const id of request.request.body.received) received.add(id);
+            request.flush({delivered:[]});
+        }
+        expect(sent.size).toBe(520);
+        expect(received.size).toBe(520);
+        expect(receipts.delivered().size).toBe(0);
+    });
+
     it('serves a fourth conversation while three failed batches back off', () => {
         receipts.applied(['a','b','c','d'].map(id => ({...message, senderId:'peer', conversationId:id})), 'me');
         window.dispatchEvent(new Event('online'));
@@ -52,6 +74,20 @@ describe('Device receipts', () => {
         }
         window.dispatchEvent(new Event('online'));
         http.expectOne(url.replace('/chat/receipts','/d/receipts')).flush({delivered:[]});
+    });
+
+    it('keeps new membership work after an old membership request fails', () => {
+        receipts.applied([{...message, id:'in',senderId:'peer'}], 'me');
+        window.dispatchEvent(new Event('online'));
+        const stale = http.expectOne(url);
+        receipts.select('chat');
+        receipts.applied([message], 'me');
+        stale.flush(null,{status:403,statusText:'Forbidden'});
+        window.dispatchEvent(new Event('online'));
+        const fresh = http.expectOne(url);
+        expect(fresh.request.body.sent).toEqual(['out']);
+        fresh.flush({delivered:['out']});
+        expect(receipts.delivered().has('out')).toBe(true);
     });
 
     it('drops delivery when a new membership projection excludes the confirming reader', () => {

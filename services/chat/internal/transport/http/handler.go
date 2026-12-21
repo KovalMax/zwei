@@ -559,6 +559,18 @@ func (h *Handler) historyMessages(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	var snapshot *postgres.HistorySnapshot
+	if before == 0 && h.conversations != nil {
+		snapshot, err = h.conversations.HistorySnapshot(r.Context(), userID, conversationID)
+		if errors.Is(err, postgres.ErrNotFound) {
+			errorJSON(w, 404, "conversation not found")
+			return
+		}
+		if err != nil {
+			errorJSON(w, 503, "history unavailable")
+			return
+		}
+	}
 	messages, cursor, err := h.history.List(r.Context(), userID, conversationID, before, limit)
 	if errors.Is(err, postgres.ErrNotFound) {
 		errorJSON(w, http.StatusNotFound, "conversation not found")
@@ -571,7 +583,8 @@ func (h *Handler) historyMessages(w http.ResponseWriter, r *http.Request) {
 	runtime.WriteJSON(w, http.StatusOK, struct {
 		Messages   []conversation.Message `json:"messages"`
 		NextCursor string                 `json:"next_cursor,omitempty"`
-	}{Messages: messages, NextCursor: cursor})
+		*postgres.HistorySnapshot
+	}{Messages: messages, NextCursor: cursor, HistorySnapshot: snapshot})
 }
 
 var errInvalidHistoryCursor = errors.New("invalid history cursor")

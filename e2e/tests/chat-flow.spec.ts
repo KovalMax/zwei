@@ -3101,6 +3101,12 @@ test('message changes sync replies and deletion without losing a later draft', a
   const peer = await browser.newPage();
   const email = uniqueEmail('edit-author');
   const contact = uniqueEmail('edit-contact');
+  const hints: string[] = [];
+  peer.on('websocket', socket => socket.on('framereceived', ({payload}) => {
+    if (typeof payload !== 'string' || !payload.includes('message.changed')) return;
+    const event = JSON.parse(payload);
+    if (event.type === 'message.changed') hints.push(Object.keys(event.payload).join(','));
+  }));
   try {
     await register(author, email, 'Edit Author');
     await register(peer, contact, 'Edit Contact');
@@ -3147,6 +3153,7 @@ test('message changes sync replies and deletion without losing a later draft', a
     await expect(editor).toBeHidden();
     await expect(author.locator('.message-own')).toContainText('Edited');
     await expect(peer.locator('.reply-quote')).toContainText(edited,{timeout:10000});
+    await expect.poll(() => hints).toEqual(['conversation_id']);
     await expect(peer.getByText(original,{exact:true})).toHaveCount(0);
     await expect(compose(author)).toHaveValue('A different unsent draft');
     await manage.click();
@@ -3156,6 +3163,7 @@ test('message changes sync replies and deletion without losing a later draft', a
     await expect(author.getByText('Message deleted',{exact:true})).toBeVisible();
     await expect(compose(author)).toHaveValue('A different unsent draft');
     await expect(peer.locator('.reply-quote')).toContainText('Message unavailable',{timeout:10000});
+    await expect.poll(() => hints).toEqual(['conversation_id','conversation_id']);
     await reloadSession(peer);
     await peer.locator('.person-option[aria-label="Edit Author"]').click();
     await expect(peer.getByText('Message deleted',{exact:true})).toBeVisible();
@@ -3221,6 +3229,11 @@ test('group receipts distinguish device delivery from read and count eligible pe
       }
     }
     await expect(details).toBeFocused();
+    await author.evaluate(() => localStorage.removeItem('zwei_selected_conversation'));
+    await reloadSession(author);
+    await waitForLiveConnection(author);
+    await open(author);
+    await expect(details).toHaveAccessibleName('Read by at least one member. Message details');
   } finally { await Promise.allSettled([author.close(),reader.close()]); }
 });
 
@@ -3391,9 +3404,31 @@ test('call history persists missed calls and clears the badge on sibling devices
     await expect(recipient.locator('.past-call.missed')).toContainText('History Caller');
     await expect(sibling.locator('.missed-count')).toHaveCount(0, {timeout: 12_000});
     await reloadSession(recipient);
+    const failedScopes = new Set<string>();
+    await recipient.route('**/api/chat/calls/acknowledge?*', route => {
+      const request = route.request();
+      const scope = new URL(request.url()).search;
+      if (request.method() !== 'POST' || failedScopes.has(scope)) return route.continue();
+      failedScopes.add(scope);
+      return route.abort('failed');
+    });
     await recipient.getByRole('navigation', {name: 'Workspace'}).getByRole('button', {name: 'Calls'}).click();
     const row = recipient.locator('.past-call.missed');
     await expect(row).toHaveCount(1);
+    const callsNotice = recipient.getByRole('alert').filter({hasText: 'Could not clear missed calls.'});
+    const threadNotice = recipient.getByRole('alert').filter({hasText: 'Could not clear missed calls in this conversation.'});
+    const checkNotice = async (notice: Locator) => {
+      await notice.scrollIntoViewIfNeeded();
+      await expect(notice.getByRole('button', {name: 'Retry'})).toBeInViewport({ratio: 1});
+      expect(await notice.evaluate(element => {
+        const text = element.querySelector('p')!.getBoundingClientRect();
+        const button = element.querySelector('button')!.getBoundingClientRect();
+        const box = element.getBoundingClientRect();
+        return element.scrollWidth <= element.clientWidth + 1 && box.left >= 0 && box.right <= innerWidth &&
+          (text.right <= button.left || text.bottom <= button.top);
+      })).toBe(true);
+      expect((await measureRenderedTextContrastAtSurface(notice.locator('p'))).ratio).toBeGreaterThanOrEqual(4.5);
+    };
     for (const width of [390, 1024, 1440, 2560]) {
       await recipient.setViewportSize({width, height: width === 390 ? 844 : 960});
       const back = recipient.getByRole('button', {name: 'Back to chats'});
@@ -3403,6 +3438,7 @@ test('call history persists missed calls and clears the badge on sibling devices
       }
       for (const theme of ['light', 'dark'] as const) {
         await setTheme(recipient, theme);
+        await checkNotice(callsNotice);
         await expect(row).toBeInViewport({ratio: 1});
         expect(await row.evaluate(element => {
           const buttons = [...element.querySelectorAll('button')].map(button => button.getBoundingClientRect());
@@ -3413,6 +3449,23 @@ test('call history persists missed calls and clears the badge on sibling devices
         await recipient.screenshot({path: testInfo.outputPath(`history-${theme}-${width}.png`)});
       }
     }
+    await callsNotice.getByRole('button', {name: 'Retry'}).click();
+    await expect(callsNotice).toHaveCount(0);
+    await row.locator('.past-detail').click();
+    await expect(recipient.locator('.past-event.missed')).toHaveCount(1);
+    for (const width of [390, 1024, 1440, 2560]) {
+      await recipient.setViewportSize({width, height: width === 390 ? 844 : 960});
+      for (const theme of ['light', 'dark'] as const) {
+        await setTheme(recipient, theme);
+        await checkNotice(threadNotice);
+        await recipient.screenshot({path: testInfo.outputPath(`history-thread-${theme}-${width}.png`)});
+      }
+    }
+    await threadNotice.getByRole('button', {name: 'Retry'}).click();
+    await expect(threadNotice).toHaveCount(0);
+    await expect(recipient.locator('.past-event.missed')).toHaveCount(1);
+    expect(failedScopes.size).toBe(2);
+    await recipient.getByRole('navigation', {name: 'Workspace'}).getByRole('button', {name: 'Calls'}).click();
     await row.getByRole('button', {name: 'Audio call History Caller'}).click();
     await expect(caller.getByText('Incoming audio call.')).toBeVisible();
     await caller.getByRole('button', {name: 'Decline'}).click();

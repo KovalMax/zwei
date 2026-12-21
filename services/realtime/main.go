@@ -107,6 +107,11 @@ func main() {
 	startBackground(func() { coordination.StartHeartbeat(ctx) })
 	startBackground(func() { hub.RunDeliveryMarks(ctx, delivery) })
 	startBackground(func() {
+		superviseSubscription(ctx, func(ctx context.Context) error {
+			return postgresinfra.ConsumeMessageHints(ctx, db, hub.DeliverMessageChanged)
+		})
+	})
+	startBackground(func() {
 		superviseRedisSubscription(ctx, func(subscriptionContext context.Context) error {
 			return coordination.Consume(subscriptionContext, func(change redisinfra.Change) {
 				hub.NotifyPresenceChanged(subscriptionContext, change.UserID, change.Online)
@@ -428,6 +433,10 @@ func releaseConversationEvents(ctx context.Context, outbox conversationEventOutb
 }
 
 func superviseRedisSubscription(ctx context.Context, consume func(context.Context) error) {
+	superviseSubscription(ctx, consume)
+}
+
+func superviseSubscription(ctx context.Context, consume func(context.Context) error) {
 	backoff := time.Second
 	for {
 		if err := consume(ctx); ctx.Err() != nil {

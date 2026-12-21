@@ -42,14 +42,25 @@ export class CallPage {
     readonly loading = signal(false);
     readonly failed = signal(false);
     readonly next = signal('');
+    readonly ackFailed = signal(false);
+    private expiryTimer?: Subscription;
+    private acknowledgement?: Subscription;
+    private ackGeneration = 0;
+    private operation?: {operation_id: string; success: () => void};
+    private prepare?: () => void;
     private request?: Subscription;
     private scope?: string;
     private refreshAt = 0;
 
     constructor(private http: HttpClient) {}
 
-    reset(scope?: string): void {
+    reset(scope?: string, onAcknowledged?: () => void): void {
         this.request?.unsubscribe();
+        this.expiryTimer?.unsubscribe();
+        this.clearAcknowledgement();
+        this.operation = undefined;
+        this.prepare = onAcknowledged;
+        this.refreshAt = 0;
         this.scope = scope;
         this.items.set([]);
         this.next.set('');
@@ -59,17 +70,68 @@ export class CallPage {
     }
 
     refresh(): void {
+        this.prune();
         if (Date.now() >= this.refreshAt) this.load();
+    }
+
+    private prune(rows = this.items()): void {
+        this.expiryTimer?.unsubscribe();
+        const now = Date.now();
+        const live = rows.filter(row => row.expiry > now);
+        if (rows !== this.items() || live.length !== rows.length) this.items.set(live);
+        const earliest = live.reduce((time, row) => Math.min(time, row.expiry), Infinity);
+        if (Number.isFinite(earliest)) {
+            this.expiryTimer = timer(Math.min(earliest - now, 2147483647)).subscribe(() => this.prune());
+        }
+    }
+
+    private clearAcknowledgement(): void {
+        this.ackGeneration++;
+        this.acknowledgement?.unsubscribe();
+        this.ackFailed.set(false);
+    }
+
+    // A successful all-calls ACK covers only thread attempts already started.
+    captureAcknowledgement(): () => void {
+        // A thread whose server snapshot is still pending could include
+        // misses newer than the global snapshot. It owns its own retry.
+        if (!this.operation) return () => {};
+        const generation = this.ackGeneration;
+        return () => {
+            if (generation === this.ackGeneration) this.clearAcknowledgement();
+        };
+    }
+
+    acknowledge(): void {
+        if (!this.scope) return;
+        if (!this.operation) return;
+        const {operation_id, success} = this.operation;
+        this.acknowledgement?.unsubscribe();
+        this.ackFailed.set(false);
+        const query = this.scope === 'all' ? 'all=true' : `conversation=${encodeURIComponent(this.scope)}`;
+        this.acknowledgement = this.http.post<void>(`${endpoint}/acknowledge?${query}`, {operation_id}, {timeout: 10000}).subscribe({
+            next: success,
+            error: () => this.ackFailed.set(true),
+        });
     }
 
     private fetch(cursor: string) {
         const params = new URLSearchParams();
         if (this.scope && this.scope !== 'all') params.set('conversation', this.scope);
         if (cursor) params.set('before', cursor);
-        return this.http.get<{items: unknown[]; next: string}>(`${endpoint}?${params}`).pipe(map(page => {
+        if (!cursor && this.prepare) params.set('prepare_ack','true');
+        return this.http.get<{items: unknown[]; next: string; acknowledgement?: {operation_id:string}}>(`${endpoint}?${params}`).pipe(map(page => {
             if (!Array.isArray(page.items) || typeof page.next !== 'string') throw new Error('Invalid page');
             const rows = page.items.map(record);
             if (this.scope !== 'all' && rows.some(row => row.conversationID !== this.scope)) throw new Error('Invalid scope');
+            if (!cursor && this.prepare) {
+                const id = page.acknowledgement?.operation_id;
+                if (typeof id === 'string' && id.length > 0) {
+                    this.operation = {operation_id:id,success:this.prepare};
+                    this.prepare = undefined;
+                    this.acknowledge();
+                }
+            }
             return {rows, next: page.next};
         }));
     }
@@ -86,15 +148,19 @@ export class CallPage {
         ).subscribe({
             next: ({rows, next}) => {
                 this.next.set(next);
-                this.items.set((older ? [...this.items(), ...rows] : rows).filter(row => row.expiry > Date.now()));
+                this.prune(older ? [...this.items(), ...rows] : rows);
                 // Keep background request volume independent of scroll depth.
                 this.refreshAt = Date.now() + Math.max(0, Math.ceil(this.items().length / 25) - 1) * 5000;
                 this.loading.set(false);
                 this.failed.set(false);
             },
-            error: () => {
-                this.items.set([]);
-                this.next.set('');
+            error: error => {
+                if (error?.status === 0) {
+                    this.prune();
+                } else {
+                    this.prune([]);
+                    this.next.set('');
+                }
                 this.loading.set(false);
                 this.failed.set(true);
             },
@@ -108,7 +174,6 @@ export class CallHistoryService implements OnDestroy {
     readonly recent: CallPage;
     readonly thread: CallPage;
     readonly unavailable = signal(false);
-    readonly ackFailed = signal(false);
     private readonly subscriptions = new Subscription();
     private badge?: Subscription;
 
@@ -126,20 +191,24 @@ export class CallHistoryService implements OnDestroy {
     private refreshBadge(): void {
         this.badge?.unsubscribe();
         this.badge = this.http.get<{pending: number}>(`${endpoint}?badge=true`).subscribe({
-            next: value => this.pending.set(Number.isSafeInteger(value?.pending) && value.pending > 0 ? value.pending : 0),
-            error: () => this.pending.set(0),
+            next: value => {
+                if (Number.isSafeInteger(value?.pending) && value.pending >= 0) this.pending.set(value.pending);
+            },
+            error: () => { /* Keep the last confirmed count until polling succeeds. */ },
         });
     }
 
     open(page: CallPage, scope?: string): void {
-        page.reset(scope);
         this.unavailable.set(false);
-        if (!scope) return;
-        const query = scope === 'all' ? 'all=true' : `conversation=${encodeURIComponent(scope)}`;
-        this.subscriptions.add(this.http.post<void>(`${endpoint}/acknowledge?${query}`, {}).subscribe({
-            next: () => { this.ackFailed.set(false); this.refreshBadge(); },
-            error: () => this.ackFailed.set(true),
-        }));
+        const coveredThread = page === this.recent ? this.thread.captureAcknowledgement() : undefined;
+        page.reset(scope, scope ? () => {
+            coveredThread?.();
+            this.refreshBadge();
+        } : undefined);
+    }
+
+    retryAcknowledgement(page: CallPage): void {
+        if (page.ackFailed()) page.acknowledge();
     }
 
     ngOnDestroy(): void {

@@ -90,6 +90,11 @@ func (r *Repository) MutateMessage(ctx context.Context, author, conversationID, 
 	if err != nil {
 		return conversation.Message{}, err
 	}
+	// PostgreSQL delivers NOTIFY only on commit. The change feed remains
+	// authoritative when a realtime replica is disconnected.
+	if _, err = tx.Exec(ctx, `SELECT pg_notify('zwei_message_changed', $1)`, messageID.String()); err != nil {
+		return conversation.Message{}, err
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return conversation.Message{}, err
 	}

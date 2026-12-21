@@ -1,5 +1,6 @@
 import {HttpClientTestingModule, HttpTestingController} from '@angular/common/http/testing';
 import {TestBed} from '@angular/core/testing';
+import {fakeAsync, tick} from '../../testing/vitest-timers';
 import {backends} from '../../environments/environment';
 import {MessageChanges, canChange} from './message-changes.service';
 import {Message} from './message.model';
@@ -22,6 +23,21 @@ describe('Message changes', () => {
         changes.select('chat');
     });
     afterEach(() => http.verify());
+
+    it('starts at the history snapshot and coalesces hints received during a read', fakeAsync(async () => {
+        http.expectOne(`${url}/changes?after=0`).flush({changes:[],next:0,more:false});
+        changes.select('chat',true);
+        changes.refresh();
+        http.expectNone(`${url}/changes?after=0`);
+        changes.startFromHistory(42);
+        const pending = http.expectOne(`${url}/changes?after=42`);
+        changes.refresh();
+        changes.refresh();
+        pending.flush({changes:[],next:42,more:false});
+        await tick(0);
+        http.expectOne(`${url}/changes?after=42`).flush({changes:[],next:42,more:false});
+        changes.select();
+    }));
 
     it('never restores a deleted message from delayed history, replay or an older edit', () => {
         const applied: Message[] = [];

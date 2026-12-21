@@ -43,20 +43,53 @@ func (r *Repository) RecordCall(ctx context.Context, call callhistory.FinalCall)
 	})
 }
 
-// The statement snapshot bounds acknowledgement to existing misses at open.
-// A later projection, even for an older call, remains pending.
-func (r *Repository) AcknowledgeCalls(ctx context.Context, user uuid.UUID, conversation *uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `
+// Capture the original audience before loading the first page. Call timestamps
+// cannot distinguish a late projection from one already visible at open.
+func (r *Repository) PrepareCallAcknowledgement(ctx context.Context, user uuid.UUID, conversation *uuid.UUID) (*callhistory.Operation, error) {
+	op := &callhistory.Operation{ID: uuid.New()}
+	_, err := r.db.Exec(ctx, `INSERT INTO call_acknowledgements(user_id,operation_id,conversation_id,pending_ids,expires_at)
+		SELECT $1,$2,$3,ARRAY(SELECT h.call_id `+visibleCalls+`
+			AND h.missed AND h.acknowledged_at IS NULL AND ($3::uuid IS NULL OR c.conversation_id=$3)),statement_timestamp()+interval '24 hours'`, user, op.ID, conversation)
+	return op, err
+}
+
+func (r *Repository) AcknowledgeCalls(ctx context.Context, user uuid.UUID, conversation *uuid.UUID, op *callhistory.Operation) error {
+	return pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		var pending []uuid.UUID
+		if op != nil {
+			err := tx.QueryRow(ctx, `SELECT pending_ids FROM call_acknowledgements
+				WHERE user_id=$1 AND operation_id=$2 AND conversation_id IS NOT DISTINCT FROM $3::uuid
+				AND expires_at>statement_timestamp() FOR UPDATE`, user, op.ID, conversation).Scan(&pending)
+			if err == pgx.ErrNoRows {
+				return callhistory.ErrInvalidOperation
+			}
+			if err != nil {
+				return err
+			}
+			if len(pending) == 0 {
+				return nil
+			}
+			if _, err = tx.Exec(ctx, `UPDATE call_acknowledgements SET pending_ids='{}' WHERE user_id=$1 AND operation_id=$2`, user, op.ID); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(ctx, `
 		UPDATE call_history_users h SET acknowledged_at = statement_timestamp()
 		FROM call_history c JOIN conversation_members m ON m.conversation_id = c.conversation_id
 		WHERE h.call_id = c.call_id AND h.user_id = $1 AND h.missed AND h.acknowledged_at IS NULL
 			AND m.user_id = h.user_id AND m.active AND m.joined_at = h.membership_joined_at
 			AND ($2::uuid IS NULL OR c.conversation_id = $2)
-			AND (c.expires_at IS NULL OR c.expires_at > statement_timestamp())`, user, conversation)
-	return err
+			AND ($3::uuid[] IS NULL OR h.call_id=ANY($3))
+			AND (c.expires_at IS NULL OR c.expires_at > statement_timestamp())`, user, conversation, pending)
+		return err
+	})
 }
 
 func (r *Repository) PurgeExpiredCalls(ctx context.Context, now time.Time) (int64, error) {
+	if _, err := r.db.Exec(ctx, `DELETE FROM call_acknowledgements WHERE (user_id,operation_id) IN
+		(SELECT user_id,operation_id FROM call_acknowledgements WHERE expires_at < statement_timestamp() ORDER BY expires_at LIMIT 500)`); err != nil {
+		return 0, err
+	}
 	result, err := r.db.Exec(ctx, `
 		DELETE FROM call_history WHERE call_id IN (
 			SELECT call_id FROM call_history WHERE expires_at <= $1
