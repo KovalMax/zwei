@@ -2,12 +2,14 @@ package redis
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	redis "github.com/redis/go-redis/v9"
 
 	"github.com/KovalMax/zwei/services/realtime/internal/application"
 )
@@ -255,5 +257,120 @@ func TestOfflineRecipientDoesNotRecoverLiveRingingReservation(t *testing.T) {
 	current, err := coordinator.Get(ctx, firstCallID)
 	if err != nil || current.Status != "ringing" || !current.ExpiresAt.Equal(started.ExpiresAt) {
 		t.Fatalf("original ringing reservation = status %q expiry %s err=%v; want unchanged ringing expiry %s", current.Status, current.ExpiresAt, err, started.ExpiresAt)
+	}
+}
+
+func TestStaleDirectCallReplacementFinalizesHistoryOnce(t *testing.T) {
+	rawURL := os.Getenv("ZWEI_TEST_REDIS_URL")
+	if rawURL == "" {
+		t.Skip("set ZWEI_TEST_REDIS_URL to run Redis integration tests")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	coordinator, err := NewPresenceCoordinator(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer coordinator.Close()
+	replica, err := NewPresenceCoordinator(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replica.Close()
+
+	caller := application.SocketLease{UserID: uuid.New(), DeviceID: uuid.NewString(), ConnectionID: uuid.NewString()}
+	recipient := application.SocketLease{UserID: uuid.New(), DeviceID: uuid.NewString(), ConnectionID: uuid.NewString()}
+	replacement := caller
+	replacement.ConnectionID = uuid.NewString()
+	oldID, newID := uuid.New(), uuid.New()
+	oldDraft, newDraft := "zwei:history:direct:"+oldID.String(), "zwei:history:direct:"+newID.String()
+	defer func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 3*time.Second)
+		defer stop()
+		_ = replica.client.Del(cleanup, callKey(oldID), callKey(newID), oldDraft, newDraft,
+			callUserKey(caller.UserID), callUserKey(recipient.UserID), callDeviceKey(caller.UserID, caller.DeviceID),
+			callDeviceKey(recipient.UserID, recipient.DeviceID)).Err()
+		_ = replica.client.ZRem(cleanup, callExpiryKey(), oldID.String(), newID.String()).Err()
+		for _, socket := range []application.SocketLease{caller, recipient} {
+			_, _ = coordinator.Disconnect(cleanup, socket.UserID, socket.PresenceID())
+		}
+		_, _ = replica.Disconnect(cleanup, replacement.UserID, replacement.PresenceID())
+	}()
+	const stream = "zwei:history:v1"
+	last, err := replica.client.XRevRangeN(ctx, stream, "+", "-", 1).Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := "-"
+	if len(last) > 0 {
+		start = "(" + last[0].ID
+	}
+	for _, socket := range []application.SocketLease{caller, recipient} {
+		if _, err := coordinator.Connect(ctx, socket.UserID, socket.PresenceID()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	joined := time.Now().Add(-time.Minute)
+	call := application.Call{
+		ID: oldID, ConversationID: uuid.New(), CallerID: caller.UserID, RecipientID: recipient.UserID,
+		CallerDeviceID: caller.DeviceID, CallerConnectionID: caller.ConnectionID,
+		Audience: &application.InvitationAudience{Retention: "forever",
+			Joined: map[uuid.UUID]time.Time{caller.UserID: joined, recipient.UserID: joined}},
+	}
+	if _, err := startAdmittedCall(ctx, coordinator, call); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coordinator.Accept(ctx, oldID, recipient.UserID, recipient.DeviceID, recipient.ConnectionID); err != nil {
+		t.Fatal(err)
+	}
+	oldPresence := presenceConnectionKey(caller.UserID, coordinator.member(caller.PresenceID()))
+	if n, err := replica.client.Del(ctx, oldPresence).Result(); err != nil || n != 1 {
+		t.Fatalf("expire old socket lease: removed=%d err=%v", n, err)
+	}
+	if _, err := replica.Connect(ctx, replacement.UserID, replacement.PresenceID()); err != nil {
+		t.Fatal(err)
+	}
+	call.ID, call.CallerConnectionID = newID, replacement.ConnectionID
+	if _, err := startAdmittedCall(ctx, replica, call); err != nil {
+		t.Fatalf("start replacement call: %v", err)
+	}
+	if _, err := coordinator.End(ctx, oldID, caller.UserID, caller.DeviceID, caller.ConnectionID); !errors.Is(err, application.ErrCallNotFound) {
+		t.Fatalf("duplicate retirement: err=%v, want call not found", err)
+	}
+	if current, err := coordinator.Get(ctx, newID); err != nil || current.Status != application.CallRinging || current.CallerConnectionID != replacement.ConnectionID {
+		t.Fatalf("replacement status=%q caller=%q err=%v", current.Status, current.CallerConnectionID, err)
+	}
+	if id, err := replica.client.Get(ctx, callUserKey(caller.UserID)).Result(); err != nil || id != newID.String() {
+		t.Fatalf("caller reservation points to %q, err=%v, want replacement %s", id, err, newID)
+	}
+	if _, err := replica.client.ZScore(ctx, callExpiryKey(), oldID.String()).Result(); !errors.Is(err, redis.Nil) {
+		t.Fatalf("old reservation still indexed: %v", err)
+	}
+	if exists, err := replica.client.Exists(ctx, oldDraft).Result(); err != nil || exists != 0 {
+		t.Errorf("old history draft exists=%d err=%v", exists, err)
+	}
+	entries, err := replica.client.XRange(ctx, stream, start, "+").Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, entry := range entries {
+		raw, _ := entry.Values["facts"].(string)
+		var facts struct {
+			ID      uuid.UUID
+			Outcome string
+		}
+		if json.Unmarshal([]byte(raw), &facts) == nil && facts.ID == oldID {
+			count++
+			if err := replica.client.XDel(ctx, stream, entry.ID).Err(); err != nil {
+				t.Error(err)
+			}
+			if facts.Outcome != "answered" {
+				t.Errorf("old call outcome=%q, want answered", facts.Outcome)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("old call has %d history events, want exactly one", count)
 	}
 }
