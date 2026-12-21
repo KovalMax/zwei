@@ -1,5 +1,13 @@
 import { defineConfig, devices } from '@playwright/test';
 
+// Workers inherit the runner's environment, not its CLI arguments.
+if (process.argv.some((arg, index) => arg === '--grep' && process.argv[index + 1] === 'extended-lifecycle')) {
+  process.env.ZWEI_EXTENDED_LIFECYCLE = '1';
+}
+if (process.argv.some((arg, index) => arg === '--grep' && process.argv[index + 1] === 'short-token-renewal')) {
+  process.env.ZWEI_SHORT_TOKEN_RENEWAL = '1';
+}
+
 // Each isolated Make-driven run gets its own ignored artifact directory. This
 // keeps passing screenshots/traces available while focused runs are iterated.
 const artifactRun = process.env.PLAYWRIGHT_RUN_ID ?? new Date().toISOString().replace(/[:.]/g, '-');

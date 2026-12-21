@@ -218,6 +218,20 @@ describe('GroupCallSurfaceComponent', () => {
         }
     });
 
+    it('releases camera and presentation bindings when a group call is minimized', () => {
+        const stream = new MediaStream();
+        fixture.componentRef.setInput('state', {...activeState(), presentation: stream});
+        fixture.componentRef.setInput('cameras', [{id: 'local', name: 'You', stream}]);
+        fixture.detectChanges();
+        const host: HTMLElement = fixture.nativeElement;
+        const videos = [...host.querySelectorAll('video')];
+        expect(videos).toHaveLength(2);
+        for (const video of videos) expect(video.srcObject).toBe(stream);
+        fixture.componentRef.setInput('minimized', true);
+        fixture.detectChanges();
+        for (const video of videos) expect(video.srcObject).toBeNull();
+    });
+
     it('offers audio and video join without end-for-all before admission', () => {
         component.state = { ...activeState(), phase: 'ringing', localStream: undefined };
         component.ongoing = false;

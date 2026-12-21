@@ -953,7 +953,8 @@ test('keeps login text and fields readable in both themes across the acceptance 
             ...measure('.auth-form mat-error'),
           ],
           surfaces: {
-            page: page ? getComputedStyle(page).backgroundImage : '',
+            page: page ? getComputedStyle(page).backgroundColor : '',
+            texture: page ? getComputedStyle(page).backgroundImage : '',
             card: card ? getComputedStyle(card).backgroundColor : '',
             field: field ? getComputedStyle(field.querySelector<HTMLElement>('.mat-mdc-text-field-wrapper') ?? field).backgroundColor : '',
             submit: submit ? getComputedStyle(submit).backgroundColor : '',
@@ -988,13 +989,14 @@ test('keeps login text and fields readable in both themes across the acceptance 
         expect(fieldState.label.left + fieldState.label.width).toBeLessThanOrEqual(fieldState.control.right + 1);
         expect(fieldState.label.right).toBeLessThanOrEqual(fieldState.control.right + 1);
       }
+      expect(metrics.surfaces.texture).toBe('none');
       if (theme === 'dark') {
         expect(metrics.text.find(item => item.text === 'Sign in to zwei')?.foreground).toBe('rgb(241, 245, 249)');
-        expect(metrics.surfaces.page).toContain('0.07');
-        expect(metrics.surfaces.card).toBe('rgb(32, 44, 42)');
+        expect(metrics.surfaces.page).toBe('rgb(23, 27, 32)');
+        expect(metrics.surfaces.card).toBe('rgb(34, 41, 47)');
       } else {
         expect(metrics.text.find(item => item.text === 'Sign in to zwei')?.foreground).toBe('rgb(23, 28, 43)');
-        expect(metrics.surfaces.page).toContain('22, 58, 44');
+        expect(metrics.surfaces.page).toBe('rgb(246, 244, 238)');
         expect(metrics.surfaces.card).toBe('rgb(255, 255, 255)');
       }
       await page.screenshot({path: testInfo.outputPath(`login-${theme}-${viewport.width}-${viewport.height}.png`), fullPage: false});

@@ -1,5 +1,5 @@
-import {Browser, expect, Page, Response, test} from '@playwright/test';
-import {reloadSession, restoreSession} from './session-helpers';
+import {Browser, BrowserContext, chromium, expect, Page, Response, test} from '@playwright/test';
+import {registerFixtureAccount, reloadSession, restoreSession} from './session-helpers';
 
 // This scenario carries passwords, OTP codes, bootstrap selectors, and session
 // responses. Do not retain traces or automatic screenshots for any step.
@@ -85,6 +85,142 @@ async function loginWithPassword(page: Page, email: string, password: string): P
   await page.getByRole('button', {name: 'Sign in', exact: true}).click();
   await expect(page).toHaveURL(/\/home$/);
 }
+
+async function standaloneWindow(context: BrowserContext): Promise<Page | undefined> {
+  const page = await context.newPage();
+  await page.goto(`${chat}/login`);
+  const session = await context.newCDPSession(page);
+  const manifestId = `${chat}/`;
+  try {
+    await session.send('PWA.install', {manifestId, installUrlOrBundleUrl: manifestId});
+    await session.send('PWA.changeAppUserSettings', {manifestId, displayMode: 'standalone'});
+    const {targetId} = await session.send('PWA.launch', {manifestId});
+    // Installation itself may open another tab. Inspect the actual launch target.
+    let launched: Page | undefined;
+    await expect.poll(async () => {
+      for (const candidate of context.pages()) {
+        const probe = await context.newCDPSession(candidate);
+        try {
+          if ((await probe.send('Target.getTargetInfo')).targetInfo.targetId === targetId) {
+            launched = candidate;
+            return true;
+          }
+        } finally {
+          await probe.detach();
+        }
+      }
+      return false;
+    }, {timeout: 5_000}).toBe(true);
+    if (!launched) return undefined;
+    await launched.waitForURL(/\/login$/, {timeout: 10_000});
+    if (await launched.evaluate(() => matchMedia('(display-mode: standalone)').matches)) return launched;
+    console.log('PWA launch returned a non-standalone display mode');
+  } catch (error) {
+    // Not all Chromium builds implement the experimental PWA domain.
+    console.log(error instanceof Error && error.message.includes('PWA.install')
+      ? 'Standalone unavailable: PWA.install rejected' : 'Standalone launch unavailable');
+  } finally {
+    await session.detach();
+  }
+  return undefined;
+}
+
+async function readShortSession(response: Response) {
+  expect(response.status()).toBe(200);
+  try {
+    const body = await response.json() as {
+      access_token: string; expires_in: number; browser_id: string; generation: string; cookie_name: string;
+    };
+    const claims = JSON.parse(Buffer.from(body.access_token.split('.')[1], 'base64url').toString()) as {
+      sub: string; iat: number; exp: number;
+    };
+    if (!claims.sub || !body.browser_id || !body.generation || !body.cookie_name) throw new Error();
+    return {body, subject: claims.sub, lifetime: claims.exp - claims.iat};
+  } catch {
+    throw new Error('Invalid short-session response');
+  }
+}
+
+// ACCESS_TOKEN_LIFETIME=30s make e2e-one SPEC=tests/auth-v3-real-session.spec.ts TEST=short-token-renewal
+test('short-token-renewal', async ({page, browser}, info) => {
+  test.skip(process.env.ZWEI_SHORT_TOKEN_RENEWAL !== '1', 'Requires a 30-second access token');
+  test.setTimeout(150_000);
+  const email = `renewal-${crypto.randomUUID()}@example.test`;
+  const password = 'V3-test-password-271!';
+  await registerFixtureAccount(chat, email, password, 'Renewal fixture', await invite(browser, email));
+  // Installation requires a non-incognito profile. Use a disposable Playwright
+  // directory, never the developer's browser or an emulated display mode.
+  const persistent = await chromium.launchPersistentContext('', {
+    channel: 'chromium', ignoreHTTPSErrors: true, args: info.project.use.launchOptions?.args,
+  }).catch(() => {
+    console.log('Standalone unavailable: persistent Chromium could not start');
+    return undefined;
+  });
+  try {
+    const standalone = persistent && await standaloneWindow(persistent);
+    const client = standalone ?? page;
+    console.log(`Renewal mode: ${standalone ? 'installed standalone' : 'regular Chromium'}`);
+    if (!standalone) await client.goto(`${chat}/login`);
+    const login = client.waitForResponse(r => r.url() === `${auth}/api/auth/v3/login` && r.request().method() === 'POST');
+    await loginWithPassword(client, email, password);
+    let current = await readShortSession(await login);
+    expect(current.body.expires_in).toBe(30);
+    expect(current.lifetime).toBe(30);
+    const documentStart = await client.evaluate(() => performance.timeOrigin);
+    let redirected = false;
+    let rotations = 0;
+    let unauthorized = 0;
+    const start = Date.now();
+    client.on('framenavigated', frame => {
+      if (frame === client.mainFrame() && new URL(frame.url()).pathname === '/login') {
+        redirected = true;
+        console.log('Unexpected login redirect', Date.now() - start);
+      }
+    });
+    const isRotation = (r: Response) => r.url() === `${auth}/api/auth/v3/refresh` && r.request().method() === 'POST';
+    client.on('response', r => {
+      if (isRotation(r)) rotations++;
+      if (r.status() === 401) unauthorized++;
+      const path = new URL(r.url()).pathname;
+      if (['/api/auth/me', '/api/auth/me/identity', '/api/auth/v3/refresh', '/api/auth/v3/cookies/reserve'].includes(path)) {
+        console.log('Session check', Date.now() - start, path, r.request().method(), r.status());
+      } else if (r.status() === 401) {
+        console.log('Other protected request rejected', Date.now() - start, r.status());
+      }
+    });
+    await client.getByRole('button', {name: 'Account menu'}).click();
+    await client.getByRole('menuitem', {name: 'Profile'}).click();
+    const refreshProfile = client.getByRole('button', {name: 'Refresh profile'});
+    await expect(refreshProfile).toBeEnabled();
+    for (let cycle = 1; cycle <= 2; cycle++) {
+      // Real wall time: the interceptor renews on the first protected request
+      // after expiry. No reload, clock substitution, or manual refresh POST.
+      const rotation = await client.waitForResponse(response => isRotation(response) || response.status() === 401, {timeout: 49_000});
+      expect(isRotation(rotation), `Automatic renewal ${cycle} must precede any unauthorized request`).toBe(true);
+      const [profile] = await Promise.all([
+        client.waitForResponse(r => r.url() === `${auth}/api/auth/me` && r.request().method() === 'GET', {timeout: 12_000}),
+        refreshProfile.click(),
+      ]);
+      const next = await readShortSession(rotation);
+      expect(next.body.expires_in).toBe(30);
+      expect(next.lifetime).toBe(30);
+      expect(next.subject === current.subject && next.body.browser_id === current.body.browser_id
+        && next.body.generation === current.body.generation).toBe(true);
+      expect(next.body.cookie_name !== current.body.cookie_name && next.body.access_token !== current.body.access_token).toBe(true);
+      expect(profile.status()).toBe(200);
+      expect(await profile.request().headerValue('authorization') === `Bearer ${next.body.access_token}`).toBe(true);
+      expect(rotations).toBe(cycle);
+      expect(unauthorized).toBe(0);
+      expect(redirected).toBe(false);
+      expect(await client.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+      await expect(client).toHaveURL(`${chat}/profile`);
+      current = next;
+      console.log(`Renewal ${cycle}: lifetime 30s, refresh POST 200, profile GET 200, same session and document`);
+    }
+  } finally {
+    await persistent?.close();
+  }
+});
 
 test('real HTTPS v3 password and OTP sessions rotate, restore, and revoke', async ({page, request, browser}) => {
   test.setTimeout(120_000);
