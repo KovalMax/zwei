@@ -69,6 +69,27 @@ describe('BrowserV3AuthFacade (selected cutover client)', () => {
         expect(adapter.verifyCode).toHaveBeenCalledWith({scopeId: binding.scopeId, challengeId: 'challenge', deviceId: credentials.deviceId, code: '12345678'});
     });
 
+    it('renews before the server expiry boundary on consecutive short sessions', async () => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(100_900);
+        const short = {...token, expires_in: 30};
+        adapter.capabilities.mockReturnValue(of({ready: true}));
+        adapter.login.mockReturnValue(of({binding, token: short}));
+        adapter.refresh.mockReturnValue(of({binding, token: short}));
+        try {
+            const initial = await firstValueFrom(facade.login(credentials));
+            clock.mockReturnValue(120_000);
+            expect(await firstValueFrom(facade.restore())).toBe(initial);
+            expect(adapter.refresh).not.toHaveBeenCalled();
+            for (const boundary of [130_000, 159_500]) {
+                clock.mockReturnValue(boundary);
+                await expect(firstValueFrom(facade.restore())).resolves.not.toBeNull();
+            }
+            expect(adapter.refresh).toHaveBeenCalledTimes(2);
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
     it('keeps the session when another tab rotates its proof and renews using the new proof', async () => {
         let now = Date.now();
         const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);

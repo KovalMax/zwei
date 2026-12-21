@@ -10,6 +10,7 @@ import {WorkspaceNavigationComponent} from './workspace-navigation.component';
 import {AvatarComponent} from '../shared/avatar.component';
 import {CallDeviceControlsComponent} from './call-presentation/call-device-controls.component';
 import {CallCameraTilesComponent} from './call-presentation/call-camera-tiles.component';
+import {CallVideoDirective} from './call-presentation/call-video.directive';
 import {CallIconActionsComponent} from './call-presentation/call-icon-actions.component';
 import {CallParticipantsComponent} from './call-presentation/call-participants.component';
 import {CallProfileComponent} from './call-presentation/call-profile.component';
@@ -40,6 +41,7 @@ const routes: Routes = [{path: '', component: HomeComponent}];
         CopySupportReferenceComponent,
         CallDeviceControlsComponent,
         CallCameraTilesComponent,
+        CallVideoDirective,
         CallIconActionsComponent,
         DirectCallSurfaceComponent,
         GroupCallSurfaceComponent,

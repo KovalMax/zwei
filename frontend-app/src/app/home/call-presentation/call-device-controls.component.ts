@@ -124,7 +124,7 @@ export class CallDeviceControlsComponent implements OnDestroy {
         this.closeQualityPicker();
     }
 
-    public refreshQualityPosition(overlay: {overlayRef?: {updatePosition(): void}}): void {
+    public refreshQualityPosition(overlay: {overlayRef?: {overlayElement?: HTMLElement; updatePosition(): void}}): void {
         this.scheduleQualityReposition(overlay);
     }
 
@@ -142,7 +142,7 @@ export class CallDeviceControlsComponent implements OnDestroy {
         if (this.qualityPickerOpen) this.scheduleQualityReposition();
     }
 
-    private scheduleQualityReposition(overlay: {overlayRef?: {updatePosition(): void}} | undefined = this.qualityOverlay): void {
+    private scheduleQualityReposition(overlay: {overlayRef?: {overlayElement?: HTMLElement; updatePosition(): void}} | undefined = this.qualityOverlay): void {
         if (!this.qualityPickerOpen || this.positionFrame !== null || !overlay) return;
         this.positionFrame = window.requestAnimationFrame(() => {
             this.positionFrame = null;
@@ -150,8 +150,9 @@ export class CallDeviceControlsComponent implements OnDestroy {
                 if (this.qualityPickerOpenBelow) {
                     const content = this.host.nativeElement.closest<HTMLElement>('.group-call-content');
                     const trigger = this.host.nativeElement.querySelector<HTMLElement>('.call-quality-trigger');
-                    if (content && trigger) {
-                        const shortage = trigger.getBoundingClientRect().bottom + 110 - content.getBoundingClientRect().bottom;
+                    const picker = overlay.overlayRef?.overlayElement;
+                    if (content && trigger && picker) {
+                        const shortage = trigger.getBoundingClientRect().bottom + picker.offsetHeight + 4 - content.getBoundingClientRect().bottom;
                         if (shortage > 0) content.scrollTop += shortage;
                     }
                 }
