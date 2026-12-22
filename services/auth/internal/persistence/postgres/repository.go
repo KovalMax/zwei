@@ -461,8 +461,14 @@ func (r *Repository) RevokeInvitation(ctx context.Context, invitationID uuid.UUI
 }
 
 func (r *Repository) CreateAdmin(ctx context.Context, email, passwordHash, displayName string) error {
-	_, err := r.db.Exec(ctx, `INSERT INTO users (email, password_hash, display_name, kyc_status, is_admin, email_verified_at) VALUES ($1, $2, $3, $4, true, now()) ON CONFLICT (email) DO NOTHING`, email, passwordHash, displayName, user.KYCActive)
-	return err
+	result, err := r.db.Exec(ctx, `INSERT INTO users (email, password_hash, display_name, kyc_status, is_admin, email_verified_at) VALUES ($1, $2, $3, $4, true, now()) ON CONFLICT (email) DO NOTHING`, email, passwordHash, displayName, user.KYCActive)
+	if err != nil {
+		return err
+	}
+	if result.RowsAffected() == 0 {
+		return application.ErrEmailAlreadyRegistered
+	}
+	return nil
 }
 
 func ensureDevice(ctx context.Context, q interface {
