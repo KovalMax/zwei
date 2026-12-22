@@ -98,6 +98,23 @@ jobs:
           grep -q '^--- PASS: TestPushFingerprintIdentityIsDurableConcurrentAndRekeyDeletesSubscriptions ' fingerprint-test.log
           grep -q '^--- PASS: TestRealtimePushFingerprintIdentityRejectsChangedKeyWithoutMutation ' fingerprint-test.log
 
+      - name: Prepare disposable browser v3 session test database
+        run: |
+          docker compose -p messenger-go-tests --env-file infrastructure/.env -f infrastructure/docker-compose.yml -f infrastructure/docker-compose.override.yml exec -T database sh -ec '
+            createdb -U "$POSTGRES_USER" zwei_v3_issuance_test
+            for migration in /migrations/*.sql; do
+              psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d zwei_v3_issuance_test -f "$migration"
+            done
+          '
+
+      - name: Run full-schema browser v3 session test without skips
+        env:
+          ZWEI_V3_DISPOSABLE_DATABASE_URL: postgres://messenger_user:user-password@127.0.0.1:3379/zwei_v3_issuance_test?sslmode=disable
+        run: |
+          set -o pipefail
+          go test -race -count=1 -v -run '^TestBrowserV3SessionsFullSchema$' ./services/auth/internal/persistence/postgres | tee browser-v3-full-schema-test.log
+          grep -q '^--- PASS: TestBrowserV3SessionsFullSchema ' browser-v3-full-schema-test.log
+
       - name: Run Go tests with race detection
         env:
           ZWEI_TEST_DATABASE_URL: postgres://messenger_user:user-password@127.0.0.1:3379/messenger?sslmode=disable
