@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,9 +24,17 @@ type PasswordAttemptBudget interface {
 }
 
 const BrowserV3RefreshPrefix = "__Host-zwei_v3_refresh_"
+const browserV3ProofNameHashBytes = 16
 
 func BrowserV3RefreshProof(hash [32]byte) BrowserCookieProof {
-	return BrowserCookieProof{Name: BrowserV3RefreshPrefix + hex.EncodeToString(hash[:16]), Hash: hash}
+	return BrowserCookieProof{Name: BrowserV3RefreshPrefix + hex.EncodeToString(hash[:browserV3ProofNameHashBytes]), Hash: hash}
+}
+
+func ValidBrowserV3ProofName(name string) bool {
+	suffix, found := strings.CutPrefix(name, BrowserV3RefreshPrefix)
+	return found && len(suffix) == hex.EncodedLen(browserV3ProofNameHashBytes) && !strings.ContainsFunc(suffix, func(c rune) bool {
+		return !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f')
+	})
 }
 
 // BrowserV3PasswordTarget is the credential snapshot checked under the user
