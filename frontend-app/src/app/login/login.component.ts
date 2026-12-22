@@ -3,6 +3,7 @@ import {FormControl, FormGroup, Validators} from '@angular/forms';
 import {AuthService, LoginCodeWrongError, VerificationRestartPendingError} from '../auth/auth.service';
 import {BrowserCookieLedgerError} from '../auth/browser-cookie-ledger.model';
 import {BrowserAuthMaintenanceError} from '../auth/browser-v3-auth.facade';
+import {BrowserV3PendingLogout, sameV3PendingLogout} from '../auth/browser-v3-session.service';
 import {Router} from '@angular/router';
 import {finalize, take, takeUntil} from 'rxjs/operators';
 import {interval, Subject, Subscription} from 'rxjs';
@@ -28,6 +29,10 @@ export class LoginComponent implements OnInit, OnDestroy {
     public readonly lockRecovery = typeof navigator === 'undefined' || typeof navigator.locks?.request !== 'function' ? AUTH_LOCK_RECOVERY : '';
     public get restoreFailure() { return this.client.restoreFailure; }
     public get pendingLogout() { return this.client.pendingLogout; }
+    public get pendingLogoutOperation() { return this.client.pendingLogoutOperation; }
+    public get logoutRecoveryError(): boolean {
+        return this.failedLogout !== undefined && sameV3PendingLogout(this.pendingLogoutOperation, this.failedLogout);
+    }
     public get pendingVerification() { return this.client.pendingVerification; }
     public get canRetryCode() { return this.mode === 'code' && !!this.challengeId && this.client.canRetryLoginCode(this.challengeId); }
     public get requiresExplicitSession() { return this.client.requiresExplicitSession; }
@@ -35,7 +40,8 @@ export class LoginComponent implements OnInit, OnDestroy {
     public get pendingSession(): boolean { return this.client.pendingSession; }
     public verificationRecoveryError = '';
     public verificationRecovered = '';
-    public logoutRecoveryError = false;
+    public logoutRetryInFlight = false;
+    private failedLogout?: BrowserV3PendingLogout;
     public errorMessage = '';
     public loginForm: FormGroup<ControlsOf<Login>>;
     public readonly codeForm = new FormGroup({code: new FormControl('', {nonNullable: true, validators: [Validators.required, Validators.pattern(/^[0-9]{8}$/)]})});
@@ -244,13 +250,16 @@ export class LoginComponent implements OnInit, OnDestroy {
         });
     }
 
-    public retryLogout(): void {
-        this.isLoading = true;
-        this.logoutRecoveryError = false;
-        this.client.retryPendingLogout().pipe(finalize(() => {
-            this.isLoading = false;
+    public retryLogout(expected: BrowserV3PendingLogout): void {
+        if (this.isLoading || this.logoutRetryInFlight || !sameV3PendingLogout(this.pendingLogoutOperation, expected)) return;
+        this.logoutRetryInFlight = true;
+        this.failedLogout = undefined;
+        this.client.retryPendingLogout(expected).pipe(takeUntil(this.destroyed), finalize(() => {
+            this.logoutRetryInFlight = false;
             this.changeDetector.markForCheck();
-        })).subscribe({error: () => { this.logoutRecoveryError = true; }});
+        })).subscribe({error: () => {
+            if (sameV3PendingLogout(this.pendingLogoutOperation, expected)) this.failedLogout = expected;
+        }});
     }
 
     public get email() {

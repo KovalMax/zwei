@@ -2,7 +2,7 @@ import {ChangeDetectorRef, Component, HostListener, OnDestroy, OnInit, ViewChild
 import {MatMenuTrigger} from '@angular/material/menu';
 import {AuthService, LogoutCookieUnclearedError} from '../../auth/auth.service';
 import {Router} from '@angular/router';
-import {catchError, EMPTY, Subscription, switchMap} from 'rxjs';
+import {catchError, EMPTY, finalize, Subscription, switchMap} from 'rxjs';
 import {Profile} from '../../auth/profile.model';
 import {PwaService} from '../../pwa/pwa.service';
 import {PushEnrollmentService} from '../../pwa/push-enrollment.service';
@@ -25,6 +25,8 @@ export class HeaderComponent implements OnInit, OnDestroy {
     public readonly lockRecovery = AUTH_LOCK_RECOVERY;
     private readonly subscriptions = new Subscription();
     private readonly themeKey = 'zwei_theme';
+    private sessionRevision = 0;
+    private logoutInFlight = false;
 
     constructor(private authService: AuthService, private router: Router, private changeDetector: ChangeDetectorRef, public readonly pwa: PwaService, private readonly push: PushEnrollmentService) {
     }
@@ -35,6 +37,10 @@ export class HeaderComponent implements OnInit, OnDestroy {
         this.subscriptions.add(this.authService.token.pipe(switchMap(token => {
             this.profile = undefined;
             this.isAuthenticated = !!token;
+            if (token) {
+                this.sessionRevision++;
+                this.logoutError = false;
+            }
             this.pwa.setAuthenticated(this.isAuthenticated);
             this.changeDetector.markForCheck();
             return token ? this.authService.profile().pipe(catchError(() => EMPTY)) : EMPTY;
@@ -54,16 +60,25 @@ export class HeaderComponent implements OnInit, OnDestroy {
     }
 
     public onLogout(): void {
+        if (this.logoutInFlight) return;
+        this.logoutInFlight = true;
+        const revision = this.sessionRevision;
         this.logoutError = false;
         this.logoutCookieUncleared = false;
         this.logoutLockUnavailable = false;
-        this.authService.logout().subscribe({
+        this.authService.logout().pipe(finalize(() => this.logoutInFlight = false)).subscribe({
             next: async () => {
+                if (revision !== this.sessionRevision) return;
                 await this.push.unsubscribeLocal();
-                await this.router.navigate(['login']);
+                if (revision === this.sessionRevision) await this.router.navigate(['login']);
             },
             error: (error: unknown) => {
-                if (this.authService.pendingLogout) void this.router.navigate(['login']);
+                if (revision !== this.sessionRevision) return;
+                if (this.authService.pendingLogout) {
+                    // The login page confirms this sign-out. Retrying from here would start another one.
+                    void this.router.navigate(['login']);
+                    return;
+                }
                 this.logoutError = true;
                 this.logoutCookieUncleared = error instanceof LogoutCookieUnclearedError;
                 this.logoutLockUnavailable = error instanceof AuthCookieLockUnavailableError;

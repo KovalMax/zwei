@@ -107,6 +107,53 @@ describe('HeaderComponent', () => {
         expect(navigate).not.toHaveBeenCalled();
     });
 
+    it('leaves an unconfirmed sign-out to the login page, which can confirm it without repeating it', () => {
+        const auth = TestBed.inject(AuthService);
+        vi.spyOn(auth, 'pendingLogout', 'get').mockReturnValue(true);
+        vi.spyOn(auth, 'logout').mockReturnValue(throwError(() => new Error('lost response')));
+        const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+        fixture.detectChanges();
+        component.onLogout();
+        fixture.detectChanges();
+        expect(navigate).toHaveBeenCalledExactlyOnceWith(['login']);
+        expect(fixture.nativeElement.querySelector('.header-logout-notice')).toBeNull();
+    });
+
+    it('drops the notice of an earlier sign-out when a new session starts', () => {
+        const auth = TestBed.inject(AuthService);
+        vi.spyOn(auth, 'profile').mockReturnValue(EMPTY);
+        vi.spyOn(auth, 'logout').mockReturnValue(throwError(() => new Error('not dispatched')));
+        fixture.detectChanges();
+        component.onLogout();
+        auth.token.next(null);
+        fixture.detectChanges();
+        const notice = fixture.nativeElement.querySelector('.header-logout-notice');
+        expect(notice?.textContent).toContain('Sign out could not be completed.');
+        expect(notice?.querySelector('button')).toBeNull();
+
+        auth.token.next({token_type: 'Bearer', access_token: 'new-session', expires_in: 0});
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('.header-logout-notice')).toBeNull();
+    });
+
+    it('ignores an earlier sign-out failure after a new session starts', () => {
+        const auth = TestBed.inject(AuthService);
+        const revoke = new Subject<void>();
+        const logout = vi.spyOn(auth, 'logout').mockReturnValue(revoke);
+        vi.spyOn(auth, 'profile').mockReturnValue(EMPTY);
+        const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+        fixture.detectChanges();
+        component.onLogout();
+        component.onLogout();
+        expect(logout).toHaveBeenCalledOnce();
+
+        auth.token.next({token_type: 'Bearer', access_token: 'new-session', expires_in: 0});
+        revoke.error(new Error('late response'));
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('.header-logout-notice')).toBeNull();
+        expect(navigate).not.toHaveBeenCalled();
+    });
+
     it('leaves account menu placement to the Material trigger in mobile and desktop viewports', () => {
         const overlay = document.createElement('div');
         overlay.className = 'cdk-overlay-container';
