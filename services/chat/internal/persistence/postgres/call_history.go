@@ -11,17 +11,22 @@ import (
 )
 
 // RecordCall commits the entire audience before the source may discard a
-// terminal event. Replaying a committed event never resets acknowledgement.
+// terminal event. A conversation that has been deleted has no audience to
+// project. Replaying a committed event never resets acknowledgement.
 func (r *Repository) RecordCall(ctx context.Context, call callhistory.FinalCall) error {
 	projection, err := call.Project()
 	if err != nil {
 		return err
 	}
 	return pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		// Hold the parent row through the audience copy so concurrent deletion
+		// either precedes projection or cascades the committed history.
 		result, err := tx.Exec(ctx, `
 			INSERT INTO call_history (call_id, conversation_id, starter_id, started_at, ended_at, outcome, expires_at)
-			SELECT $1, $2, $3, $4, $5, $6, $7::timestamptz
-			WHERE $7::timestamptz IS NULL OR $7 > now()
+			SELECT $1, c.id, $3, $4, $5, $6, $7::timestamptz
+			FROM conversations c
+			WHERE c.id = $2 AND ($7::timestamptz IS NULL OR $7 > now())
+			FOR KEY SHARE OF c
 			ON CONFLICT (call_id) DO NOTHING`,
 			call.ID, call.ConversationID, call.StarterID, call.StartedAt, call.EndedAt, call.Outcome, projection.ExpiresAt)
 		if err != nil || result.RowsAffected() == 0 {
