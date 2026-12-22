@@ -7,7 +7,7 @@ Use this index to load project guidance deliberately. Skill files are internal a
 - Project workflow and specialist routing: `./zwei-orchestration/SKILL.md`
 - Architecture, boundaries, and project context: `./zwei-architecture/SKILL.md`
 - Feature/behavior interview and durable domain decisions: `./zwei-grill-with-docs/SKILL.md`
-- Verification commands and review gates: `./zwei-quality/SKILL.md`
+- Verification commands, required CI tests, and review gates: `./zwei-quality/SKILL.md`
 
 ## Task Type → Add These Skills
 
