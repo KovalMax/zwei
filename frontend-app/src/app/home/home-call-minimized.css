@@ -43,3 +43,14 @@ app-home .load-older { --mat-button-outlined-label-text-color: var(--chat-text);
 app-home .load-older:hover:not(:disabled) { border-color: var(--chat-accent); background-color: color-mix(in srgb, var(--chat-accent) 12%, var(--chat-surface)); }
 app-home .load-older:focus-visible { outline: 3px solid var(--zwei-focus); outline-offset: 2px; }
 app-home .load-older:disabled { --mat-button-outlined-disabled-label-text-color: var(--chat-muted); --mat-button-outlined-disabled-outline-color: var(--chat-line-strong); }
+app-home .call-minimized-banner:has(.quick-call) { grid-template-columns: minmax(0, 1fr) 44px auto 44px; }
+app-home .quick-call { grid-column:4; grid-row:1; }
+app-home .quick-call, app-home .quick-controls button { border-radius:12px; min-height:44px; border:1px solid var(--chat-line-strong); color:var(--chat-text-strong); background:var(--grove-paper); cursor:pointer; }
+app-home .quick-controls { box-sizing:border-box; width:min(320px, 100% - 24px); border-radius:18px; border:1px solid var(--chat-line-strong); background:var(--grove-panel); color:var(--chat-text-strong); }
+app-home .quick-controls::backdrop { background:rgb(5 18 15 / 65%); }
+app-home .quick-controls button { width:100%; margin-top:10px; }
+app-home .quick-controls label, app-home .quick-controls select { display:block; width:100%; margin-top:10px; min-height:44px; font:inherit; background:var(--grove-panel); color:inherit; }
+@media (max-width: 430px) {
+    app-home .call-minimized-banner:has(.quick-call) .call-minimized-summary { padding-block: 0; }
+    app-home .call-minimized-banner:has(.quick-call) .call-minimized-end { white-space: normal; max-width: 64px; padding: 2px 4px; line-height: 1.15; }
+}

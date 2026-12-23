@@ -4,4 +4,30 @@
     </button>
     <app-copy-support-reference *ngIf="supportReference" [reference]="supportReference" [compact]="true"></app-copy-support-reference>
     <button *ngIf="canEnd" type="button" class="call-minimized-end" [attr.aria-label]="endLabel" [attr.title]="variant === 'group' ? endLabel : null" [matTooltip]="endLabel" [matTooltipDisabled]="variant !== 'group'" matTooltipClass="group-call-end-tooltip group-call-minimized-end-tooltip" matTooltipPosition="below" (click)="end.emit()">{{ endText }}</button>
+    @if (actions.length) {
+        <button class="quick-call" type="button" aria-label="Call controls" aria-haspopup="dialog" (click)="openControls(controls)">•••</button>
+    }
 </div>
+<dialog #controls class="quick-controls" aria-label="Call controls">
+    <strong>{{ title }}</strong>
+    @if (cameras().length) {
+        <label>Camera for next start
+            <select #camera (change)="preferCamera(camera)">
+                <option value="">System default</option>
+                @for (device of cameras(); track device.deviceId) {
+                    <option [value]="device.deviceId" [selected]="device.deviceId === preferred()">{{ device.label }}</option>
+                }
+            </select>
+        </label>
+    } @else {
+        <p>Camera choices depend on browser permission.</p>
+    }
+    @if (error()) { <p role="status">{{ error() }}</p> }
+    @for (item of actions; track item.id) {
+        @if (item.id !== 'screen-share') {
+            <button type="button" [disabled]="item.disabled" [attr.aria-pressed]="item.active"
+                    (click)="action.emit(item.id)">{{ item.label }}</button>
+        }
+    }
+    <button autofocus type="button" (click)="controls.close()">Close</button>
+</dialog>

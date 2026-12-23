@@ -154,6 +154,7 @@ export class BrowserSettingsComponent implements OnDestroy {
 
     protected watchDevices(open: boolean): void {
         if (open) {
+            this.selected.videoinput = readPreference('videoinput');
             navigator.mediaDevices?.addEventListener?.('devicechange', this.refresh);
             void this.refresh();
         } else {

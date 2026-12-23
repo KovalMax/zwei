@@ -5067,7 +5067,8 @@ describe('HomeComponent', () => {
             const send = vi.fn<(event: ClientSocketEvent) => boolean>().mockReturnValue(true);
             const recover = vi.fn<(conversationID: string, afterSequence: number, requestID: string) => boolean>().mockReturnValue(true);
             const history = vi.fn<() => Observable<MessageHistory>>().mockReturnValue(of({messages: []}));
-            const service = {history, list: () => of([selected, other]), message: () => EMPTY} as unknown as ConversationService;
+            const list = vi.fn(() => of([selected, other]));
+            const service = {history, list, message: () => EMPTY} as unknown as ConversationService;
             const auth = {profile: () => of({id: 'user-1'}), sessionChanges} as unknown as AuthService;
             const transport = {getObservable: () => events, connectionStateChanges: state, send, recover, finishRecovery: () => undefined, close: () => undefined} as unknown as DataProviderService;
             const home = createHomeComponent(service, auth, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, transport, {state$: of({phase: 'idle'}), close: () => undefined} as unknown as CallFacade);
@@ -5090,7 +5091,7 @@ describe('HomeComponent', () => {
                 }});
                 state.next('ready');
             };
-            return {home, other, state, events, sessionChanges, history, messageSends, reconnect, openRecovery};
+            return {home, other, state, events, sessionChanges, history, messageSends, reconnect, openRecovery, list};
         }
 
         it.each([0, 10_000])('replays the original command after full recovery at %i ms', delay => fakeAsync(async () => {
@@ -5247,6 +5248,44 @@ describe('HomeComponent', () => {
             expect(home.draft).toBe('');
             home.selectConversation(other);
             expect(home.draft).toBe('');
+            home.ngOnDestroy();
+        });
+
+        it.each([{joinedAt: '2026-02-01T00:00:00Z'}, {visibleFromSequence: 10}])('drops active group composer across rejoin without quarantine: %o', changed => {
+            const self = groupMember('user-1', 1);
+            const peer = groupMember('user-2', 1);
+            const group = {...groupConversation('group'), members: [self, peer]};
+            const {home, other, list, messageSends} = startHome(group);
+            home.draft = '@';
+            home.onDraftChange();
+            home.selectMention();
+            const input = document.createElement('textarea');
+            input.value = home.draft;
+            input.select();
+            home.applyFormat('bold', input);
+            const refresh = (membershipRevision: number, actor: GroupMember) => {
+                const next = {...group, membershipRevision, members: [actor, {...peer, role: 'admin' as const}]};
+                list.mockReturnValue(of([next, other]));
+                home.refreshChats();
+                expect(home.selectedConversation).toMatchObject({membershipRevision});
+                return next;
+            };
+            refresh(2, {...self});
+            expect(home.draft).toBe('**@user-2 **');
+            expect(home.draftFormatted).toBe(true);
+            expect(home.draftMentionNames()).toEqual(['user-2']);
+            const rejoined = refresh(3, {...self, ...changed});
+            const empty = () => {
+                expect(home.draft).toBe('');
+                expect(home.draftFormatted).toBe(false);
+                expect(home.draftMentionNames()).toEqual([]);
+                home.sendMessage();
+                expect(messageSends()).toEqual([]);
+            };
+            empty();
+            home.selectConversation(other);
+            home.selectConversation(rejoined);
+            empty();
             home.ngOnDestroy();
         });
 

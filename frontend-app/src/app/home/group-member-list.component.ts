@@ -88,7 +88,7 @@ export class GroupMemberListComponent implements OnChanges {
     }
 
     public ngOnChanges(changes: SimpleChanges): void {
-        if (changes['members'] && this.memberScroller) this.memberScroller.nativeElement.style.maxHeight = '';
+        if (changes['members']) this.memberScroller?.nativeElement.style.removeProperty('--roster-aligned-height');
     }
 
     public trackMember(_index: number, member: GroupMember): string { return member.userId; }
@@ -278,14 +278,14 @@ export class GroupMemberListComponent implements OnChanges {
         });
         if (!firstClippedRow) return;
 
-        const rowOffset = scroller.scrollTop + firstClippedRow.getBoundingClientRect().top - listRect.top;
+        // The list shares a fixed drawer with the picture and access controls.
+        // Align to the next complete row without growing into those controls.
+        const next = firstClippedRow.nextElementSibling;
+        if (!next) return;
+        const rowOffset = scroller.scrollTop + next.getBoundingClientRect().top - listRect.top;
         const alignedHeight = Math.ceil(scroller.scrollHeight - rowOffset);
-        const settingsPanel = scroller.closest<HTMLElement>('.group-settings-panel');
-        const availableHeight = Math.floor(Math.min(window.innerHeight, settingsPanel?.getBoundingClientRect().bottom ?? window.innerHeight) - listRect.top);
-        const nextHeight = Math.min(alignedHeight, availableHeight);
-        if (nextHeight <= scroller.clientHeight + 1) return;
-
-        scroller.style.maxHeight = `${nextHeight}px`;
+        if (alignedHeight >= scroller.clientHeight || alignedHeight < 44) return;
+        scroller.style.setProperty('--roster-aligned-height', `${alignedHeight}px`);
         scroller.scrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
     }
 
@@ -299,7 +299,7 @@ export class GroupMemberListComponent implements OnChanges {
     @HostListener('window:resize')
     public hideTooltipsWhenTargetsMove(): void {
         this.hideTooltips();
-        if (this.memberScroller) this.memberScroller.nativeElement.style.maxHeight = '';
+        this.memberScroller?.nativeElement.style.removeProperty('--roster-aligned-height');
     }
 
     public requestAction(member: GroupMember, actionID: GroupMemberActionID): void {

@@ -49,6 +49,13 @@ export class MessageActionsDirective implements OnChanges, OnDestroy {
         this.opened.set(false);
     }
 
+    @HostListener('click', ['$event'])
+    activate(event: MouseEvent): void {
+        if (!event.defaultPrevented && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+            !event.altKey && event.target instanceof Element && !event.target.closest('dialog') &&
+            this.available(event.target)) this.open();
+    }
+
     @HostListener('contextmenu', ['$event'])
     context(event: MouseEvent): void {
         if (this.touch || (event instanceof PointerEvent && event.pointerType === 'touch') || !this.available(event.target)) return;

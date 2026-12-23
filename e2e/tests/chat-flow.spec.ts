@@ -861,6 +861,12 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
   expect(memberTop.memberScroller.scrollHeight, JSON.stringify({theme, viewport, memberScroller: memberTop.memberScroller})).toBeGreaterThan(memberTop.memberScroller.clientHeight);
   expect(memberTop.memberScroller.scrollTop).toBe(0);
   expect(memberTop.panel.scrollTop).toBe(0);
+  expect(memberTop.panel.scrollHeight, 'Only the roster should scroll').toBeLessThanOrEqual(memberTop.panel.clientHeight + 1);
+  expect(await panel.evaluate(settings => {
+    const roster = settings.querySelector('.group-members')!.getBoundingClientRect();
+    return Array.from(settings.children).filter(el => !el.contains(settings.querySelector('.group-members')))
+      .every(el => el.getBoundingClientRect().top >= roster.bottom - 1);
+  }), 'Roster does not overlap picture, name or access controls').toBe(true);
   expect(memberTop.heading.top, JSON.stringify({theme, viewport, memberTop})).toBeGreaterThanOrEqual(memberTop.manager.top - 1);
   expect(memberTop.heading.bottom, JSON.stringify({theme, viewport, memberTop})).toBeLessThanOrEqual(memberTop.manager.bottom + 1);
   expect(memberTop.list.top, JSON.stringify({theme, viewport, memberTop})).toBeGreaterThanOrEqual(memberTop.panel.top - 1);
@@ -1274,7 +1280,7 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
     const dangerRect = danger?.getBoundingClientRect();
     return {scrollTop: element.scrollTop, scrollHeight: element.scrollHeight, clientHeight: element.clientHeight, dangerTop: dangerRect?.top, dangerBottom: dangerRect?.bottom, panelTop: panelRect.top, panelBottom: panelRect.bottom, viewportHeight: window.innerHeight};
   });
-  if (viewport.width === 390) expect(end.scrollHeight).toBeGreaterThan(end.clientHeight);
+  expect(end.scrollHeight, 'Group access stays visible without a second scroll surface').toBeLessThanOrEqual(end.clientHeight + 1);
   expect(end.dangerTop, JSON.stringify(end)).toBeGreaterThanOrEqual(end.panelTop - 1);
   expect(end.dangerBottom).toBeLessThanOrEqual(end.panelBottom + 1);
   expect(end.dangerBottom).toBeLessThanOrEqual(end.viewportHeight + 1);
@@ -2716,6 +2722,18 @@ test('direct call offers and answers connect in the browser UI', async ({browser
     const returnToCamera = alice.getByRole('button', {name: /Return to call with Bob, your camera is on/});
     await expect(returnToCamera).toBeVisible();
     await expectCameraFrame(bob, 'Alice');
+    await alice.getByRole('button', {name: 'Call controls', exact: true}).click();
+    const minimized = alice.getByRole('dialog', {name: 'Call controls'});
+    const cameraChoice = minimized.getByLabel('Camera for next start');
+    await expect(cameraChoice.locator('option').nth(1)).toBeAttached();
+    await cameraChoice.selectOption({index: 1});
+    await expectCameraFrame(bob, 'Alice');
+    await minimized.getByRole('button', {name: 'Turn camera off'}).click();
+    await expect(bob.getByLabel('Alice camera', {exact: true})).toBeHidden();
+    await minimized.getByRole('button', {name: 'Turn camera on'}).click();
+    await expectCameraFrame(bob, 'Alice');
+    await alice.screenshot({path: testInfo.outputPath('minimized-camera-choice.png')});
+    await minimized.getByRole('button', {name: 'Close'}).click();
     await returnToCamera.click();
     await bob.screenshot({path: testInfo.outputPath('direct-camera-desktop-dark.png')});
     await bob.setViewportSize({width: 390, height: 844});
@@ -3430,6 +3448,21 @@ test('recipient isolation across chat switches and mobile Back', async ({browser
     await sender.getByRole('button', {name: 'Back to chats'}).click();
     await row(sender, 'Second Peer').click();
     await expect(input).toHaveValue('second private');
+    const more = sender.getByRole('button', {name: 'More chat actions'});
+    await more.press('Enter');
+    const sheet = sender.getByRole('dialog', {name: 'Chat actions'});
+    await expect(sheet).toBeInViewport({ratio: 1});
+    await sheet.getByRole('button', {name: 'Pin chat'}).click();
+    await more.click();
+    await sheet.getByRole('button', {name: 'Unpin chat'}).click();
+    await more.click();
+    await sheet.getByRole('button', {name: 'Calls'}).click();
+    await sender.getByRole('button', {name: 'Close Calls'}).click();
+    await expect(input).toHaveValue('second private');
+    await sender.getByRole('button', {name: 'Contact details'}).click();
+    await expect(sender.getByRole('region', {name: 'Contact details'})).toBeVisible();
+    await sender.keyboard.press('Escape');
+    await expect(sender.getByRole('button', {name: 'Contact details'})).toBeFocused();
     await sender.screenshot({path: testInfo.outputPath('restored-second.png')});
     await input.press('Enter');
     await expect(input).toHaveValue('');
@@ -3663,6 +3696,10 @@ test('call history persists missed calls and clears the badge on sibling devices
     await expect(caller.getByText('Incoming audio call.')).toBeVisible();
     await caller.getByRole('button', {name: 'Decline'}).click();
     await expect(recipient.locator('.past-event').filter({hasText: 'Declined'})).toHaveCount(1, {timeout: 12_000});
+    const callback = recipient.locator('.past-event.missed').getByRole('button', {name: 'Call back History Caller'});
+    await callback.press('Enter');
+    await expect(caller.getByText('Incoming audio call.')).toBeVisible();
+    await caller.getByRole('button', {name: 'Decline'}).click();
     await expect(caller.locator('.missed-count')).toHaveCount(0);
   } finally {
     await Promise.allSettled([caller.close(), recipient.close(), sibling.close()]);
@@ -5204,7 +5241,9 @@ test('register, create conversation, and deliver a message', async ({ browser },
           expect(directCardContract.sharedPadding).toBe('clamp(22px, 4vw, 42px)');
           expect(directCardContract.sharedRadius).toBe('28px');
       expect(directCardContract.radius).toBe('28px');
-          expect(Number.parseFloat(directCardContract.width)).toBe(720);
+          const shareColumn = await alice.locator('.stage-column').boundingBox();
+          expect(Number.parseFloat(directCardContract.width)).toBeGreaterThanOrEqual(shareColumn!.width - 48);
+          expect(Number.parseFloat(directCardContract.width)).toBeLessThanOrEqual(shareColumn!.width);
           await expect(alice.getByRole('button', {name: 'Expand shared screen'})).toBeVisible();
         await alice.getByRole('button', {name: 'Expand shared screen'}).click();
         await expect(alice.getByRole('button', {name: 'Exit fullscreen'})).toBeVisible();
@@ -5285,6 +5324,8 @@ test('register, create conversation, and deliver a message', async ({ browser },
          await expect(bob.locator('.call-sharing-indicator')).not.toBeVisible();
          await alice.getByRole('button', {name: 'Share screen'}).click();
          await expect(alice.locator('.call-screen-stage')).toBeVisible();
+         await alice.getByRole('button', {name: 'Call devices'}).click();
+         await expect(alice.locator('.call-card')).toHaveCSS('width', '720px');
          await expect(screenAudioCheckbox).toBeChecked();
          await expect(screenAudioCheckbox).toBeDisabled();
          await expect(bob.locator('.call-screen-stage')).toBeVisible({timeout: 10_000});
@@ -5317,6 +5358,15 @@ test('register, create conversation, and deliver a message', async ({ browser },
             return pixel[0] > 100 && pixel[0] > pixel[2] + 40;
           }), {timeout: 10_000}).toBeTruthy();
          await bob.screenshot({path: testInfo.outputPath('call-screen-share-restarted-remote-dark.png'), fullPage: false});
+         const stageMessages = alice.locator('.video-toolbar').getByRole('button', {name: 'Messages'});
+         await expect(stageMessages).toBeVisible();
+         await expect(alice.locator('.call-devices')).toBeHidden();
+         await alice.screenshot({path: testInfo.outputPath('share-compact.png')});
+         await stageMessages.click();
+         await expect(alice.getByPlaceholder('Write a message…')).toBeVisible();
+         await expect(alice.locator('.call-screen-main')).toBeVisible();
+         await alice.locator('.video-toolbar').getByRole('button', {name: 'Focus video'}).click();
+         await alice.getByRole('button', {name: 'Call devices'}).click();
          const desktopCallControls = [
            alice.getByLabel('Microphone input', {exact: true}),
            alice.getByLabel('Speaker output', {exact: true}),
@@ -5445,6 +5495,13 @@ test('register, create conversation, and deliver a message', async ({ browser },
         expect(await alice.locator('.call-panel').evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBeTruthy();
         await alice.screenshot({path: testInfo.outputPath('call-active-dark.png'), fullPage: false});
        await bob.getByRole('button', {name: 'Minimize call'}).click();
+       const quick = bob.getByRole('dialog', {name: 'Call controls'});
+       await bob.getByRole('button', {name: 'Call controls', exact: true}).click();
+       await quick.getByRole('button', {name: 'Mute microphone', exact: true}).click();
+       await quick.getByRole('button', {name: 'Unmute microphone'}).click();
+       await expect(quick.getByRole('button', {name: 'Turn camera on'})).toBeVisible();
+       await bob.keyboard.press('Escape');
+       await expect(quick).toBeHidden();
        const incomingDuringCall = `incoming-during-call-${Date.now()}`;
       await bob.getByPlaceholder('Write a message…').fill(incomingDuringCall);
       await bob.getByRole('button', {name: 'Send message'}).click();
@@ -6773,6 +6830,10 @@ test('contextual message actions preserve selection, edge navigation and swipe r
       }
     }
     await peer.setViewportSize({width: 390, height: 844});
+    await received.locator('p').click({position: {x: 4, y: 5}});
+    await expect(dialog(peer)).toBeVisible();
+    await peer.keyboard.press('Escape');
+    await expect(dialog(peer)).toBeHidden();
     const draft = peer.getByPlaceholder('Write a message…');
     await draft.fill('Keep this draft');
     const preview = peer.locator('.reply-composer-preview');
@@ -9973,6 +10034,12 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     await assertRemotePresentationFrame('group-call-remote-presentation-restarted-dark');
     await member.getByRole('button', {name: 'Minimize group call'}).click();
     const minimizedWhileSharing = member.locator('.call-minimized-banner:not(.call-minimized-banner-rail):not(.call-minimized-banner-chat)');
+    await minimizedWhileSharing.getByRole('button', {name: 'Call controls'}).click();
+    const fastControls = member.getByRole('dialog', {name: 'Call controls'});
+    await fastControls.getByRole('button', {name: 'Mute microphone', exact: true}).click();
+    await fastControls.getByRole('button', {name: 'Unmute microphone'}).click();
+    await fastControls.getByRole('button', {name: 'Close'}).click();
+    await assertRemotePresentationFrame('group-call-after-minimized-mute');
     await expect(minimizedWhileSharing).toContainText('Sharing screen');
     await expect(member.locator('.group-presentation')).toBeHidden();
     const memberOtherGroup = member.locator('.person-option').filter({hasText: 'Another group conversation'});

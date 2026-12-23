@@ -471,3 +471,23 @@ app-home .stage-messages form.composer .mention-trigger { display: none; }
 .group-presence-trigger zwei-icon { display:inline-block; width:15px; height:15px; vertical-align:middle; margin-right:4px; }
 .group-presence-list > li > app-avatar { flex:none; width:32px; height:32px; border-radius:50%; background:var(--zwei-brand-surface); color:var(--zwei-brand-text); }
 .group-presence-name summary { overflow:hidden; text-overflow:ellipsis; cursor:pointer; }
+.thread-more { flex: 0 0 44px; width: 44px; height: 44px; border: 0; border-radius: 50%; background: transparent; color: var(--chat-text-strong); cursor: pointer; }
+.thread-more:focus-visible { outline: 2px solid var(--zwei-focus); outline-offset: -2px; }
+.thread-more:hover { background: var(--zwei-brand-surface); }
+app-home .chat-header .quick-controls { white-space: normal; overflow-wrap: anywhere; }
+/* The roster owns scrolling in the normal drawer. Short windows, search
+   results and expanded picture controls use just the outer settings scroll. */
+app-home .group-settings-panel .group-members { max-height: none; overflow: visible; margin-block: 0; }
+@media (min-height: 820px) {
+    app-home .chat-panel .group-manager .group-settings-panel:not(:has(details[open], .group-member-results, .group-selected-member, app-notice, .group-settings-loading)) {
+        gap: 8px; padding-bottom: 10px;
+        & > .group-settings-section { flex: none; gap: 5px; }
+        & > .group-settings-section[aria-labelledby="group-members-settings"] {
+            display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto;
+        }
+        & .group-danger-actions { display: flex; flex-direction: row; gap: 6px; }
+        & .group-danger-actions button { min-width: 0; flex: 1; padding-inline: 5px; }
+        & app-group-member-list { min-height: 0; flex: 1 1 auto; }
+        & .group-members { height: 100%; max-height: min(100%, var(--roster-aligned-height, 100%)); overflow: hidden auto; align-content: start; }
+    }
+}

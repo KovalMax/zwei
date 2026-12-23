@@ -71,3 +71,10 @@
     :host(.call-panel-full.call-screen-active) .call-devices { margin-top: 48px; }
     .call-screen-main { max-height: 180px; }
 }
+.device-disclosure { min-height: 44px; padding: 6px 14px; border-radius: 12px; border: 1px solid var(--chat-line-strong); background: var(--grove-paper); color: var(--chat-text-strong); cursor: pointer; }
+:host(.call-panel-full) .call-card-content:has(.device-disclosure[aria-expanded=false]) .call-screen-stage:not(:fullscreen) {
+    flex: 1 1 auto; min-height: 120px; margin: 8px 0;
+}
+:host(.call-panel-full) .call-card-content:has(.device-disclosure[aria-expanded=false]) .call-screen-stage:not(:fullscreen) .call-screen-main {
+    position: absolute; inset: 0; width: 100%; height: 100%; max-height: none;
+}

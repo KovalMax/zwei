@@ -154,7 +154,6 @@
     .stage-messages .stage-column .zwei-call-frame-header,
     .workspace.stage-messages .stage-column .group-call-card .group-call-support[call-support],
     .stage-messages .stage-column [call-support],
-    .stage-messages .stage-column .call-devices,
     .stage-messages .stage-column .group-call-devices,
     .stage-messages .stage-column .group-call-roster { display: none; }
     .stage-messages .stage-column .group-call-card .devices-expanded :is(.group-call-devices, .group-call-roster) { display: block; }
@@ -162,7 +161,7 @@
     .stage-messages .stage-column .zwei-call-frame .zwei-call-frame-footer { padding-top: 4px; }
     .stage-messages .stage-column :is(.call-card-content, .group-call-content) { padding: 0; }
     .stage-messages .stage-column .camera-tiles { --call-camera-max-height: 100px; }
-    .stage-messages .stage-column .camera-tiles:has(figure:nth-child(3)):not(.focused) { --call-camera-max-height: 45px; }
+    .stage-messages .stage-column .camera-tiles:has(figure:nth-child(3)):not(.focused) { --call-camera-max-height: clamp(45px, 10dvh, 96px); }
 }
 .chat-panel .camera-disclosure {
     margin: 0;
@@ -176,3 +175,9 @@
     color: var(--zwei-mint-ink);
 }
 .workspace .chat-panel .chat-header button.video-entry { margin-left: auto; margin-right: 8px; }
+.video-stage .stage-column .call-panel-full.call-screen-active:has(.device-disclosure[aria-expanded=true]) {
+    --zwei-call-card-max-width: 720px;
+}
+.video-stage .stage-column .call-panel-full.call-screen-active .zwei-call-frame {
+    background: var(--chat-surface);
+}

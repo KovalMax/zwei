@@ -147,7 +147,27 @@ export class HomeComponent implements OnInit, OnDestroy {
     public groupPageLoaded = false;
     public groupSnapshotLoading = false;
     public groupNextCursor: string | null = null;
-    public selectedConversation?: Conversation;
+    private selectedProjection?: Conversation;
+    public get selectedConversation(): Conversation | undefined { return this.selectedProjection; }
+    public set selectedConversation(next: Conversation | undefined) {
+        const previous = this.selectedProjection;
+        // Recovery, activity and authorization updates also replace the selected
+        // projection without going through conversation navigation.
+        if (previous?.kind === 'group' && previous.id === next?.id) {
+            const before = previous.members.find(member => member.userId === this.profile?.id);
+            const after = next.kind === 'group' && next.members.find(member => member.userId === this.profile?.id);
+            if (!before || !after || next.kind !== 'group' || next.accessNeedsVerification ||
+                previous.accessNeedsVerification || before.joinedAt !== after.joinedAt ||
+                before.visibleFromSequence !== after.visibleFromSequence) {
+                this.parkedDrafts.delete(previous.id);
+                this.stopTyping();
+                this.discardComposer();
+            } else {
+                this.filterDraftMentions(next);
+            }
+        }
+        this.selectedProjection = next;
+    }
     public messages: Message[] = [];
     public historyCursor?: string;
     public isHistoryLoading = false;
@@ -214,6 +234,13 @@ export class HomeComponent implements OnInit, OnDestroy {
     private readonly duplicateSearchNames = new Set<string>();
     public section: WorkspaceSection = 'chats';
     public profileOpened = false;
+
+    public backdropClick(event: MouseEvent, dialog: HTMLDialogElement): boolean {
+        if (event.target !== dialog) return false;
+        const bounds = dialog.getBoundingClientRect();
+        return event.clientX < bounds.left || event.clientX > bounds.right ||
+            event.clientY < bounds.top || event.clientY > bounds.bottom;
+    }
 
     public changeSection(section: WorkspaceSection, preservePush = false): void {
         if (section === this.section) return;
@@ -331,11 +358,13 @@ export class HomeComponent implements OnInit, OnDestroy {
         }
         const state = this.call.state;
         return !this.callMinimized && state?.phase === 'active' && state.conversationID === chat.id &&
-            !!(state.cameraStream || state.remoteCameraStream);
+            !!(state.cameraStream || state.remoteCameraStream || state.screenShareStream || state.remoteScreenStream);
     }
 
     public get showingStageMessages(): boolean {
-        return this.videoStage && (this.stageMessages ?? !this.narrowStage);
+        const sharing = this.selectedConversation?.kind === 'direct' &&
+            (this.call.state?.screenShareStream || this.call.state?.remoteScreenStream);
+        return this.videoStage && (this.stageMessages ?? (!sharing && !this.narrowStage));
     }
 
     public get hubOpen(): boolean {
@@ -1098,21 +1127,30 @@ export class HomeComponent implements OnInit, OnDestroy {
     public get visibleMessages(): Message[] { return this.messages.filter(message => message.contentType !== 'sticker'); }
     public get timeline() { return mergeTimeline(this.visibleMessages, this.callHistory?.thread.items() ?? []); }
 
-    public openPastCall(row: CallRecord, video?: boolean): void {
+    public openPastCall(row: CallRecord, video?: boolean, fromThread = false): void {
         const history = this.callHistory;
         if (!history || (video !== undefined && this.callEntryDisabled)) return;
+        const recipient = fromThread && this.selectedConversation && this.draftRecipient(this.selectedConversation);
+        const matchesThread = () => {
+            const chat = this.selectedConversation;
+            return this.section === 'chats' && chat?.id === row.conversationID && (chat.kind === 'group') === row.group &&
+                !!recipient && this.draftRecipient(chat) === recipient;
+        };
+        if (fromThread && (!matchesThread() || row.expiry <= Date.now())) return;
         this.cancelPushNavigation();
         const intent = ++this.navigationIntentVersion;
-        const current = () => intent === this.navigationIntentVersion && this.section === 'calls';
+        const current = () => intent === this.navigationIntentVersion && (fromThread ? matchesThread() : this.section === 'calls');
         history.unavailable.set(false);
         this.socketSubscriptions.add(this.conversationService.callTarget(row.conversationID, row.group).subscribe({
             next: conversation => {
                 if (!current()) return;
-                if (conversation.id !== row.conversationID || (conversation.kind === 'group') !== row.group || row.expiry <= Date.now()) {
+                if (conversation.id !== row.conversationID || (conversation.kind === 'group') !== row.group || row.expiry <= Date.now() ||
+                    (conversation.kind === 'group' && conversation.accessNeedsVerification) ||
+                    (fromThread && this.draftRecipient(conversation) !== recipient)) {
                     history.unavailable.set(true);
                     return;
                 }
-                this.selectConversation(conversation);
+                if (!fromThread) this.selectConversation(conversation);
                 if (video === undefined || this.callEntryDisabled) return;
                 if (row.group) this.startGroupCall(video);
                 else this.startCall(video);
@@ -1302,6 +1340,11 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     @HostListener('document:keydown.escape')
     public dismissPickers(): void {
+        if (this.contactOpen) {
+            this.contactOpen = false;
+            this.contactTrigger?.nativeElement.focus();
+        }
+        if (this.formatPickerOpen || this.emojiPickerOpen) this.messageDraft?.nativeElement.focus();
         if (this.showGroupPresence) this.toggleGroupPresence();
         if (this.showGroupManager && this.groupSelected) this.toggleGroupManager();
         this.formatPickerOpen = this.emojiPickerOpen = false;
@@ -1309,11 +1352,16 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (this.giphyPickerOpen) this.closeGiphyPicker();
     }
 
+    @ViewChild('contactTrigger') private contactTrigger?: ElementRef<HTMLButtonElement>;
+    @ViewChild('contactDetails') private contactDetails?: ElementRef<HTMLElement>;
+
     @HostListener('document:focusin', ['$event'])
     @HostListener('document:click', ['$event'])
     public dismissTransientPanelsOnOutsideClick(event: MouseEvent | FocusEvent): void {
         const path = event.composedPath();
         const includes = (ref?: ElementRef<HTMLElement>) => !!ref && path.includes(ref.nativeElement);
+        if (event.type === 'click' && !includes(this.contactTrigger) && !includes(this.contactDetails)) this.contactOpen = false;
+        if (event.type === 'click' && includes(this.messageDraft)) this.mentionSuggestions = [];
         if (!includes(this.messageDraft) && !path.some(element => element instanceof HTMLElement && element.matches('#mention-picker, .mention-trigger'))) {
             this.mentionSuggestions = [];
         }
@@ -1693,6 +1741,10 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.searchUsers();
     }
 
+    public isContact(id: string): boolean {
+        return !!this.organization?.contacts().some(person => person.id === id);
+    }
+
     public searchPersonLabel(user: UserSearchResult): string {
         return this.duplicateSearchNames.has(user.display_name.trim().toLowerCase())
             ? `${user.display_name}, ${user.email}` : user.display_name;
@@ -1998,6 +2050,10 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     private clearSessionDrafts(): void {
         this.parkedDrafts.clear();
+        this.discardComposer();
+    }
+
+    private discardComposer(): void {
         this.switchDraft(undefined, true);
         this.clearReplies();
         this.giphyPickerOpen = false;
@@ -2795,8 +2851,6 @@ export class HomeComponent implements OnInit, OnDestroy {
                         refreshedSelected.membershipRevision !== selected.membershipRevision) this.recheckReceipts(refreshedSelected);
                     this.selectedConversation = refreshedSelected;
                     if (refreshedSelected.kind === 'group' && refreshedSelected.accessNeedsVerification) {
-                        this.switchDraft(undefined, true);
-                        this.clearReplies();
                         this.messages = [];
                         this.historyCursor = undefined;
                         this.showGroupManager = false;
