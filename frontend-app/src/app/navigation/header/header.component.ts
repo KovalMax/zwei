@@ -43,8 +43,11 @@ export class HeaderComponent implements OnInit, OnDestroy {
         }));
         this.subscriptions.add(this.actions.signOutRequested.subscribe(() => this.onLogout()));
         this.subscriptions.add(this.authService.token.pipe(switchMap(token => {
+            const lostSession = this.isAuthenticated && !token;
             this.profile = undefined;
             this.isAuthenticated = !!token;
+            // Local sign-out owns its own settlement. Other tabs must not wait for a 401.
+            if (lostSession && !this.logoutInFlight && this.workspace) void this.router.navigate(['login']);
             if (token) {
                 this.sessionRevision++;
                 this.logoutError = false;

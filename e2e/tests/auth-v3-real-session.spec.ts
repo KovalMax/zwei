@@ -395,6 +395,7 @@ test('recovers an interrupted rotation at the cookie limit without signing out a
 
   await reloadSession(recoveringTab);
   await logout(recoveringTab);
+  await expect(page).toHaveURL(/\/login$/);
   await expect(siblingMenu).toBeHidden();
   await loginWithPassword(recoveringTab, email, password);
 });

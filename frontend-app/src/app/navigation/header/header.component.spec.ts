@@ -60,6 +60,23 @@ describe('HeaderComponent', () => {
         expect(first.observed || second.observed).toBe(false);
     });
 
+    it('leaves the workspace when another tab ends the session without starting a second logout', () => {
+        const router = TestBed.inject(Router);
+        vi.spyOn(router, 'url', 'get').mockReturnValue('/home');
+        const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+        const auth = TestBed.inject(AuthService);
+        vi.spyOn(auth, 'profile').mockReturnValue(EMPTY);
+        const logout = vi.spyOn(auth, 'logout');
+        fixture.detectChanges();
+        auth.token.next({access_token: 'a', token_type: 'Bearer', expires_in: 60});
+        auth.token.next({access_token: 'b', token_type: 'Bearer', expires_in: 60});
+        expect(navigate).not.toHaveBeenCalled();
+        auth.token.next(null);
+        auth.token.next(null);
+        expect(navigate).toHaveBeenCalledExactlyOnceWith(['login']);
+        expect(logout).not.toHaveBeenCalled();
+    });
+
     it('should create', () => {
         expect(component).toBeTruthy();
     });
