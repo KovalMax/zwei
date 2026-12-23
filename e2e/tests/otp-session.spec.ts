@@ -1,4 +1,4 @@
-import {APIRequestContext, BrowserContext, expect, Page, Response, test} from '@playwright/test';
+import {APIRequestContext, BrowserContext, expect, Page, Request, Response, test} from '@playwright/test';
 import {Client} from 'pg';
 import {fixtureDatabaseConfig} from './legacy-message-fixture';
 import {fixtureToken, restoreSession} from './session-helpers';
@@ -12,9 +12,14 @@ const auth = 'https://auth.localhost';
 const adminEmail = process.env.E2E_ADMIN_EMAIL ?? 'e2e-admin@example.test';
 const password = process.env.E2E_ADMIN_PASSWORD ?? 'Password123!';
 const sessionIntentKey = 'zwei.auth.v3.session:https://auth.localhost';
+const logoutPath = '/api/auth/v3/logout';
+const logoutURL = `${auth}${logoutPath}`;
 let lastOTPRequestAt = 0;
 let otpRequestCooldownUntil = 0;
 const otpSourceRequestTimes: number[] = [];
+let testStartedAt = 0;
+
+test.beforeEach(() => { testStartedAt = performance.now(); });
 
 async function register(page: Page, email: string, signOut = true): Promise<void> {
   const token = await fixtureToken(admin, adminEmail, password, 'OTP fixture');
@@ -29,10 +34,80 @@ async function register(page: Page, email: string, signOut = true): Promise<void
   }
   await page.getByRole('button', {name: 'Create account'}).click();
   await expect(page).toHaveURL(/\/home$/);
-  if (!signOut) return;
-  await page.getByRole('button', {name: 'Account menu'}).click();
-  await page.getByRole('menuitem', {name: 'Sign out'}).click();
-  await expect(page).toHaveURL(/\/login$/);
+  if (signOut) await completeSignOut(page);
+}
+
+function isLogoutRequest(request: Request): boolean {
+  return request.method() === 'POST' && request.url() === logoutURL;
+}
+
+// The login page can open while logout is still in flight or after it fails.
+async function completeSignOut(page: Page): Promise<void> {
+  const operation = `Sign-out: POST ${logoutPath}`;
+  // Leave time for the diagnostic and context cleanup before Playwright times out.
+  const deadline = testStartedAt + test.info().timeout - 1_000;
+  const remaining = () => Math.max(1, Math.floor(deadline - performance.now()));
+  const elapsed = (start: number, end = performance.now()) => `${Math.round(end - start)} ms`;
+  let dispatch: {request: Request; at: number} | undefined;
+  type Result = {status: number | 'network abort' | 'network timeout' | 'connection reset' | 'network failure'; at: number};
+  let finish: (result: Result) => void = () => {};
+  const finished = new Promise<Result>(resolve => { finish = resolve; });
+  const onRequest = (request: Request): void => {
+    if (!dispatch && isLogoutRequest(request)) dispatch = {request, at: performance.now()};
+  };
+  const onResponse = (response: Response): void => {
+    if (response.request() === dispatch?.request) finish({status: response.status(), at: performance.now()});
+  };
+  const onFailure = (request: Request): void => {
+    if (request !== dispatch?.request) return;
+    const at = performance.now();
+    switch (request.failure()?.errorText) {
+      case 'net::ERR_ABORTED': finish({status: 'network abort', at}); break;
+      case 'net::ERR_TIMED_OUT': finish({status: 'network timeout', at}); break;
+      case 'net::ERR_CONNECTION_RESET': finish({status: 'connection reset', at}); break;
+      default: finish({status: 'network failure', at});
+    }
+  };
+  page.on('request', onRequest);
+  page.on('response', onResponse);
+  page.on('requestfailed', onFailure);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let wireOutcome: string;
+  try {
+    const menuStartedAt = performance.now();
+    try { await page.getByRole('button', {name: 'Account menu'}).click({timeout: remaining()}); }
+    catch { throw new Error(`${operation} could not click Account menu after ${elapsed(menuStartedAt)}`); }
+    const clickStartedAt = performance.now();
+    try { await page.getByRole('menuitem', {name: 'Sign out'}).click({timeout: remaining()}); }
+    catch { throw new Error(`${operation} could not click Sign out after ${elapsed(clickStartedAt)}`); }
+
+    const result = await Promise.race([
+      finished,
+      new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), remaining()); }),
+    ]);
+    if (!result || !dispatch) {
+      throw new Error(dispatch
+        ? `${operation} was dispatched but did not finish within ${elapsed(dispatch.at)}`
+        : `${operation} was not dispatched within ${elapsed(clickStartedAt)} of the Sign out click`);
+    }
+    const status = typeof result.status === 'number' ? `HTTP ${result.status}` : result.status;
+    wireOutcome = `${operation} ended with ${status} after ${elapsed(dispatch.at, result.at)}`;
+    if (result.status !== 204) throw new Error(wireOutcome);
+  } finally {
+    clearTimeout(timer);
+    page.off('request', onRequest);
+    page.off('response', onResponse);
+    page.off('requestfailed', onFailure);
+  }
+  await expect.poll(() => hasPendingIssuance(page).catch(() => undefined), {
+    message: `${wireOutcome}. A confirmed logout must leave no pending operation`,
+    timeout: Math.min(5_000, remaining()),
+  }).toBe(false);
+  await expect.poll(async () => /\/login$/.test(page.url()) &&
+    await page.getByRole('button', {name: 'Send sign-in code', exact: true}).isVisible(), {
+    message: `${wireOutcome}. A confirmed logout must open the sign-in form`,
+    timeout: Math.min(5_000, remaining()),
+  }).toBe(true);
 }
 
 async function browserBinding(page: Page): Promise<{scopeId: string; subject: string; browserId: string; generation: string; cookieName: string}> {
@@ -132,15 +207,23 @@ async function paceOTPRequest(page: Page): Promise<void> {
   lastOTPRequestAt = Date.now();
 }
 
-async function sendOTPRequest(page: Page, trigger: () => Promise<void>): Promise<Response> {
-  const response = page.waitForResponse(result =>
-    result.url().endsWith('/api/auth/v3/login/code/request') && result.request().method() === 'POST');
+async function sendOTPRequest(page: Page): Promise<Response> {
+  const send = page.getByRole('button', {name: 'Send sign-in code'});
+  // A blocked form must fail here, not later as a missing response.
+  await expect(send, 'The sign-in form must accept a code request').toBeEnabled();
   await paceOTPRequest(page);
-  await trigger();
-  const result = await response;
-  lastOTPRequestAt = Date.now();
-  otpSourceRequestTimes.push(lastOTPRequestAt);
-  return result;
+  const watch = new AbortController();
+  try {
+    // A failed click rejects at once, and abort() then removes the response listener.
+    const [response] = await Promise.all([
+      page.waitForResponse(result =>
+        result.url().endsWith('/api/auth/v3/login/code/request') && result.request().method() === 'POST', {signal: watch.signal}),
+      send.click({timeout: 5_000}),
+    ]);
+    lastOTPRequestAt = Date.now();
+    otpSourceRequestTimes.push(lastOTPRequestAt);
+    return response;
+  } finally { watch.abort(); }
 }
 
 async function requestCode(page: Page, email: string, request: APIRequestContext, seen?: Set<string>): Promise<{challenge: string; code: string}> {
@@ -148,7 +231,7 @@ async function requestCode(page: Page, email: string, request: APIRequestContext
   // shared local HTTPS edge gives every browser the same source IP, so pace
   // requests to leave two slots for setup paths that use the same source.
   await page.getByLabel('Email address').fill(email);
-  const response = await sendOTPRequest(page, () => page.getByRole('button', {name: 'Send sign-in code'}).click());
+  const response = await sendOTPRequest(page);
   expect(response.status()).toBe(202);
   const {challenge_id: challenge} = await response.json() as {challenge_id: string};
   const code = await emailCode(request, email, seen);
@@ -256,9 +339,7 @@ test('real HTTPS email code signs in, restores, signs out and cannot be replayed
     await expect(page).toHaveURL(/\/home$/);
     expect((await context.cookies(`${auth}/api/auth/v3/refresh`)).some(cookie => cookie.name.startsWith('__Host-zwei_v3_refresh_') && cookie.httpOnly && cookie.secure)).toBe(true);
     await restoreSession(page, () => page.reload());
-    await page.getByRole('button', {name: 'Account menu'}).click();
-    await page.getByRole('menuitem', {name: 'Sign out'}).click();
-    await expect(page).toHaveURL(/\/login$/);
+    await completeSignOut(page);
     const replay = await page.evaluate(async body => {
       const response = await fetch('https://auth.localhost/api/auth/v3/login/code/verify', {method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
       return response.status;
@@ -311,8 +392,7 @@ test('real HTTPS OTP request response is uniform for eligible and unknown accoun
     await register(page, eligibleEmail);
 
     await page.getByLabel('Email address').fill(eligibleEmail);
-    const eligibleResponse = await sendOTPRequest(page, () =>
-      page.getByRole('button', {name: 'Send sign-in code'}).click());
+    const eligibleResponse = await sendOTPRequest(page);
     expect(eligibleResponse.status()).toBe(202);
     const eligiblePayload = await eligibleResponse.json() as {challenge_id: string};
     expect(Object.keys(eligiblePayload).sort()).toEqual(['challenge_id']);
@@ -325,7 +405,7 @@ test('real HTTPS OTP request response is uniform for eligible and unknown accoun
     // not the intentionally shared per-browser OTP cooldown.
     await decoyPage.goto(`${chat}/login`);
     await decoyPage.getByLabel('Email address').fill(unknownEmail);
-    const decoyResponse = await sendOTPRequest(decoyPage, () => decoyPage.getByRole('button', {name: 'Send sign-in code'}).click());
+    const decoyResponse = await sendOTPRequest(decoyPage);
     expect(decoyResponse.status()).toBe(202);
     const decoyPayload = await decoyResponse.json() as {challenge_id: string};
     expect(Object.keys(decoyPayload).sort()).toEqual(Object.keys(eligiblePayload).sort());
@@ -373,7 +453,7 @@ test('recipient-wide OTP delivery and proof-valid attempt cooldown preserves pas
     const extra = await extraContext.newPage();
     await extra.goto(`${chat}/login`);
     await extra.getByLabel('Email address').fill(targetEmail);
-    const response = await sendOTPRequest(extra, () => extra.getByRole('button', {name: 'Send sign-in code'}).click());
+    const response = await sendOTPRequest(extra);
     expect(response.status()).toBe(429);
     expect(Number(response.headers()['retry-after'])).toBeGreaterThan(0);
     expect(await response.json()).not.toHaveProperty('challenge_id');
@@ -848,6 +928,52 @@ test('a late OTP Set-Cookie after independent password success is never selected
   } finally { release(); await Promise.allSettled([context.close(), otherContext.close()]); }
 });
 
+test('a rejected logout is not a completed sign-out even though the login page opens', async ({browser}) => {
+  const context = await browser.newContext({ignoreHTTPSErrors: true});
+  const page = await context.newPage();
+  try {
+    await register(page, `setup-logout-${crypto.randomUUID()}@example.test`, false);
+    await page.route(logoutURL, route => route.request().method() !== 'POST' ? route.fallback() : route.fulfill({
+      status: 503, headers: {'access-control-allow-origin': chat, 'access-control-allow-credentials': 'true'},
+      json: {error: 'browser cookie ledger unavailable'},
+    }));
+    await expect(completeSignOut(page)).rejects.toThrow('POST /api/auth/v3/logout ended with HTTP 503');
+    await expect(page).toHaveURL(/\/login$/);
+    expect(await hasPendingIssuance(page)).toBe(true);
+  } finally { await context.close(); }
+});
+
+test('a successful logout with a failed durable write leaves sign-out pending', async ({browser}) => {
+  const context = await browser.newContext({ignoreHTTPSErrors: true});
+  const page = await context.newPage();
+  try {
+    await register(page, `setup-logout-storage-${crypto.randomUUID()}@example.test`, false);
+    await page.route(logoutURL, async route => {
+      if (!isLogoutRequest(route.request())) { await route.fallback(); return; }
+      const response = await route.fetch();
+      if (response.status() === 204) {
+        // Arm the storage fault after the server replies and before the browser applies the response.
+        await page.evaluate(key => {
+          const write = Storage.prototype.setItem;
+          Storage.prototype.setItem = function(storageKey: string, value: string) {
+            if (this === localStorage && storageKey === key && (JSON.parse(value) as {pending: unknown}).pending === null) {
+              Storage.prototype.setItem = write;
+              sessionStorage.setItem('e2e-logout-write-failed', '1');
+              throw new DOMException('Unavailable', 'SecurityError');
+            }
+            write.call(this, storageKey, value);
+          };
+        }, sessionIntentKey);
+      }
+      await route.fulfill({response});
+    });
+    await expect(completeSignOut(page)).rejects.toThrow(/ended with HTTP 204 .*must leave no pending operation/);
+    await expect(page).toHaveURL(/\/login$/);
+    expect(await page.evaluate(() => sessionStorage.getItem('e2e-logout-write-failed') === '1')).toBe(true);
+    expect(await hasPendingIssuance(page)).toBe(true);
+  } finally { await context.close(); }
+});
+
 test('missing browser proof remains visibly unconfirmed and cannot restart sign-in', async ({browser, request}) => {
   const context = await browser.newContext({ignoreHTTPSErrors: true});
   const page = await context.newPage();
@@ -867,9 +993,7 @@ test('missing browser proof remains visibly unconfirmed and cannot restart sign-
     await expect(page.getByText('The code is invalid or expired', {exact: false})).toBeVisible();
     expect(verificationDispatched).toBe(false);
     await expect(page.getByRole('button', {name: 'Restart sign-in'})).toHaveCount(0);
-  } finally {
-    void context.close();
-  }
+  } finally { await context.close(); }
 });
 
 test('a timed-out committed verification remains pending until a real fence', async ({browser, request}) => {
