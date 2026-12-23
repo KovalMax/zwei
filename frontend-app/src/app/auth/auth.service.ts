@@ -6,6 +6,7 @@ import {getDeviceID} from '../login/login';
 import {HostService} from './host.service';
 import {BrowserV3AuthFacade} from './browser-v3-auth.facade';
 import {BrowserV3Invitation, BrowserV3PendingRegistration} from './browser-v3-session.mapper';
+import type {BrowserV3PendingLogout} from './browser-v3-session.service';
 import {Token} from './token';
 import {Profile, ProfileUpdate} from './profile.model';
 
@@ -44,6 +45,7 @@ export class AuthService {
     get restoreFailure(): RestoreFailure | null { return this.browser.restoreFailure; }
     set restoreFailure(value: RestoreFailure | null) { this.browser.restoreFailure = value; }
     get pendingLogout(): boolean { return this.browser.pendingPurpose === 'logout'; }
+    get pendingLogoutOperation(): BrowserV3PendingLogout | null { return this.browser.pendingLogoutOperation; }
     get pendingVerification(): boolean { return this.browser.pendingPurpose === 'otp'; }
     get pendingSession(): boolean { return !!this.browser.pendingPurpose && this.browser.pendingPurpose !== 'logout' && this.browser.pendingPurpose !== 'otp'; }
     get requiresExplicitSession(): boolean { return false; }
@@ -89,7 +91,7 @@ export class AuthService {
     sessionIsCurrent(): boolean { return this.browser.sessionIsCurrent(); }
     restore(): Observable<Token | null> { return this.browser.restore(); }
     logout(revoke = true): Observable<void> { return this.browser.logout(revoke); }
-    retryPendingLogout(): Observable<void> { return this.browser.retryLogout(); }
+    retryPendingLogout(expected: BrowserV3PendingLogout): Observable<void> { return this.browser.retryLogout(expected); }
     recoverPendingVerification(): Observable<VerificationRecoveryOutcome> { return this.browser.recoverOtp(); }
     recoverPendingSession(): Observable<Token | null> { return this.browser.recoverSession(); }
 

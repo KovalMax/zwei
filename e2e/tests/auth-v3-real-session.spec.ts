@@ -1,4 +1,4 @@
-import {Browser, BrowserContext, chromium, expect, Page, Response, test} from '@playwright/test';
+import {Browser, BrowserContext, chromium, expect, Page, Response, test, type Request} from '@playwright/test';
 import {registerFixtureAccount, reloadSession, restoreSession} from './session-helpers';
 
 // This scenario carries passwords, OTP codes, bootstrap selectors, and session
@@ -7,6 +7,7 @@ test.use({trace: 'off', screenshot: 'off', serviceWorkers: 'block'});
 const chat = process.env.BASE_URL ?? 'https://chat.localhost';
 const admin = process.env.ADMIN_BASE_URL ?? 'https://kyc.localhost';
 const auth = process.env.AUTH_BASE_URL ?? 'https://auth.localhost';
+const logoutURL = `${auth}/api/auth/v3/logout`;
 const adminEmail = process.env.E2E_ADMIN_EMAIL ?? 'e2e-admin@example.test';
 const adminPassword = process.env.E2E_ADMIN_PASSWORD ?? 'Password123!';
 
@@ -349,3 +350,91 @@ test('recovers an interrupted rotation at the cookie limit without signing out a
   await expect(siblingMenu).toBeHidden();
   await loginWithPassword(recoveringTab, email, password);
 });
+
+test('a late sign-out answer unlocks the sign-in forms already on screen', async ({page, browser}) => {
+  const email = `v3-late-signout-${crypto.randomUUID()}@example.test`;
+  const otherTab = await page.context().newPage();
+  await otherTab.goto(`${chat}/login`);
+  await otherTab.getByLabel('Email address').fill(email);
+  await expect(otherTab.getByRole('button', {name: 'Send sign-in code'})).toBeEnabled();
+
+  await registerWithInvitation(page, browser, email, 'V3-test-password-271!');
+  let answer!: () => void;
+  const late = new Promise<void>(resolve => { answer = resolve; });
+  await page.route(logoutURL, async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const response = await route.fetch();
+    await late;
+    await route.fulfill({response});
+  });
+  try {
+    await page.getByRole('button', {name: 'Account menu'}).click();
+    await Promise.all([
+      page.waitForRequest(request => request.url() === logoutURL && request.method() === 'POST'),
+      page.getByRole('menuitem', {name: 'Sign out all sessions'}).click(),
+    ]);
+    // The access token is gone, so the next refresh of the page gets a 401 that opens the login page early.
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(page).toHaveURL(/\/login$/);
+    await page.getByLabel('Email address').fill(email);
+    for (const tab of [page, otherTab]) {
+      await expect(tab.getByRole('button', {name: 'Retry sign out'})).toBeVisible();
+      await expect(tab.getByRole('button', {name: 'Send sign-in code'})).toBeDisabled();
+      await expect(tab.getByLabel('Email address')).toHaveValue(email);
+    }
+    answer();
+    for (const tab of [page, otherTab]) {
+      await expect(tab.getByRole('button', {name: 'Send sign-in code'})).toBeEnabled();
+      await expect(tab.getByRole('button', {name: 'Retry sign out'})).toBeHidden();
+      await expect(tab.getByLabel('Email address')).toHaveValue(email);
+    }
+  } finally { answer(); }
+});
+
+for (const outcome of ['lost acknowledgement', 'server rejection'] as const) {
+  test(`retries a sign-out after reload using only its receipt after ${outcome}`, async ({page, browser}) => {
+    const email = `v3-retry-signout-${crypto.randomUUID()}@example.test`;
+    await registerWithInvitation(page, browser, email, 'V3-test-password-271!');
+
+    const requests: string[] = [];
+    const watchLogout = (request: Request) => {
+      if (request.method() !== 'POST') return;
+      const path = new URL(request.url()).pathname;
+      if (request.url() === logoutURL || request.url() === logoutURL + '/retry' ||
+          path.startsWith('/api/auth/v3/cookies/retire')) requests.push(path);
+    };
+    page.on('request', watchLogout);
+    await page.route(logoutURL, async route => {
+      if (route.request().method() !== 'POST') return route.continue();
+      if (outcome === 'server rejection') return route.fulfill({status: 503, json: {error: 'unavailable'}});
+      const response = await route.fetch();
+      expect(response.status()).toBe(204);
+      await route.abort('connectionreset');
+    });
+
+    await logout(page);
+    await expect(page.getByRole('button', {name: 'Retry sign out'})).toBeVisible();
+    await page.unroute(logoutURL);
+    await page.reload();
+    await page.getByLabel('Email address').fill(email);
+    const retry = page.getByRole('button', {name: 'Retry sign out'});
+    const send = page.getByRole('button', {name: 'Send sign-in code'});
+    await expect(send).toBeDisabled();
+    const [confirmation] = await Promise.all([
+      page.waitForResponse(response => response.url() === logoutURL + '/retry' && response.request().method() === 'POST'),
+      retry.click(),
+    ]);
+    if (outcome === 'lost acknowledgement') {
+      expect(confirmation.status()).toBe(204);
+      await expect(retry).toBeHidden();
+      await expect(send).toBeEnabled();
+    } else {
+      expect(confirmation.ok()).toBe(false);
+      await expect(page.getByText('Could not confirm sign out. Try again.')).toBeVisible();
+      await expect(send).toBeDisabled();
+      await expect(retry).toBeEnabled();
+    }
+    await expect(page.getByLabel('Email address')).toHaveValue(email);
+    expect(requests).toEqual(['/api/auth/v3/logout', '/api/auth/v3/logout/retry']);
+  });
+}

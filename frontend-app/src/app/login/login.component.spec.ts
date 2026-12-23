@@ -26,7 +26,88 @@ describe('LoginComponent', () => {
         component.checkCodeAvailability();
     });
 
-    afterEach(() => { vi.useRealTimers(); localStorage.removeItem('zwei.auth.v3.session:https://auth.localhost'); });
+    const sessionKey = () => 'zwei.auth.v3.session:' + new URL(TestBed.inject(HostService).browserCookieLedgerEndpoint()).origin;
+    const scopeId = 'eec7c083-9306-9a42-81c2-92f409463077';
+    const browserId = 'b0b48395-ca89-453d-9f4f-2cbc7e7b5118';
+    const generation = 'c0b48395-ca89-453d-9f4f-2cbc7e7b5118';
+    const binding = {
+        scopeId, browserId, generation, subject: 'd0b48395-ca89-453d-9f4f-2cbc7e7b5118',
+        cookieName: '__Host-zwei_v3_refresh_0123456789abcdef0123456789abcdef',
+    };
+    const pending = {browserId, generation, requestId: 'e0b48395-ca89-453d-9f4f-2cbc7e7b5118', phase: 'dispatched', purpose: 'logout'};
+    const replaceIntent = (state: object) => {
+        const key = sessionKey();
+        const oldValue = localStorage.getItem(key);
+        const newValue = JSON.stringify({scopeId, binding: null, pending: null, retiring: [], ...state});
+        localStorage.setItem(key, newValue);
+        window.dispatchEvent(new StorageEvent('storage', {key, oldValue, newValue, storageArea: localStorage}));
+    };
+    const button = (label: string) => Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button'))
+        .find(item => item.textContent?.trim() === label);
+
+    afterEach(() => { vi.useRealTimers(); localStorage.removeItem(sessionKey()); });
+
+    it('disables and unlocks the existing form as a sibling dispatches and confirms sign-out', async () => {
+        component.email.setValue('person@example.com');
+        await fixture.whenStable();
+        expect(button('Send sign-in code')?.disabled).toBe(false);
+
+        replaceIntent({binding, pending});
+        await fixture.whenStable();
+        expect(button('Retry sign out')).toBeDefined();
+        expect(button('Send sign-in code')?.disabled).toBe(true);
+
+        replaceIntent({});
+        await fixture.whenStable();
+        expect(button('Retry sign out')).toBeUndefined();
+        expect(button('Send sign-in code')?.disabled).toBe(false);
+        expect(component.email.value).toBe('person@example.com');
+        expect(TestBed.inject(AuthService).token.value).toBeNull();
+    });
+
+    it('deduplicates Retry before rendering and drops errors when its operation is replaced', async () => {
+        const auth = TestBed.inject(AuthService);
+        const response = new Subject<void>();
+        const retry = vi.spyOn(auth, 'retryPendingLogout').mockReturnValueOnce(response);
+        component.email.setValue('person@example.com');
+        replaceIntent({binding, pending});
+        await fixture.whenStable();
+        const action = button('Retry sign out');
+        expect(action).toBeDefined();
+        action?.click();
+        action?.click();
+        expect(retry).toHaveBeenCalledExactlyOnceWith({requestId: pending.requestId, binding});
+
+        response.error(new HttpErrorResponse({status: 409}));
+        await fixture.whenStable();
+        expect(fixture.nativeElement.textContent).toContain('Could not confirm sign out. Try again.');
+        expect(button('Send sign-in code')?.disabled).toBe(true);
+
+        replaceIntent({binding, pending: {...pending, requestId: 'f0b48395-ca89-453d-9f4f-2cbc7e7b5118'}});
+        // The stale DOM still refers to the first operation until Angular renders.
+        action?.click();
+        expect(retry).toHaveBeenCalledOnce();
+        await fixture.whenStable();
+        expect(fixture.nativeElement.textContent).not.toContain('Could not confirm sign out.');
+        expect(button('Retry sign out')?.disabled).toBe(false);
+    });
+
+    it('ignores a late Retry failure after a different sign-in becomes pending', async () => {
+        const response = new Subject<void>();
+        const retry = vi.spyOn(TestBed.inject(AuthService), 'retryPendingLogout').mockReturnValueOnce(response);
+        replaceIntent({binding, pending});
+        await fixture.whenStable();
+        button('Retry sign out')?.click();
+        expect(retry).toHaveBeenCalledOnce();
+
+        replaceIntent({pending: {...pending, purpose: 'password'}});
+        await fixture.whenStable();
+        expect(button('Retry sign out')).toBeUndefined();
+        expect(button('Check sign-in')?.disabled).toBe(false);
+        response.error(new HttpErrorResponse({status: 409}));
+        await fixture.whenStable();
+        expect(fixture.nativeElement.textContent).not.toContain('Could not confirm sign out.');
+    });
 
     it('should create', () => {
         expect(component).toBeTruthy();
