@@ -18,7 +18,6 @@ const (
 	browserV3ScopeMaxAge       = 400 * 24 * 60 * 60
 	browserV3ReceiptMaxAge     = 24 * 60 * 60
 	browserV3ReceiptLimit      = 8
-	browserV3ProofNameLen      = len(browserV3ProofPrefix) + 32
 )
 
 var browserV3Encoding = base64.RawURLEncoding.Strict()
@@ -210,18 +209,8 @@ func isBrowserV3CookieName(name string) bool {
 		strings.HasPrefix(name, browserV3ReceiptPrefix)
 }
 
-func validBrowserV3ProofName(name string) bool {
-	if len(name) != browserV3ProofNameLen || !strings.HasPrefix(name, browserV3ProofPrefix) {
-		return false
-	}
-	suffix := name[len(browserV3ProofPrefix):]
-	return strings.IndexFunc(suffix, func(c rune) bool {
-		return !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f')
-	}) < 0
-}
-
 func (jar browserV3CookieJar) proof(name string) (application.BrowserCookieProof, error) {
-	if !validBrowserV3ProofName(name) {
+	if !application.ValidBrowserV3ProofName(name) {
 		return application.BrowserCookieProof{}, application.ErrInvalidInput
 	}
 	value := jar.values[name]

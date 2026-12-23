@@ -85,15 +85,18 @@ func (r *Repository) ConfirmBrowserV3AccountLogout(ctx context.Context, scope ap
 	if err := scopeOwnsLogoutProof(ctx, tx, scope, cmd); err != nil {
 		return err
 	}
-	digest := cmd.ReceiptDigest(scope)
-	var completed bool
-	err = tx.QueryRow(ctx, `SELECT true FROM browser_logout_receipts WHERE receipt_hash=$1
-		AND browser_id=$2 AND generation=$3 AND user_id=$4 AND refresh_hash=$5 AND expires_at>clock_timestamp()`,
-		digest[:], cmd.Browser, cmd.Generation, cmd.Subject, cmd.Proof.Hash[:]).Scan(&completed)
-	if err := browserV3SessionMatch(err); err != nil {
+	if err := browserV3SessionMatch(matchBrowserV3LogoutReceipt(ctx, tx, scope, cmd)); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func matchBrowserV3LogoutReceipt(ctx context.Context, tx pgx.Tx, scope application.BrowserCookieScope, cmd application.BrowserV3Logout) error {
+	digest := cmd.ReceiptDigest(scope)
+	var completed bool
+	return tx.QueryRow(ctx, `SELECT true FROM browser_logout_receipts WHERE receipt_hash=$1
+		AND browser_id=$2 AND generation=$3 AND user_id=$4 AND refresh_hash=$5 AND expires_at>clock_timestamp()`,
+		digest[:], cmd.Browser, cmd.Generation, cmd.Subject, cmd.Proof.Hash[:]).Scan(&completed)
 }
 
 func scopeOwnsLogoutProof(ctx context.Context, tx pgx.Tx, scope application.BrowserCookieScope, cmd application.BrowserV3Logout) error {

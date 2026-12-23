@@ -23,6 +23,12 @@ type browserV3LogoutUseCases interface {
 	ConfirmLogout(context.Context, application.BrowserCookieScope, application.BrowserV3Logout) error
 }
 
+type browserV3LogoutSettlementUseCase interface {
+	SettleLogout(context.Context, application.BrowserCookieScope, application.BrowserV3LogoutSettlement) (application.BrowserV3LogoutOutcome, error)
+}
+
+const browserV3LogoutFields = "scope_id request_id subject browser_id generation cookie_name mode"
+
 func (h *browserV3Cookies) enrollmentLogoutOperation(path string) browserV3Operation {
 	enrollment, enrollmentReady := h.sessions.(browserV3EnrollmentUseCases)
 	logout, logoutReady := h.sessions.(browserV3LogoutUseCases)
@@ -43,11 +49,15 @@ func (h *browserV3Cookies) enrollmentLogoutOperation(path string) browserV3Opera
 		}
 	case browserV3Prefix + "logout":
 		if logoutReady {
-			return browserV3Operation{required: "scope_id request_id subject browser_id generation cookie_name mode", run: h.accountLogout(logout.Logout)}
+			return browserV3Operation{required: browserV3LogoutFields, run: h.accountLogout(logout.Logout)}
 		}
 	case browserV3Prefix + "logout/retry":
 		if logoutReady {
-			return browserV3Operation{required: "scope_id request_id subject browser_id generation cookie_name mode", run: h.accountLogout(logout.ConfirmLogout)}
+			return browserV3Operation{required: browserV3LogoutFields, run: h.accountLogout(logout.ConfirmLogout)}
+		}
+	case browserV3Prefix + "logout/settle":
+		if settlement, ready := h.sessions.(browserV3LogoutSettlementUseCase); ready {
+			return browserV3Operation{required: browserV3LogoutFields, run: settleBrowserV3Logout(settlement)}
 		}
 	}
 	return browserV3Operation{}
@@ -128,6 +138,41 @@ func (h *browserV3Cookies) accountLogout(run func(context.Context, application.B
 			// confirmed retire operation. A lost logout response can be
 			// confirmed without minting credentials or revoking again.
 			w.WriteHeader(http.StatusNoContent)
+			return nil
+		})
+	}
+}
+
+func settleBrowserV3Logout(service browserV3LogoutSettlementUseCase) func(http.ResponseWriter, *http.Request, map[string]string, browserV3CookieJar) {
+	return func(w http.ResponseWriter, r *http.Request, fields map[string]string, jar browserV3CookieJar) {
+		withBrowserV3Scope(w, r, fields, jar, func(scope application.BrowserCookieScope) error {
+			request, err := browserV3SessionRequest(fields, "")
+			subject, valid := browserV3UUID(fields["subject"])
+			if err != nil || !valid || fields["mode"] != "session_only" {
+				return application.ErrInvalidInput
+			}
+			cmd := application.BrowserV3LogoutSettlement{
+				RequestID: request.ID, Subject: subject, Browser: request.Browser, Generation: request.Generation,
+				CookieName: fields["cookie_name"],
+			}
+			if !cmd.Valid() {
+				return application.ErrInvalidInput
+			}
+			if jar.contains(cmd.CookieName) {
+				proof, err := jar.proof(cmd.CookieName)
+				if err != nil {
+					return err
+				}
+				cmd.Proof = &proof
+			}
+			outcome, err := service.SettleLogout(r.Context(), scope, cmd)
+			if err != nil {
+				return err
+			}
+			runtime.WriteJSON(w, http.StatusOK, struct {
+				State              string `json:"state"`
+				RetirementRequired bool   `json:"retirement_required"`
+			}{State: outcome.State, RetirementRequired: outcome.RetirementRequired})
 			return nil
 		})
 	}

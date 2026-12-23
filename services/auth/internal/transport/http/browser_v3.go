@@ -126,7 +126,7 @@ func (h *browserV3Cookies) recoverExpiredProof(w http.ResponseWriter, r *http.Re
 			return application.ErrBrowserV3Inactive
 		}
 		name := fields["cookie_name"]
-		if !validBrowserV3ProofName(name) || jar.contains(name) {
+		if !application.ValidBrowserV3ProofName(name) || jar.contains(name) {
 			return application.ErrBrowserCookieReservation
 		}
 		if err := recovery.RecoverExpiredBrowserV3Proof(r.Context(), scope, name, jar.snapshot); err != nil {
@@ -535,7 +535,7 @@ func (h *browserV3Cookies) retire(w http.ResponseWriter, r *http.Request, fields
 func (h *browserV3Cookies) confirmRetirement(w http.ResponseWriter, r *http.Request, fields map[string]string, jar browserV3CookieJar) {
 	withBrowserV3Scope(w, r, fields, jar, func(scope application.BrowserCookieScope) error {
 		name := fields["cookie_name"]
-		if !validBrowserV3ProofName(name) {
+		if !application.ValidBrowserV3ProofName(name) {
 			return application.ErrInvalidInput
 		}
 		receipt := browserV3ReceiptName(scope.ID.String(), name)
