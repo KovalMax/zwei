@@ -1,7 +1,9 @@
 import {ChangeDetectorRef, Component, HostListener, OnDestroy, OnInit, ViewChild} from '@angular/core';
 import {MatMenuTrigger} from '@angular/material/menu';
+import {AccountActions} from '../account-actions.service';
+import {HostService} from '../../auth/host.service';
 import {AuthService, LogoutCookieUnclearedError} from '../../auth/auth.service';
-import {Router} from '@angular/router';
+import {NavigationEnd, Router} from '@angular/router';
 import {catchError, EMPTY, Subscription, switchMap} from 'rxjs';
 import {Profile} from '../../auth/profile.model';
 import {PwaService} from '../../pwa/pwa.service';
@@ -18,20 +20,26 @@ export class HeaderComponent implements OnInit, OnDestroy {
     @ViewChild(MatMenuTrigger) private accountMenuTrigger?: MatMenuTrigger;
     public isAuthenticated = false;
     public profile?: Profile;
-    public isDarkTheme = true;
+    public get isDarkTheme(): boolean { return this.actions.isDark(); }
     public logoutError = false;
     public logoutCookieUncleared = false;
     public logoutLockUnavailable = false;
     public readonly lockRecovery = AUTH_LOCK_RECOVERY;
     private readonly subscriptions = new Subscription();
-    private readonly themeKey = 'zwei_theme';
 
-    constructor(private authService: AuthService, private router: Router, private changeDetector: ChangeDetectorRef, public readonly pwa: PwaService, private readonly push: PushEnrollmentService) {
+    constructor(private authService: AuthService, private router: Router, private changeDetector: ChangeDetectorRef, public readonly pwa: PwaService, private readonly push: PushEnrollmentService, private readonly actions: AccountActions, private readonly host: HostService) {
+    }
+
+    public get workspace(): boolean {
+        const path = this.router.url?.split(/[?#]/)[0];
+        return !this.host.isAdminHost() && (path === '/home' || path === '/profile');
     }
 
     public ngOnInit(): void {
-        this.isDarkTheme = window.localStorage.getItem(this.themeKey) !== 'light';
-        this.applyTheme();
+        this.subscriptions.add(this.router.events.subscribe(event => {
+            if (event instanceof NavigationEnd) this.changeDetector.markForCheck();
+        }));
+        this.subscriptions.add(this.actions.signOutRequested.subscribe(() => this.onLogout()));
         this.subscriptions.add(this.authService.token.pipe(switchMap(token => {
             this.profile = undefined;
             this.isAuthenticated = !!token;
@@ -76,12 +84,11 @@ export class HeaderComponent implements OnInit, OnDestroy {
     public get logoutLabel(): string { return 'Sign out all sessions'; }
 
     public toggleTheme(): void {
-        this.isDarkTheme = !this.isDarkTheme;
-        window.localStorage.setItem(this.themeKey, this.isDarkTheme ? 'dark' : 'light');
-        this.applyTheme();
+        this.actions.setDark(!this.isDarkTheme);
     }
 
     public applyAccountMenuTheme(): void {
+        if (this.workspace) return;
         const panel = document.querySelector<HTMLElement>('.cdk-overlay-container .mat-mdc-menu-panel');
         if (!panel) return;
         this.accountMenuTrigger?.updatePosition();
@@ -106,10 +113,4 @@ export class HeaderComponent implements OnInit, OnDestroy {
         void this.pwa.refreshApp();
     }
 
-    private applyTheme(): void {
-        document.documentElement.classList.toggle('dark-theme', this.isDarkTheme);
-        document.documentElement.classList.toggle('light-theme', !this.isDarkTheme);
-        document.body.classList.toggle('dark-theme', this.isDarkTheme);
-        document.body.classList.toggle('light-theme', !this.isDarkTheme);
-    }
 }

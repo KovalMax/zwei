@@ -1,3 +1,4 @@
+import {workspaceProfile} from './workspace-actions';
 import {APIRequestContext, BrowserContext, expect, Page, Request, Response, test} from '@playwright/test';
 import {Client} from 'pg';
 import {fixtureDatabaseConfig} from './legacy-message-fixture';
@@ -75,10 +76,14 @@ async function completeSignOut(page: Page): Promise<void> {
   let wireOutcome: string;
   try {
     const menuStartedAt = performance.now();
-    try { await page.getByRole('button', {name: 'Account menu'}).click({timeout: remaining()}); }
-    catch { throw new Error(`${operation} could not click Account menu after ${elapsed(menuStartedAt)}`); }
+    const confirmation = page.getByRole('dialog', {name: 'Sign out all sessions?'});
+    try {
+      await workspaceProfile(page).click({timeout: remaining()});
+      await page.getByRole('button', {name: 'Sign out all sessions', exact: true}).click({timeout: remaining()});
+      await expect(confirmation.getByRole('button', {name: 'Cancel'})).toBeFocused({timeout: remaining()});
+    } catch { throw new Error(`${operation} could not open sign-out confirmation after ${elapsed(menuStartedAt)}`); }
     const clickStartedAt = performance.now();
-    try { await page.getByRole('menuitem', {name: 'Sign out'}).click({timeout: remaining()}); }
+    try { await confirmation.getByRole('button', {name: 'Sign out all sessions'}).click({timeout: remaining()}); }
     catch { throw new Error(`${operation} could not click Sign out after ${elapsed(clickStartedAt)}`); }
 
     const result = await Promise.race([
@@ -470,6 +475,10 @@ test('recipient-wide OTP delivery and proof-valid attempt cooldown preserves pas
       }
     }
     const last = attempts[2];
+    // The remaining challenges have consumed the delivery budget. Release
+    // their idle renderers before exercising navigation in the third tab.
+    await Promise.all(attempts.slice(3).map(attempt => attempt.page.close()));
+    await last.page.bringToFront();
     await last.page.getByLabel('Sign-in code').fill(last.code);
     const saturated = last.page.waitForResponse(item => item.url().endsWith('/api/auth/v3/login/code/verify'));
     await last.page.getByRole('button', {name: 'Sign in', exact: true}).click();

@@ -1,6 +1,8 @@
-import {ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Inject, Input, OnInit, Optional, Output} from '@angular/core';
+import {ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Inject, Input, OnInit, Optional, Output, signal, ViewChild} from '@angular/core';
 import {CommonModule} from '@angular/common';
-import {RouterLink} from '@angular/router';
+import {Router, RouterLink} from '@angular/router';
+import {WorkspaceNavigationComponent, WorkspaceSection} from '../home/workspace-navigation.component';
+import {PwaService} from '../pwa/pwa.service';
 import {MatTooltipModule} from '@angular/material/tooltip';
 import {SharedModule} from '../shared/shared.module';
 import {AuthService} from '../auth/auth.service';
@@ -10,17 +12,29 @@ import {AlertMode, BrowserNotificationService} from '../notifications/notificati
 import {firstValueFrom} from 'rxjs';
 import {PushEnrollmentService} from '../pwa/push-enrollment.service';
 import {BrowserSettingsComponent} from './browser-settings.component';
+import {AvatarComponent} from '../shared/avatar.component';
+import {AccountActions} from '../navigation/account-actions.service';
 
 @Component({
     standalone: true,
-    imports: [CommonModule, RouterLink, MatTooltipModule, SharedModule, BrowserSettingsComponent],
+    imports: [CommonModule, RouterLink, MatTooltipModule, SharedModule, BrowserSettingsComponent, AvatarComponent, WorkspaceNavigationComponent],
     changeDetection: ChangeDetectionStrategy.OnPush,
     selector: 'app-profile',
     templateUrl: './profile.component.html',
     styleUrls: ['./profile.component.css']
 })
 export class ProfileComponent implements OnInit {
+    private readonly browserSettings = signal<BrowserSettingsComponent | undefined>(undefined);
+    @ViewChild(BrowserSettingsComponent)
+    protected set settings(value: BrowserSettingsComponent | undefined) { this.browserSettings.set(value); }
+    protected get settings(): BrowserSettingsComponent | undefined { return this.browserSettings(); }
+    protected editIdentity(status = false): void {
+        this.settings?.editIdentity(status);
+    }
+    protected readonly tabs = ['Account', 'Alerts', 'Calls'] as const;
+    protected tab: typeof this.tabs[number] = 'Account';
     @Input() public embedded = false;
+    @Input() public active = true;
     @Output() public readonly back = new EventEmitter<void>();
     @Output() public readonly profileChanged = new EventEmitter<Profile>();
     public profile?: Profile;
@@ -43,9 +57,24 @@ export class ProfileComponent implements OnInit {
     public readonly backRoute: string;
     public readonly backLabel: string;
 
-    constructor(private authService: AuthService, private changeDetector: ChangeDetectorRef, host: HostService, public readonly notifications: BrowserNotificationService, @Optional() @Inject(PushEnrollmentService) public readonly push?: PushEnrollmentService) {
+    constructor(private authService: AuthService, private changeDetector: ChangeDetectorRef, host: HostService,
+                public readonly notifications: BrowserNotificationService,
+                @Optional() @Inject(PushEnrollmentService) public readonly push?: PushEnrollmentService,
+                @Inject(AccountActions) protected readonly actions?: AccountActions,
+                @Optional() @Inject(Router) private readonly router?: Router,
+                @Optional() @Inject(PwaService) protected readonly pwa?: PwaService) {
         this.backRoute = host.isAdminHost() ? '/admin' : '/home';
         this.backLabel = host.isAdminHost() ? 'Back to KYC admin' : 'Back to chats';
+    }
+
+    protected navigateWorkspace(section: WorkspaceSection): void {
+        if (section === 'me') return;
+        void this.router?.navigate(['/home'], {fragment: section === 'chats' ? undefined : section});
+    }
+
+    protected async install(): Promise<void> {
+        await this.pwa?.install();
+        this.changeDetector.markForCheck();
     }
 
     public async enablePush(): Promise<void> {

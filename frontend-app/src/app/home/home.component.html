@@ -1,3 +1,30 @@
+<dialog #startSheet class="start-sheet" aria-labelledby="start-heading">
+    <header>
+        <h2 id="start-heading">Start a conversation</h2>
+        <button type="button" aria-label="Close" (click)="startSheet.close()">×</button>
+    </header>
+    <button class="start-group" type="button" [disabled]="contactPending" (click)="openGroupCreation()">
+        <zwei-icon name="people_outline"></zwei-icon> New group
+    </button>
+    @if (startSheet.open) {
+        @if (contactError) { <p role="alert">Could not open this chat. Try again.</p> }
+        @if (organization?.failed()) {
+            <button type="button" (click)="organization?.reload()">Retry loading contacts</button>
+        } @else if (!organization?.ready()) {
+            <p class="compact-loading" role="status"><app-loading-spinner aria-hidden="true"></app-loading-spinner> Loading contacts…</p>
+        } @else {
+            <div class="start-contacts">
+                @for (person of availableContacts; track person.id) {
+                    <button type="button" [disabled]="contactPending" [attr.aria-label]="'Message ' + person.display_name"
+                            (click)="startConversation(person)">
+                        <app-avatar aria-hidden="true" [id]="person.id" [initials]="person.display_name.slice(0, 2)"></app-avatar>
+                        <span>{{ person.display_name }}</span><zwei-icon name="chat_outline"></zwei-icon>
+                    </button>
+                } @empty { <p>Search People to start a direct chat.</p> }
+            </div>
+        }
+    }
+</dialog>
 <dialog #editDialog class="receipt-dialog" aria-labelledby="change-heading" (cancel)="changes?.close()">
     @if (changes && changes.target(); as target) {
         <form (ngSubmit)="changes.save()">
@@ -34,29 +61,42 @@
                 </li>
             } @empty { <li>No other current members can see this message.</li> }
         </ul>
-    } @else { <p role="status"><app-loading-spinner></app-loading-spinner> Loading receipts…</p> }
+    } @else { <p class="compact-loading" role="status"><app-loading-spinner aria-hidden="true"></app-loading-spinner> Loading receipts…</p> }
 </dialog>
-<section class="workspace" [class.video-stage]="videoStage" [class.stage-messages]="showingStageMessages" [class.inbox-collapsed]="videoStage && inboxCollapsed" [class.conversation-open]="selectedConversation || isCreatingGroup || (groupRefreshStatusVisible() && showDepartedGroupStatus)" aria-label="Chat workspace">
-    <app-workspace-navigation [section]="section" [pending]="callHistory?.pending() ?? 0" [minimized]="isCallMinimized() || !!(groupCall?.isOngoing && groupCallMinimized)"
+<section class="workspace" [class.video-stage]="videoStage" [class.stage-messages]="showingStageMessages" [class.inbox-collapsed]="videoStage && inboxCollapsed" [class.conversation-open]="!hubOpen && (selectedConversation || isCreatingGroup || (groupRefreshStatusVisible() && showDepartedGroupStatus))" aria-label="Chat workspace">
+    <app-workspace-navigation [profile]="profile" [section]="section" [pending]="callHistory?.pending() ?? 0" [minimized]="isCallMinimized() || !!(groupCall?.isOngoing && groupCallMinimized)"
         (navigate)="changeSection($event)" (resume)="isCallMinimized() ? restoreCall() : restoreGroupCall()"></app-workspace-navigation>
-    <aside class="conversation-rail" [attr.data-section]="section">
+    <aside class="conversation-rail" [attr.data-section]="section"
+        [class.hub]="hubOpen">
         <div class="rail-heading" *ngIf="section !== 'me'">
             <h1 aria-live="polite">{{ section === 'calls' ? 'Calls' : section === 'people' ? 'People' : archiveMode === 'active' ? 'Chats' : 'Archived' }}</h1>
-            <button *ngIf="section !== 'calls'" type="button" class="new-group-button" (click)="openGroupCreation()" aria-label="Create group">New group</button>
+            <button *ngIf="section === 'chats' && !searchQuery.trim()" class="pull-refresh-control" type="button"
+                [disabled]="pullRefreshing || groupSnapshotLoading" (click)="refreshChats()" [attr.aria-label]="pullRefreshing ? 'Refreshing chats…' : 'Refresh chats'" title="Refresh chats">
+                <zwei-icon name="sync"></zwei-icon>
+            </button>
+            <button *ngIf="section !== 'calls' && !narrowStage" type="button" class="new-group-button" (click)="openStartSheet()" aria-label="Start a conversation" title="Start a conversation"><zwei-icon name="compose"></zwei-icon></button>
         </div>
         <app-notice *ngIf="departedGroupRefreshFailed && !showDepartedGroupStatus" kind="error" [message]="(groupMembershipRefreshError || 'Could not refresh group membership.') + ' The group is hidden until access is verified.'" actionLabel="Refresh chats" (action)="refreshChats()"></app-notice>
         <app-minimized-call-banner *ngIf="isCallMinimized() && !selectedConversation" variant="rail" [title]="'Call with ' + callDisplayName()" [detail]="callDurationLabel()" [restoreLabel]="'Return to call with ' + callDisplayName()" [endLabel]="'End ongoing call'" [supportReference]="call.state.supportRef || ''" [sharing]="!!(call.state.screenShareStream || call.state.remoteScreenStream)" [cameraOn]="!!call.state.cameraStream" (restore)="restoreCall()" (end)="call.end()"></app-minimized-call-banner>
         <app-minimized-call-banner *ngIf="groupCall?.isOngoing && groupCallMinimized && !selectedConversation" variant="rail" [title]="groupCallProfile().name" [detail]="groupCall.state.statusLabel" restoreLabel="Return to group call" [canEnd]="groupCall.state.phase === 'active'" endLabel="End group call for everyone" endText="End call" [supportReference]="groupCall.state.supportRef || ''" [sharing]="groupCall.state.sharing" [cameraOn]="!!groupCall.state.cameraStream" (restore)="restoreGroupCall()" (end)="onGroupCallSurfaceIntent({type: 'end'})"></app-minimized-call-banner>
-        <ng-container *ngIf="groupCall && !selectedConversation">
+        @if (hubOpen && (call.state.phase === 'ended' || call.state.phase === 'error')) {
+            <app-call-terminal-notice [message]="directCallProfile().status" [error]="!!call.state.errorLabel" [supportRef]="call.state.supportRef"></app-call-terminal-notice>
+        }
+        <ng-container *ngIf="groupCall && (!selectedConversation || hubOpen)">
             <ng-container *ngIf="groupCall.state$ | async as groupCallState">
                 <app-call-terminal-notice *ngIf="showGroupCallTerminalNotice(groupCallState)" [message]="groupCallState.statusLabel" [error]="!!groupCallState.errorLabel" [group]="true" [supportRef]="groupCallState.supportRef"></app-call-terminal-notice>
             </ng-container>
         </ng-container>
 
-        <app-profile *ngIf="profileOpened" [hidden]="section !== 'me'" [embedded]="true"
+        <app-profile *ngIf="profileOpened" [hidden]="section !== 'me'" [active]="section === 'me'" [embedded]="true"
             (back)="changeSection('chats')" (profileChanged)="profile = $event"></app-profile>
         @if (section === 'calls' && callHistory) {
             @let recent = callHistory.recent;
+            <div class="chat-filters" role="group" aria-label="Filter calls">
+                @for (filter of callFilters; track filter) {
+                    <button type="button" [attr.aria-pressed]="filter === callFilter" (click)="callFilter = filter">{{ filter }}</button>
+                }
+            </div>
             <section class="past-calls" aria-label="Recent calls">
                 @if (recent.failed()) {
                     <app-notice kind="error" message="Could not load calls." actionLabel="Retry" (action)="recent.load()"></app-notice>
@@ -67,7 +107,7 @@
                 @if (recent.ackFailed()) {
                     <app-notice kind="error" message="Could not clear missed calls." actionLabel="Retry" (action)="callHistory.retryAcknowledgement(recent)"></app-notice>
                 }
-                @for (row of recent.items(); track row.id) {
+                @for (row of filteredCalls(recent.items()); track row.id) {
                     <article class="past-call" [class.missed]="row.missed">
                         <button type="button" class="past-detail" (click)="openPastCall(row)">
                             <strong>{{ row.name }}</strong>
@@ -79,9 +119,9 @@
                     </article>
                 } @empty {
                     @if (recent.loading()) {
-                        <p role="status"><app-loading-spinner></app-loading-spinner> Loading calls…</p>
+                        <p class="compact-loading" role="status"><app-loading-spinner aria-hidden="true"></app-loading-spinner> Loading calls…</p>
                     } @else if (!recent.failed()) {
-                        <p class="past-empty"><zwei-icon name="call"></zwei-icon>No calls yet</p>
+                        <p class="past-empty"><zwei-icon name="call"></zwei-icon>{{ callFilter === 'All' ? 'No calls yet' : 'No matching calls in this list.' }}</p>
                     }
                 }
                 @if (recent.next()) {
@@ -89,6 +129,7 @@
                 }
             </section>
         } @else if (section !== 'me') {
+        <div class="discovery-row">
         <mat-form-field class="search-field" appearance="outline">
             <mat-label>{{ section === 'chats' ? 'Search chats and people' : 'Search people' }}</mat-label>
             <zwei-icon matPrefix name="search"></zwei-icon>
@@ -96,6 +137,10 @@
                 (compositionstart)="beginSearchComposition()" (compositionend)="commitSearch(discovery.value)"
                 (input)="onSearchInput($event, discovery.value)">
         </mat-form-field>
+        @if (narrowStage) {
+            <button type="button" class="new-group-button" (click)="openStartSheet()" aria-label="Start a conversation" title="Start a conversation"><zwei-icon name="compose"></zwei-icon></button>
+        }
+        </div>
         <p class="group-search-status" role="status" aria-live="polite" *ngIf="searchState === 'loading'">Searching people…</p>
         <p class="group-search-status" role="status" aria-live="polite" *ngIf="searchState === 'results'">{{ searchResults.length }} {{ searchResults.length === 1 ? 'person' : 'people' }} found.</p>
         <p class="group-search-status" role="status" aria-live="polite" *ngIf="searchState === 'empty'">No people found. Try another name or email.</p>
@@ -127,7 +172,7 @@
         @if (section === 'people' && !searchComposing && !searchQuery.trim() && organization) {
             <section class="recent-people" aria-label="Contacts">
                 @if (!organization.ready() && !organization.failed()) {
-                    <p role="status"><app-loading-spinner></app-loading-spinner> Loading contacts…</p>
+                    <p class="compact-loading" role="status"><app-loading-spinner aria-hidden="true"></app-loading-spinner> Loading contacts…</p>
                 }
                 @let recent = recentContacts((conversations | async) ?? []);
                 @for (list of [{title:'Favorites', people:organization.favorites()}, {title:'Recent', people:recent}, {title:'All contacts', people:organization.contacts()}]; track list.title) {
@@ -160,7 +205,6 @@
         @if (section === 'chats') {
         <app-notice *ngIf="archiveActionError" kind="error" [message]="archiveActionError"></app-notice>
         <div class="people-list" [class.has-conversations]="items.length > 0" *ngIf="!searchComposing && !conversationsError && (conversations | async) as items" [zweiPullToRefresh]="!searchQuery.trim()" [pullToRefreshBusy]="pullRefreshing || groupSnapshotLoading || isLoading" (pullToRefresh)="refreshChats()">
-            <button *ngIf="!searchQuery.trim()" class="pull-refresh-control" type="button" [disabled]="pullRefreshing || groupSnapshotLoading" (click)="refreshChats()">{{ pullRefreshing ? 'Refreshing chats…' : 'Refresh chats' }}</button>
             <app-notice *ngIf="pullRefreshError" kind="error" message="Could not refresh chats. Your current list is unchanged." actionLabel="Retry" (action)="refreshChats()"></app-notice>
             @let rail = railItems(items);
             @if (searchQuery.trim()) {
@@ -179,15 +223,23 @@
                 </div>
             }
             @for (conversation of rail.rows; track conversation.id; let i = $index) {
-            @if (rail.count && (i === 0 || i === rail.count)) { <h2 class="rail-section">{{ i === 0 ? 'Pinned' : 'Recent' }}</h2> }
+            @if (!searchQuery.trim() && archiveMode === 'active' && (i === 0 || i === rail.count)) {
+                <h2 class="rail-section">{{ i === 0 && rail.count ? 'Pinned' : 'Recent' }}</h2>
+            }
             <div class="conversation-row">
             <button class="person-option" type="button" [attr.data-conversation-id]="conversation.id" [class.selected]="selectedConversation?.id === conversation.id" [attr.aria-label]="conversationName(conversation)" (click)="selectConversation(conversation)">
                 <span class="person-avatar" aria-hidden="true">
                     @if (conversation.kind === 'group' && conversation.accessNeedsVerification) { ? }
                     @else { <app-avatar [id]="conversation.kind === 'group' ? conversation.id : conversation.otherUserId" [group]="conversation.kind === 'group'" [initials]="initials(conversation)"></app-avatar> }
                 </span>
-                <span class="conversation-copy"><strong>{{ conversationName(conversation) }}</strong><small>{{ conversationSubtitle(conversation) }}</small></span><span class="conversation-time" *ngIf="conversation.kind !== 'group' || !conversation.accessNeedsVerification">{{ conversationTime(conversation) }}</span><span class="unread-count" *ngIf="(conversation.kind !== 'group' || !conversation.accessNeedsVerification) && conversation.unreadCount" [attr.aria-label]="conversation.unreadCount + ' unread messages'">{{ conversation.unreadCount }}</span>
+                <span class="conversation-copy"><strong>{{ conversationName(conversation) }}</strong>
+                    @if (conversation.id === selectedConversation?.id) {
+                        @let preview = conversationSubtitle(conversation);
+                        <small [attr.data-preview]="preview" [attr.aria-label]="preview"></small>
+                    } @else { <small>{{ conversationSubtitle(conversation) }}</small> }
+                </span><span class="conversation-time" *ngIf="conversation.kind !== 'group' || !conversation.accessNeedsVerification">{{ conversationTime(conversation) }}</span><span class="unread-count" *ngIf="(conversation.kind !== 'group' || !conversation.accessNeedsVerification) && conversation.unreadCount" [attr.aria-label]="conversation.unreadCount + ' unread messages'">{{ conversation.unreadCount }}</span>
             </button>
+            <button #rowActions type="button" class="row-actions" (click)="rowActions.focus()" [attr.aria-label]="'Actions for ' + conversationName(conversation)">•••</button>
             <button #archiveActionTooltipRef="matTooltip" class="archive-chat-button" type="button" [attr.aria-disabled]="archiveActionsPending.has(conversation.id) ? 'true' : null" [attr.aria-label]="archiveActionLabel(conversation)" [attr.aria-busy]="archiveActionsPending.has(conversation.id) ? 'true' : null" [matTooltip]="archiveActionTooltip(conversation)" matTooltipClass="archive-chat-action-tooltip" [matTooltipDisabled]="archiveActionsPending.size > 0" matTooltipPosition="above" (click)="toggleArchive(conversation)"><zwei-icon [name]="archiveActionIcon(conversation)"></zwei-icon></button>
             @if (archiveMode === 'active' && organization && !(conversation.kind === 'group' && conversation.accessNeedsVerification)) {
                 @let pinned = organization.pins().has(conversation.id);
@@ -212,7 +264,7 @@
         <div class="empty-rail" *ngIf="isLoading" role="status" aria-live="polite"><app-loading-spinner aria-hidden="true"></app-loading-spinner><span>Loading {{ archiveMode === 'active' ? 'conversations' : 'archived chats' }}…</span></div>
         <app-notice *ngIf="conversationsError" class="conversation-list-error" kind="error" [message]="'Could not load ' + (archiveMode === 'active' ? 'chats' : 'archived chats') + '.'" actionLabel="Retry" (action)="retryConversationList()"></app-notice>
         <button #archiveModeControl class="archive-navigation" type="button" (click)="setArchiveMode(archiveMode === 'active' ? 'archived' : 'active')">
-            <zwei-icon [name]="archiveMode === 'active' ? 'archive' : 'arrow_back'"></zwei-icon>
+            <zwei-icon [name]="archiveMode === 'active' ? 'archive_outline' : 'arrow_back'"></zwei-icon>
             {{ archiveMode === 'active' ? 'Archived' : 'All chats' }}
         </button>
         }
@@ -220,7 +272,7 @@
 
     <main class="chat-panel" [class.typing-stage]="compactStage" [style.height.px]="compactStage ? keyboardHeight : null"
         [style.top.px]="compactStage ? keyboardTop : null"
-        [zweiSwipeBack]="!!selectedConversation && !isCreatingGroup && !showGroupManager && !showGroupPresence && !emojiPickerOpen && !giphyPickerOpen && !shouldRenderDirectCallSurface(call.state.phase) && !groupCall?.isOngoing && groupCall?.state.phase !== 'requesting'" (swipeBack)="closeConversation()">
+        [zweiSwipeBack]="!!selectedConversation && !isCreatingGroup && !showGroupManager && !showGroupPresence && !formatPickerOpen && !emojiPickerOpen && !giphyPickerOpen && !shouldRenderDirectCallSurface(call.state.phase) && !groupCall?.isOngoing && groupCall?.state.phase !== 'requesting'" (swipeBack)="closeConversation()">
         <header class="chat-header" *ngIf="!isCreatingGroup && !videoStage">
             <div class="chat-identity">
                 <button class="back-button" mat-icon-button aria-label="Back to chats" (click)="closeConversation()"><zwei-icon name="arrow_back"></zwei-icon></button>
@@ -231,14 +283,20 @@
                 } @else {
                     <div class="hero-avatar"><app-avatar [id]="groupSelected?.id" [group]="true" [initials]="headerInitials()"></app-avatar></div>
                 }
-                <div><span class="group-title-row"><h2>{{ headerDisplayName() }}</h2><button #groupManagerTrigger class="group-manage-trigger" *ngIf="selectedConversation?.kind === 'group' && !selectedConversation.accessNeedsVerification && canManageGroup()" type="button" [attr.aria-label]="showGroupManager ? 'Close group settings' : 'Manage group'" [attr.aria-expanded]="showGroupManager" aria-controls="group-settings-panel" (click)="toggleGroupManager()"><zwei-icon name="edit"></zwei-icon></button></span><button #groupPresenceTrigger *ngIf="selectedConversation?.kind === 'group' && !selectedConversation.accessNeedsVerification; else staticPresence" type="button" class="chat-presence group-presence-trigger" [class.connecting]="!socketReady || !presenceReady" [class.offline]="isSelectedPresenceNeutral()" [attr.aria-expanded]="showGroupPresence" aria-controls="group-presence-panel" aria-label="Show group member online status" (click)="toggleGroupPresence()">{{ peerPresenceLabel() }}</button><ng-template #staticPresence><span class="chat-presence" [class.connecting]="!socketReady || !presenceReady" [class.offline]="isSelectedPresenceNeutral()" role="status" aria-live="polite">{{ peerPresenceLabel() }}</span></ng-template><span class="typing-indicator" *ngIf="typingIndicatorText() as typingText">{{ typingText }}</span></div>
+                <div><span class="group-title-row"><h2>
+                    @if (selectedConversation?.kind === 'group' && !selectedConversation.accessNeedsVerification) {
+                        <button #memberTitle type="button" class="member-title" aria-controls="group-presence-panel"
+                                [attr.aria-label]="'Members of ' + headerDisplayName()"
+                                [attr.aria-expanded]="showGroupPresence" (click)="toggleGroupPresence(memberTitle)">{{ headerDisplayName() }}</button>
+                    } @else { {{ headerDisplayName() }} }
+                </h2><button #groupManagerTrigger class="group-manage-trigger" *ngIf="selectedConversation?.kind === 'group' && !selectedConversation.accessNeedsVerification && canManageGroup()" type="button" [attr.aria-label]="showGroupManager ? 'Close group settings' : 'Manage group'" [attr.aria-expanded]="showGroupManager" aria-controls="group-settings-panel" (click)="toggleGroupManager()"><zwei-icon name="edit"></zwei-icon></button></span><button #groupPresenceTrigger *ngIf="selectedConversation?.kind === 'group' && !selectedConversation.accessNeedsVerification; else staticPresence" type="button" class="chat-presence group-presence-trigger" [class.connecting]="!socketReady || !presenceReady" [class.offline]="isSelectedPresenceNeutral()" [attr.aria-expanded]="showGroupPresence" aria-controls="group-presence-panel" aria-label="Show group member online status" (click)="toggleGroupPresence(groupPresenceTrigger)"><zwei-icon name="people_outline"></zwei-icon>{{ peerPresenceLabel() }}</button><ng-template #staticPresence><span class="chat-presence" [class.connecting]="!socketReady || !presenceReady" [class.offline]="isSelectedPresenceNeutral()" role="status" aria-live="polite">{{ peerPresenceLabel() }}</span></ng-template><span class="typing-indicator" *ngIf="typingIndicatorText() as typingText">{{ typingText }}</span></div>
             </div>
             <button class="call-button video-entry" *ngIf="selectedConversation as chat" mat-icon-button type="button"
                 [attr.aria-label]="chat.kind === 'group' ? 'Start group video call' : 'Start video call'"
                 [disabled]="callEntryDisabled || (chat.kind === 'group' && chat.accessNeedsVerification)"
-                (click)="chat.kind === 'group' ? startGroupCall(true) : startCall(true)"><zwei-icon name="videocam"></zwei-icon></button>
-            <button class="call-button" *ngIf="selectedConversation?.kind === 'direct'" mat-icon-button type="button" aria-label="Start audio call" (click)="startCall()" [disabled]="callEntryDisabled"><zwei-icon name="call"></zwei-icon></button>
-            <button class="call-button" *ngIf="selectedConversation?.kind === 'group' && !selectedConversation.accessNeedsVerification" mat-icon-button type="button" aria-label="Join or start group audio call" (click)="startGroupCall()" [disabled]="callEntryDisabled"><zwei-icon name="group"></zwei-icon></button>
+                (click)="chat.kind === 'group' ? startGroupCall(true) : startCall(true)"><zwei-icon name="video_outline"></zwei-icon></button>
+            <button class="call-button" *ngIf="selectedConversation?.kind === 'direct'" mat-icon-button type="button" aria-label="Start audio call" (click)="startCall()" [disabled]="callEntryDisabled"><zwei-icon name="phone_outline"></zwei-icon></button>
+            <button class="call-button" *ngIf="selectedConversation?.kind === 'group' && !selectedConversation.accessNeedsVerification" mat-icon-button type="button" aria-label="Join or start group audio call" (click)="startGroupCall()" [disabled]="callEntryDisabled"><zwei-icon name="phone_outline"></zwei-icon></button>
         </header>
         @if (contactOpen && selectedConversation?.kind === 'direct' && !callEntryDisabled) {
             <section class="group-presence-panel" aria-label="Contact details">
@@ -253,22 +311,35 @@
             </div>
             <ul class="group-presence-list" aria-label="Group members">
                 <li *ngFor="let member of groupPresenceMembers(); trackBy: trackGroupMember">
+                    <app-avatar [id]="member.userId" [initials]="member.displayName.slice(0, 1)"></app-avatar>
                     <span class="group-presence-dot" [class.online]="isGroupMemberOnline(member)" aria-hidden="true"></span>
                     <details class="group-presence-name" #memberDetails (toggle)="memberDetails.open">
                         <summary>{{ member.displayName }}</summary>
                         @if (memberDetails.open) {
+                            <small>{{ member.role }}</small>
+                            @if (directForMember(member); as direct) {
+                                <button type="button" (click)="selectConversation(direct)">Message</button>
+                            }
                             <app-avatar class="edit" [id]="member.userId" [initials]="member.displayName.slice(0, 1)" [showBio]="true"></app-avatar>
                         }
                     </details>
                     <small class="group-presence-state" [class.online]="isGroupMemberOnline(member)">{{ !presenceReady ? 'Checking…' : (isGroupMemberOnline(member) ? availabilityLabel(member.userId) : 'Offline') }}</small>
                 </li>
             </ul>
+            <div class="group-presence-heading" *ngIf="currentRole()">
+                <button type="button" *ngIf="canManageGroup()" (click)="toggleGroupManager()">Manage group</button>
+                <button type="button" *ngIf="currentRole() !== 'owner'" [disabled]="groupLoading" (click)="leaveGroup()">Leave group</button>
+            </div>
         </section>
         <app-minimized-call-banner *ngIf="isCallMinimized() && selectedConversation" variant="chat" [title]="'Call with ' + callDisplayName()" [detail]="callDurationLabel()" [restoreLabel]="'Return to call with ' + callDisplayName()" [endLabel]="'End ongoing call'" [supportReference]="call.state.supportRef || ''" [sharing]="!!(call.state.screenShareStream || call.state.remoteScreenStream)" [cameraOn]="!!call.state.cameraStream" (restore)="restoreCall()" (end)="call.end()"></app-minimized-call-banner>
         <p class="group-settings-loading group-access-status" *ngIf="departedGroupRefreshPending && showDepartedGroupStatus" role="status">Checking group access… Private content is hidden until access is verified.</p>
         <app-notice *ngIf="departedGroupRefreshFailed && showDepartedGroupStatus" kind="error" [message]="(groupMembershipRefreshError || 'Could not refresh group membership.') + ' The group is hidden until access is verified.'" actionLabel="Refresh chats" (action)="refreshChats()"></app-notice>
         <app-notice *ngIf="groupMembershipRefreshError && groupMembershipRefreshErrorConversationID === selectedConversation?.id && selectedConversation?.kind === 'group'" kind="error" [message]="groupMembershipRefreshError" actionLabel="Refresh chats" (action)="refreshChats()"></app-notice>
-        <section #groupManagerPanel class="group-manager" *ngIf="showGroupManager && groupSelected as group" aria-label="Group settings" (scroll)="dismissGroupMemberTooltips()">
+        @if (showGroupManager && groupSelected) {
+            <div class="settings-backdrop" aria-hidden="true" (click)="toggleGroupManager()"></div>
+        }
+        <section #groupManagerPanel class="group-manager" *ngIf="showGroupManager && groupSelected as group" aria-label="Group settings"
+                 cdkTrapFocus [cdkTrapFocusAutoCapture]="true" (scroll)="dismissGroupMemberTooltips()">
             <div class="group-manager-heading"><div><span class="eyebrow">Group settings</span><strong>{{ group.name }}</strong></div><button type="button" aria-label="Close group settings" (click)="toggleGroupManager()">Close</button></div>
             <div class="group-settings-panel" *ngIf="showGroupManager" id="group-settings-panel" [attr.aria-busy]="groupLoading" (scroll)="dismissGroupMemberTooltips()">
                 @if (currentRole() === 'owner') {
@@ -288,6 +359,11 @@
                 <button type="button" class="inbox-toggle" (click)="inboxCollapsed = !inboxCollapsed"
                     [attr.aria-expanded]="!inboxCollapsed">{{ inboxCollapsed ? 'Show chats' : 'Hide chats' }}</button>
                 <strong>{{ headerDisplayName() }}</strong>
+                @if (narrowStage && !compactStage && selectedConversation?.kind === 'group') {
+                    <button type="button" class="minimize-stage" aria-label="Minimize group call" (click)="minimizeGroupCall()">
+                        <zwei-icon name="expand_more"></zwei-icon>
+                    </button>
+                }
                 @if (compactStage) {
                     @if (selectedConversation?.kind === 'group') {
                         <button type="button" (pointerdown)="$event.preventDefault()" (click)="onGroupCallAction('mute')">{{ groupCall?.state?.muted ? 'Unmute' : 'Mute' }}</button>
@@ -307,7 +383,7 @@
         <div class="stage-column">
         <ng-container *ngIf="groupCall">
         <ng-container *ngIf="groupCall.state$ | async as groupCallState">
-        <app-call-terminal-notice *ngIf="selectedConversation && showGroupCallTerminalNotice(groupCallState)" class="chat-terminal-notice" [message]="groupCallState.statusLabel" [error]="!!groupCallState.errorLabel" [group]="true" [supportRef]="groupCallState.supportRef"></app-call-terminal-notice>
+        <app-call-terminal-notice *ngIf="!hubOpen && selectedConversation && showGroupCallTerminalNotice(groupCallState)" class="chat-terminal-notice" [message]="groupCallState.statusLabel" [error]="!!groupCallState.errorLabel" [group]="true" [supportRef]="groupCallState.supportRef"></app-call-terminal-notice>
         <app-group-call-surface [state]="groupCallState" [minimized]="groupCallMinimized" [ongoing]="groupCall.isOngoing" [profile]="groupCallProfile()" [participants]="groupCallParticipants()" [cameras]="groupCallCameras()" [memberIDs]="groupCallMemberIDs()" [controls]="groupCallControls()" [actions]="groupCallActions()" [panelClass]="callSelectPanelClass()" (intent)="onGroupCallSurfaceIntent($event)"></app-group-call-surface>
         </ng-container>
         </ng-container>
@@ -315,7 +391,7 @@
             @if (directCallState.phase === 'incoming' && directCallState.video) {
                 <p class="camera-disclosure" role="status">Accept turns on your camera and microphone.</p>
             }
-            <app-call-terminal-notice *ngIf="directCallState.phase === 'ended' || directCallState.phase === 'error'" [message]="directCallProfile().status" [error]="!!directCallState.errorLabel" [supportRef]="directCallState.supportRef"></app-call-terminal-notice>
+            <app-call-terminal-notice *ngIf="!hubOpen && (directCallState.phase === 'ended' || directCallState.phase === 'error')" [message]="directCallProfile().status" [error]="!!directCallState.errorLabel" [supportRef]="directCallState.supportRef"></app-call-terminal-notice>
             <app-direct-call-surface
                 *ngIf="shouldRenderDirectCallSurface(directCallState.phase)"
                 class="call-panel"
@@ -338,20 +414,38 @@
             </app-direct-call-surface>
         </ng-container>
         </div>
-        <div class="call-thread">
+        <div class="call-thread" [attr.inert]="showGroupManager && groupSelected ? '' : null">
         <app-notice *ngIf="connectionState === 'failed'" kind="error" message="Live connection lost. Messages will resume when the secure connection returns." actionLabel="Retry now" (action)="retryConnection()"></app-notice>
         <app-notice *ngIf="connectionState === 'connecting' || connectionState === 'recovering'" kind="info" [message]="connectionState === 'recovering' ? 'Recovering conversations…' : 'Connecting securely…'"></app-notice>
         <p class="send-status" *ngIf="pushCallNotice" role="status" aria-live="polite">{{ pushCallNotice }}</p>
         <div class="send-status" *ngIf="sendStatus" role="status" aria-live="polite">{{ sendStatus }}</div>
         <section class="group-create-panel" *ngIf="isCreatingGroup" aria-labelledby="group-create-heading">
             <div class="group-create-card">
-                <span class="eyebrow">New group</span>
-                <h2 id="group-create-heading">Create a group</h2>
-                <p>Choose a name now. You can invite people after the group is created.</p>
+                <header class="create-heading">
+                    <button type="button" aria-label="Back to start a conversation" [disabled]="groupLoading"
+                            (click)="cancelGroupCreation(); openStartSheet()"><zwei-icon name="arrow_back"></zwei-icon></button>
+                    <h2 id="group-create-heading">New group</h2>
+                    <button type="button" aria-label="Close" [disabled]="groupLoading" (click)="cancelGroupCreation()">×</button>
+                </header>
                 <form (ngSubmit)="createGroup()">
                     <label for="group-name">Group name</label>
-                    <input id="group-name" [(ngModel)]="groupName" (ngModelChange)="clearGroupNameValidationError($event)" name="groupName" maxlength="80" placeholder="Project team" [disabled]="groupLoading" required>
-                    <p *ngIf="groupError === 'Enter a group name.'" role="alert">{{ groupError }}</p>
+                    <input id="group-name" [(ngModel)]="groupName" (ngModelChange)="clearGroupNameValidationError($event)" name="groupName" maxlength="80" placeholder="Project team" [disabled]="groupLoading" required
+                           [attr.aria-invalid]="groupError === 'Enter a group name.'"
+                           [attr.aria-describedby]="groupError === 'Enter a group name.' ? 'group-name-error' : null">
+                    <p id="group-name-error" *ngIf="groupError === 'Enter a group name.'" role="alert">{{ groupError }}</p>
+                    <fieldset class="initial-members">
+                        <legend>Members · {{ initialMembers.size + 1 }} of 16 including you</legend>
+                        @for (person of availableContacts; track person.id) {
+                            <label>
+                                <input type="checkbox" [checked]="initialMembers.has(person.id)"
+                                       [disabled]="groupLoading || (initialMembers.size >= 15 && !initialMembers.has(person.id))"
+                                       (change)="toggleInitialMember(person.id)">
+                                <span>{{ person.display_name }}</span>
+                            </label>
+                        } @empty {
+                            <p>{{ organization?.failed() ? 'Contacts unavailable. You can add members later.' : 'You can add members after creating the group.' }}</p>
+                        }
+                    </fieldset>
                     <app-notice *ngIf="groupError && groupError !== 'Enter a group name.'" kind="error" [message]="groupError"></app-notice>
                     <div class="group-create-actions">
                         <button type="button" (click)="cancelGroupCreation()" [disabled]="groupLoading">Cancel</button>
@@ -366,7 +460,7 @@
             <p>Choose a chat or search for someone to start a conversation.</p>
         </div>
         <section #messageHistory class="message-history" *ngIf="selectedConversation && !(selectedConversation.kind === 'group' && selectedConversation.accessNeedsVerification) && !isCreatingGroup" [class.call-surface-hidden]="threadHidden" aria-label="Message history" [zweiPullToRefresh]="!threadHidden" [pullToRefreshBusy]="historyPullRefreshing || isHistoryLoading" (pullToRefresh)="refreshSelectedHistory()" (scroll)="trackHistoryScroll(messageHistory)">
-            <button class="pull-refresh-control" type="button" [disabled]="historyPullRefreshing || isHistoryLoading" (click)="refreshSelectedHistory()">{{ historyPullRefreshing ? 'Refreshing messages…' : 'Refresh messages' }}</button>
+            <button class="pull-refresh-control" type="button" [disabled]="historyPullRefreshing || isHistoryLoading" (click)="refreshSelectedHistory()" [attr.aria-label]="historyPullRefreshing ? 'Refreshing messages…' : 'Refresh messages'" title="Refresh messages"><zwei-icon name="sync"></zwei-icon></button>
             <app-notice *ngIf="historyLoadError" kind="error" message="Could not load messages. Try again." actionLabel="Retry" (action)="retrySelectedHistoryLoad()"></app-notice>
             @if (changes?.failed()) { <app-notice kind="error" message="Message updates may be delayed." actionLabel="Retry" (action)="changes?.refresh()"></app-notice> }
             <app-notice *ngIf="historyPullError" kind="error" message="Could not refresh messages. Your current history is unchanged." actionLabel="Retry" (action)="refreshSelectedHistory()"></app-notice>
@@ -397,9 +491,14 @@
                 @let manageable = actionable && isOwnMessage(message) && !!changes && changes.canChange(message,'delete');
                 <article class="message-bubble" [id]="'message-' + message.id" [class.message-highlight]="highlightedMessageID === message.id" [class.message-own]="message.kind !== 'system' && isOwnMessage(message)" [class.message-system]="message.kind === 'system'" [class.message-giphy]="isGiphyMessage(message)" [class.message-pending]="message.pending"
                     #actions="messageActions" [zweiMessageActions]="actionable ? message : undefined" [attr.tabindex]="actionable ? -1 : null" (swipeReply)="startReply(message)">
+                    @if (message.kind !== 'system' && !isOwnMessage(message)) {
+                        <app-avatar class="sender-picture" aria-hidden="true" [id]="message.senderId" [initials]="senderName(message).slice(0, 1)"></app-avatar>
+                    }
+                    <div class="message-line">
                     <div class="message-heading" *ngIf="message.kind !== 'system'">
-                        <button type="button" class="reply-action" *ngIf="actionable" aria-label="Reply to message" title="Reply" (click)="startReply(message)">↩</button>
                         <span class="message-sender">{{ senderName(message) }}</span>
+                        <div class="message-tools">
+                        <button type="button" class="reply-action" *ngIf="actionable" aria-label="Reply to message" title="Reply" (click)="startReply(message)">↩</button>
                         @if (manageable && changes) {
                             <button type="button" class="copy-message" aria-label="Edit or delete message" title="Edit or delete message" (click)="changes.open(editDialog,message)"><zwei-icon name="edit"></zwei-icon></button>
                         }
@@ -407,12 +506,16 @@
                             <button class="copy-message" type="button" aria-label="Copy message" title="Copy message" (click)="canActOnMessage(message) && copyCode(message.body, 'Message')"><zwei-icon name="content_copy"></zwei-icon></button>
                             <button class="message-more" type="button" aria-label="Message actions" aria-haspopup="dialog" (click)="actions.open()">•••</button>
                         }
+                        </div>
+                    </div>
+                    <ng-container *ngTemplateOutlet="metadata"></ng-container>
                     </div>
                     @if (actionable && actions.opened()) {
                         <dialog zweiActionSheet class="receipt-dialog" [manageable]="manageable" (dismissed)="actions.close()"
                             (reply)="startReply(message)" (copyMessage)="canActOnMessage(message) && copyCode(message.body, 'Message')"
                             (manage)="canActOnMessage(message) && changes?.open(editDialog,message)"></dialog>
                     }
+                    <div class="message-content">
                     <ng-container *ngIf="!message.deletedAt && message.replyToMessageId as targetID">
                         <button type="button" class="reply-quote" *ngIf="replyQuotes.get(targetID) as quote" [disabled]="quote.state !== 'available' && quote.state !== 'error'" (click)="quote.state === 'error' ? retryReplyQuote(targetID) : jumpToReply(targetID)">
                             <strong>{{ quote.state === 'available' && quote.message ? senderName(quote.message) : 'Reply' }}</strong>
@@ -428,9 +531,11 @@
                             </ng-container>
                         </p>
                     </ng-template>
+                    </div>
+                    <ng-template #metadata>
                     <div class="message-meta">
                         @if (message.editedAt && !message.deletedAt) { <small>Edited</small> }
-                        <time [attr.datetime]="message.createdAt" [attr.title]="messageDateTimeLabel(message)">{{ messageDateLabel(message) }} · {{ message.createdAt | date:'shortTime' }}</time>
+                        <time [attr.datetime]="message.createdAt" [attr.title]="messageDateTimeLabel(message)"><span class="date-label">{{ messageDateLabel(message) }} · </span>{{ message.createdAt | date:'HH:mm' }}</time>
                         @if (isOwnMessage(message) && message.kind !== 'system' && !message.uncertain && !message.deletedAt) {
                             @let read = hasBeenRead(message);
                             @let delivered = receipts?.delivered()?.has(message.id);
@@ -450,6 +555,7 @@
                             }
                         }
                     </div>
+                    </ng-template>
                     <span class="message-pending-label" *ngIf="message.pending">Sending…</span><span class="message-pending-label" *ngIf="!message.pending && message.uncertain">Delivery uncertain</span>
                 </article>
                 }
@@ -463,22 +569,29 @@
         }
         <div class="reply-composer-preview" *ngIf="replyTarget && selectedConversation && !isCreatingGroup && !threadHidden" role="status"><span><strong>Replying to {{ senderName(replyTarget) }}</strong><span>{{ replyTarget.body }}</span></span><button type="button" aria-label="Cancel reply" (click)="replyTarget = undefined">×</button></div>
         <form class="composer" *ngIf="!isCreatingGroup && !(selectedConversation?.kind === 'group' && selectedConversation.accessNeedsVerification)" [class.call-surface-hidden]="threadHidden" [class.composer-disabled]="!selectedConversation" (ngSubmit)="sendMessage($event)" [attr.aria-label]="selectedConversation ? 'Message composer' : 'Message composer disabled until a conversation is selected'">
-            <div class="format-toolbar" role="group" aria-label="Format selected text">
+            <div #formatPickerWrap class="composer-picker-wrap">
+            <button type="button" class="composer-picker-trigger format-trigger" aria-label="Formatting" [attr.aria-expanded]="formatPickerOpen"
+                [disabled]="!selectedConversation || !socketReady" (mousedown)="$event.preventDefault()" (click)="formatPickerOpen = !formatPickerOpen"><zwei-icon name="type"></zwei-icon></button>
+            <div *ngIf="formatPickerOpen" class="format-toolbar composer-picker" role="group" aria-label="Format selected text">
                 <button type="button" aria-label="Bold selection" title="Bold" [disabled]="!selectedConversation || !socketReady" (mousedown)="$event.preventDefault()" (click)="applyFormat('bold')"><strong>B</strong></button>
                 <button type="button" aria-label="Italic selection" title="Italic" [disabled]="!selectedConversation || !socketReady" (mousedown)="$event.preventDefault()" (click)="applyFormat('italic')"><em>I</em></button>
                 <button type="button" aria-label="Code selection" title="Code" [disabled]="!selectedConversation || !socketReady" (mousedown)="$event.preventDefault()" (click)="applyFormat('code')">&lt;/&gt;</button>
             </div>
-            <mat-form-field appearance="outline">
-                <textarea #messageDraft matInput [(ngModel)]="draft" name="message" rows="1" maxlength="4096" aria-label="Message" [attr.aria-haspopup]="mentionSuggestions.length ? 'listbox' : null" [attr.aria-autocomplete]="mentionSuggestions.length ? 'list' : null" [attr.aria-controls]="mentionSuggestions.length ? 'mention-picker' : null" [attr.aria-expanded]="mentionSuggestions.length > 0" [attr.aria-activedescendant]="mentionSuggestions.length ? mentionOptionID(activeMentionIndex) : null" [placeholder]="!selectedConversation ? 'Choose a chat to start messaging' : (socketReady ? 'Write a message…' : 'Connecting…')" [disabled]="!selectedConversation || !socketReady" (beforeinput)="onDraftBeforeInput($event)" (input)="onDraftInput($event)" (compositionstart)="onDraftCompositionStart()" (compositionend)="onDraftCompositionEnd($event)" (blur)="onDraftBlur($event)" (keydown)="handleMentionKeydown($event)" (keydown.enter)="onComposerEnter($event)"></textarea>
-            </mat-form-field>
+            </div>
+            @for (generation of [composerGeneration]; track generation) {
+                <textarea #messageDraft matInput [value]="draft" name="message" rows="1" maxlength="4096" aria-label="Message" [attr.aria-haspopup]="mentionSuggestions.length ? 'listbox' : null" [attr.aria-autocomplete]="mentionSuggestions.length ? 'list' : null" [attr.aria-controls]="mentionSuggestions.length ? 'mention-picker' : null" [attr.aria-expanded]="mentionSuggestions.length > 0" [attr.aria-activedescendant]="mentionSuggestions.length ? mentionOptionID(activeMentionIndex) : null" [placeholder]="!selectedConversation ? 'Choose a chat to start messaging' : (socketReady ? 'Write a message…' : 'Connecting…')" [disabled]="!selectedConversation || !socketReady" (beforeinput)="onDraftBeforeInput($event)" (input)="onDraftInput($event)" (compositionstart)="onDraftCompositionStart()" (compositionend)="onDraftCompositionEnd($event)" (blur)="onDraftBlur($event)" (keydown)="handleMentionKeydown($event)" (keydown.enter)="onComposerEnter($event)"></textarea>
+            }
             <div #emojiPickerWrap class="composer-picker-wrap">
-                <button type="button" class="composer-picker-trigger" aria-label="Open emoji picker" [attr.aria-expanded]="emojiPickerOpen" aria-controls="emoji-picker" [disabled]="!selectedConversation || !socketReady" (mousedown)="$event.preventDefault()" (click)="emojiPickerOpen = !emojiPickerOpen">😀</button>
+                <button type="button" class="composer-picker-trigger" aria-label="Open emoji picker" [attr.aria-expanded]="emojiPickerOpen" aria-controls="emoji-picker" [disabled]="!selectedConversation || !socketReady" (mousedown)="$event.preventDefault()" (click)="emojiPickerOpen = !emojiPickerOpen"><zwei-icon name="smile"></zwei-icon></button>
                 <div class="composer-picker emoji-picker" *ngIf="emojiPickerOpen" id="emoji-picker" role="group" aria-label="Insert an emoji">
-                    <button *ngFor="let emoji of composerEmojis" type="button" [attr.aria-label]="'Insert ' + emoji.label" [title]="emoji.label" (mousedown)="$event.preventDefault()" (click)="insertEmoji(emoji.glyph); emojiPickerOpen = false"><span aria-hidden="true">{{ emoji.glyph }}</span><small>{{ emoji.label }}</small></button>
+                    <button *ngFor="let emoji of composerEmojis" type="button" [attr.aria-label]="'Insert ' + emoji.label" [title]="emoji.label" (mousedown)="$event.preventDefault()" (click)="insertEmoji(emoji.glyph); emojiPickerOpen = false"><span aria-hidden="true">{{ emoji.glyph }}</span></button>
                 </div>
             </div>
+            <button type="button" class="composer-picker-trigger mention-trigger" aria-label="Mention someone"
+                [attr.aria-expanded]="mentionSuggestions.length > 0" [disabled]="!selectedConversation || !socketReady"
+                (mousedown)="$event.preventDefault()" (click)="toggleMentions()"><zwei-icon name="at"></zwei-icon></button>
             <div #giphyPickerWrap class="composer-picker-wrap">
-                <button #giphyPickerTrigger type="button" class="composer-picker-trigger" aria-label="Open GIPHY picker" [attr.aria-expanded]="giphyPickerOpen" aria-controls="giphy-picker" [disabled]="!selectedConversation || !socketReady || !giphyEnabled" (mousedown)="$event.preventDefault()" (click)="toggleGiphyPicker()">✦</button>
+                <button #giphyPickerTrigger type="button" class="composer-picker-trigger" aria-label="Open GIPHY picker" title="Search GIFs on GIPHY" [attr.aria-expanded]="giphyPickerOpen" aria-controls="giphy-picker" [disabled]="!selectedConversation || !socketReady || !giphyEnabled" (mousedown)="$event.preventDefault()" (click)="toggleGiphyPicker()">GIF</button>
                 <section class="composer-picker giphy-picker" *ngIf="giphyPickerOpen" id="giphy-picker" aria-label="Search GIPHY" (keydown.escape)="closeGiphyPicker()">
                     <ng-container *ngIf="!selectedGiphy; else stagedGiphy">
                         <label for="giphy-search-query">Search GIPHY</label>
@@ -500,7 +613,7 @@
             <div class="mention-picker" *ngIf="mentionSuggestions.length" id="mention-picker" role="listbox" aria-label="Mention a chat member">
                 <button type="button" role="option" tabindex="-1" *ngFor="let member of mentionSuggestions; let index = index" [id]="mentionOptionID(index)" [attr.aria-selected]="index === activeMentionIndex" [class.active]="index === activeMentionIndex" (mousedown)="$event.preventDefault()" (click)="selectMention(member)">{{ member.displayName }}</button>
             </div>
-            <button mat-fab color="primary" type="submit" aria-label="Send message" [disabled]="!selectedConversation || !draft.trim() || !socketReady"><zwei-icon name="send"></zwei-icon></button>
+            <button mat-fab color="primary" type="submit" aria-label="Send message" [disabled]="!selectedConversation || !draft.trim() || !socketReady"><zwei-icon name="send_outline"></zwei-icon></button>
             <div class="composer-mentions" *ngIf="draftMentionNames().length" role="status" aria-live="polite" aria-label="Selected mentions"><span *ngFor="let name of draftMentionNames()">{{ name }}</span></div>
         </form>
         </div>

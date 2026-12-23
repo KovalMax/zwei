@@ -403,6 +403,22 @@ describe('BrowserV3SessionService (staged)', () => {
         expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toEqual([unavailableCookie]);
     });
 
+    it('reclaims a retired proof before submitting a single-use password setup once', async () => {
+        localStorage.setItem(sessionKey, JSON.stringify({
+            scopeId: scope, binding: null, pending: null, retiring: [cookieName],
+        }));
+        const setupToken = 'a'.repeat(43);
+        const result = firstValueFrom(adapter.completeSetup({setupToken, password: login.password, deviceId: login.deviceId}));
+        (await post('cookies/reserve', {...selectors, purpose: 'setup'}))
+            .flush({reason: 'browser_cookie_capacity'}, {status: 431, statusText: 'Request Header Fields Too Large'});
+        http.expectNone(root + 'activate/setup');
+        (await post('cookies/retire/confirm', {scope_id: scope, cookie_name: cookieName})).flush(null, {status: 204, statusText: 'No Content'});
+        await reserve('setup');
+        (await post('activate/setup', {...selectors, token: setupToken, password: login.password, device_id: login.deviceId})).flush(response(nextCookie));
+        (await post('cookies/observe', {scope_id: scope, cookie_name: nextCookie})).flush({newly_observed: true});
+        expect((await result).binding.cookieName).toBe(nextCookie);
+    });
+
     it('uses the original bound proof and request id to confirm a lost account logout', async () => {
         await signIn();
         const first = firstValueFrom(adapter.logoutAccount(binding)).catch(error => error);
@@ -492,6 +508,38 @@ describe('BrowserV3SessionService (staged)', () => {
         (await post('cookies/observe', {scope_id: scope, cookie_name: nextCookie})).flush({newly_observed: true});
         await expect(recover).resolves.toMatchObject({state: 'recovered', session: {binding: {...binding, cookieName: nextCookie}}});
         expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toEqual([cookieName]);
+    });
+
+    it('rechecks unavailable password attempts and deselects rather than restoring an older binding', async () => {
+        const intent = {scopeId: scope, binding, retiring: [nextCookie],
+            pending: {requestId, browserId, generation, purpose: 'password', phase: 'dispatched'}};
+        localStorage.setItem(sessionKey, JSON.stringify(intent));
+        for (const state of ['pending', 'committed_unconfirmed', 'committed_present', 'unavailable']) {
+            const check = firstValueFrom(adapter.recoverSession());
+            (await post('cookies/request/status', {...selectors, purpose: 'password'})).flush({state: 'unavailable'});
+            await check;
+            const restart = firstValueFrom(adapter.restartPassword());
+            (await post('cookies/request/status', {...selectors, purpose: 'password'}))
+                .flush(state === 'committed_present' ? {state, cookie_name: cookieName} : {state});
+            await expect(restart).resolves.toBe(state === 'unavailable');
+            expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}')).toEqual(
+                state === 'unavailable' ? {...intent, binding: null, pending: null} : intent);
+            expect(adapter.selectedBinding()).toBeNull();
+        }
+    });
+
+    it('does not restart a replacement password attempt', async () => {
+        const pending = {requestId, browserId, generation, purpose: 'password', phase: 'dispatched'};
+        const intent = {scopeId: scope, binding: null, pending, retiring: []};
+        localStorage.setItem(sessionKey, JSON.stringify(intent));
+        const check = firstValueFrom(adapter.recoverSession());
+        (await post('cookies/request/status', {...selectors, purpose: 'password'})).flush({state: 'unavailable'});
+        await check;
+        const restart = firstValueFrom(adapter.restartPassword()).catch(error => error);
+        const replacement = JSON.stringify({...intent, pending: {...pending, requestId: generation}});
+        localStorage.setItem(sessionKey, replacement);
+        expect(await restart).toMatchObject({kind: 'scope-changed'});
+        expect(localStorage.getItem(sessionKey)).toBe(replacement);
     });
 
     it('leaves the original recovery intent in place if its rotation cannot reserve capacity', async () => {

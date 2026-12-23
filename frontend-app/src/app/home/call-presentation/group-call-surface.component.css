@@ -11,6 +11,17 @@
 .group-call-content-inner { display: grid; width: 100%; min-width: 0; min-height: 100%; box-sizing: border-box; grid-auto-rows: max-content; gap: 18px; }
 .group-call-content, .group-call-devices { box-sizing: border-box; width: 100%; min-width: 0; overflow-x: hidden; }
 .group-call-camera-focused, .group-call-mixed-media { container-type: size; }
+.group-call-content .group-call-support { grid-row: 3; }
+.devices-toggle {
+    min-height: 44px; min-width: 44px; white-space: nowrap; padding: 0; border: 0; border-radius: 50%;
+    font: 600 14px var(--zwei-font); background: var(--grove-paper); color: var(--zwei-brand-text); cursor: pointer;
+}
+.devices-toggle:is(:hover, [aria-expanded=true]) { background: var(--zwei-brand-surface); }
+.devices-toggle:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
+/* Keep the media elements and selectors mounted while devices occupy the stage. */
+.devices-expanded .group-call-content-inner > :is(app-call-camera-tiles, .group-call-presentation) { display: none; }
+.devices-expanded .group-call-devices { grid-row: 1; background: var(--grove-panel); }
+.group-call-content:is(.group-call-camera-focused, .group-call-mixed-media):not(.devices-expanded) :is(.group-call-devices, .group-call-roster) { display: none; }
 .group-call-camera-focused app-call-camera-tiles { grid-row: 1; --call-camera-max-height: min(240px, 65cqh); }
 .group-call-roster { display: grid; min-width: 0; gap: 8px; }
 .group-call-roster h3 { margin: 0; color: var(--chat-text-strong); font: 700 13px/1.2 'DM Sans', sans-serif; }

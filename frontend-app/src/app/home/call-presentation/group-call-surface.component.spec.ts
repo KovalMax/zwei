@@ -188,12 +188,17 @@ describe('GroupCallSurfaceComponent', () => {
         expect(tile.top).toBeGreaterThanOrEqual(scrollport.top);
         expect(tile.bottom).toBeLessThanOrEqual(footer.top);
         const leave = host.querySelector('.group-call-leave')?.getBoundingClientRect();
-        const support = host.querySelector('.group-call-support')?.getBoundingClientRect();
+        const more = host.querySelector<HTMLButtonElement>('.devices-toggle')!;
+        expect(host.querySelector('.group-call-support')).toBeNull();
         expect(leave).toBeDefined();
-        expect(support).toBeDefined();
-        if (!leave || !support) return;
-        expect(Math.abs((leave.left + leave.right - footer.left - footer.right) / 2)).toBeLessThanOrEqual(1);
-        expect(support.bottom).toBeLessThanOrEqual(leave.top);
+        const options = more.getBoundingClientRect();
+        expect(options.right).toBeLessThanOrEqual(leave!.left);
+        expect(leave!.right).toBeLessThanOrEqual(footer.right);
+        expect(leave!.bottom).toBeLessThanOrEqual(footer.bottom);
+        more.click();
+        fixture.detectChanges();
+        expect(more.getAttribute('aria-expanded')).toBe('true');
+        expect(host.querySelector('.group-call-support app-copy-support-reference')).not.toBeNull();
     });
 
     it('keeps three cameras and a shared screen inside the same short call panel', () => {

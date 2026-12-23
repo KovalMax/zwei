@@ -12,7 +12,9 @@ interface Picture {jpeg: string | null; bio: string}
     standalone: true,
     template: `
         <span class="portrait">
-            @if (picture()?.jpeg; as jpeg) {
+            @if (pending(); as draft) {
+                @if (draft.preview) { <img alt="" [src]="draft.preview"> } @else { {{ initials() }} }
+            } @else if (picture()?.jpeg; as jpeg) {
                 <img alt="" [src]="'data:image/jpeg;base64,' + jpeg" (error)="picture.set(null)">
             } @else { {{ initials() }} }
         </span>
@@ -20,7 +22,9 @@ interface Picture {jpeg: string | null; bio: string}
         @if (editable()) {
             <label>Picture <input type="file" accept="image/jpeg,image/png" [disabled]="saving()" (change)="choose(file)" #file></label>
             <small>JPEG or PNG, up to 5 MB. Cropped to a square.</small>
-            @if (picture()?.jpeg) { <button type="button" [disabled]="saving()" (click)="save(null)">Remove picture</button> }
+            @if (pending()?.file || (!pending() && picture()?.jpeg)) {
+                <button type="button" [disabled]="saving()" (click)="deferred() ? stageRemoval() : save(null)">Remove picture</button>
+            }
             @if (failed()) { <small role="alert">Could not save this picture. Check the image and try again.</small> }
         }
     `,
@@ -41,9 +45,11 @@ export class AvatarComponent {
     readonly group = input(false);
     readonly initials = input('');
     readonly editable = input(false);
+    readonly deferred = input(false);
+    readonly pending = signal<{file: File | null; preview?: string} | undefined>(undefined);
     readonly showBio = input(false);
     protected readonly picture = signal<Picture | null>(null);
-    protected readonly saving = signal(false);
+    readonly saving = signal(false);
     protected readonly failed = signal(false);
     private readonly host = inject(ElementRef<HTMLElement>);
     private readonly destroyRef = inject(DestroyRef);
@@ -51,7 +57,9 @@ export class AvatarComponent {
     private readonly directory = inject(PictureDirectory, {optional: true});
     private readonly visible = signal(false);
     private readonly version = signal(0);
-    private url = '';
+    private pictureURL(id: string): string {
+        return `${backends.chat}/api/chat/pictures/${this.group() ? 'groups' : 'users'}/${encodeURIComponent(id)}`;
+    }
 
     constructor() {
         effect(cleanup => {
@@ -64,8 +72,7 @@ export class AvatarComponent {
             this.version();
             this.picture.set(null);
             if (!id || !this.visible()) return;
-            const url = `${backends.chat}/api/chat/pictures/${this.group() ? 'groups' : 'users'}/${encodeURIComponent(id)}`;
-            this.url = url;
+            const url = this.pictureURL(id);
             const group = this.group();
             const lookup = this.directory && !this.showBio() && !this.editable() ? this.directory : null;
             const updates = this.directory?.changes.pipe(filter(changed => changed === id)) ?? of();
@@ -74,7 +81,7 @@ export class AvatarComponent {
                 switchMap(() => lookup ? lookup.lookup(id, group) : of(true)),
                 switchMap(available => available ? this.http.get<Picture>(url).pipe(catchError(() => of(null))) : of(null)),
             ).subscribe(value => this.picture.set(value));
-            cleanup(() => { sub.unsubscribe(); this.url = ''; });
+            cleanup(() => sub.unsubscribe());
         });
     }
 
@@ -86,16 +93,50 @@ export class AvatarComponent {
             this.failed.set(true);
             return;
         }
-        this.save(file);
+        if (!this.deferred()) { this.save(file); return; }
+        this.saving.set(true);
+        const reader = new FileReader();
+        const invalid = () => { this.saving.set(false); this.failed.set(true); };
+        reader.onerror = invalid;
+        reader.onload = () => {
+            const image = new Image();
+            image.onerror = invalid;
+            image.onload = () => {
+                this.pending.set({file, preview: image.src});
+                this.failed.set(false);
+                this.saving.set(false);
+            };
+            image.src = String(reader.result);
+        };
+        reader.readAsDataURL(file);
     }
 
-    protected save(file: File | null): void {
-        if (this.saving() || !this.url) return;
+    protected stageRemoval(): void {
+        this.pending.set(this.picture()?.jpeg ? {file: null} : undefined);
+        this.failed.set(false);
+    }
+
+    commit(done: () => void): void {
+        const draft = this.pending();
+        if (!draft) { done(); return; }
+        this.save(draft.file, done);
+    }
+
+    protected save(file: File | null, done?: () => void): void {
+        if (this.saving()) return;
         this.saving.set(true);
         this.failed.set(false);
         const id = this.id();
-        (file ? this.http.put(this.url, file) : this.http.delete(this.url)).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-            next: () => { this.saving.set(false); this.directory?.changes.next(id ?? ''); this.version.update(value => value + 1); },
+        if (!id) { this.saving.set(false); this.failed.set(true); return; }
+        const url = this.pictureURL(id);
+        (file ? this.http.put(url, file) : this.http.delete(url)).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+            next: () => {
+                this.saving.set(false);
+                this.pending.set(undefined);
+                this.directory?.changes.next(id);
+                this.version.update(value => value + 1);
+                done?.();
+            },
             error: () => { this.saving.set(false); this.failed.set(true); },
         });
     }

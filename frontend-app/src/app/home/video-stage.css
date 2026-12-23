@@ -38,6 +38,41 @@
     border-color: var(--zwei-brand-edge);
     font-family: var(--zwei-font);
 }
+.video-stage .stage-column .group-call-card .zwei-call-frame-footer {
+    gap: 4px;
+    padding-top: 6px;
+}
+.video-stage .stage-column .group-call-card .group-call-actions { gap: 4px; }
+.video-stage .stage-column .group-call-card .group-call-supplemental-actions {
+    padding-top: 0;
+    border: 0;
+}
+.video-stage .stage-column .group-call-card .group-call-content-inner {
+    grid-template-columns: minmax(0, 1fr);
+}
+.video-stage .stage-column .group-call-card .group-call-actions:has(.devices-toggle) {
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+}
+.video-stage .stage-column .group-call-card .group-call-actions:has(.devices-toggle) :is(.group-call-active-controls, .group-call-supplemental-actions) {
+    width: auto;
+    display: flex;
+    gap: 6px;
+}
+.video-stage .stage-column .group-call-card .group-call-actions:has(.devices-toggle) .group-call-leave {
+    width: auto;
+    padding-inline: 12px;
+}
+.video-stage .stage-column .group-call-card .group-call-actions:has(.devices-toggle) .group-call-enable-sound {
+    flex-basis: 100%;
+}
+.video-stage .stage-column .group-call-card .group-call-active-controls app-call-icon-actions button:not([aria-pressed=true]) {
+    background: var(--grove-paper);
+    color: var(--zwei-brand-text);
+    border-color: var(--chat-line-strong);
+}
 .video-stage .stage-column .camera-tiles figure {
     background: var(--zwei-brand-surface);
     color: var(--zwei-brand-text);
@@ -72,6 +107,28 @@
     .video-toolbar .inbox-toggle { display: none; }
 }
 @media (max-width: 760px) {
+    .video-stage .stage-column .group-call-card .zwei-call-frame-header { display: none; }
+    .video-stage .video-toolbar .minimize-stage { padding: 0; width: 44px; background: transparent; color: inherit; }
+    .video-stage .stage-column .group-call-card.zwei-call-frame {
+        padding: 8px 4px max(8px, env(safe-area-inset-bottom, 0px));
+        border: none; box-shadow: none; border-radius: 0;
+    }
+    .video-stage .stage-column app-call-surface-frame:has(.group-call-card) { padding: 0 4px; background: var(--grove-panel); }
+    .video-stage .stage-column .group-call-card .group-call-actions:has(.devices-toggle) :is(.group-call-end-button, app-call-icon-actions button) {
+        min-width: 44px; width: 44px; height: 44px; padding: 0;
+    }
+    .video-stage .stage-column .group-call-card .group-call-actions:has(.devices-toggle) .group-call-leave {
+        min-width: 52px; height: 44px; min-height: 44px; padding: 0 5px;
+    }
+    .video-stage .stage-column .group-call-card .leave-suffix { display: none; }
+    .video-stage .stage-column .group-call-card .group-call-actions:has(.devices-toggle),
+    .video-stage .stage-column .group-call-card .group-call-actions:has(.devices-toggle) :is(.group-call-active-controls, .group-call-supplemental-actions) { gap: 4px; }
+    .video-stage:not(.stage-messages) .stage-column .group-call-camera-focused .camera-tiles:not(.focused):has(figure:nth-child(3)) {
+        --call-camera-max-height: max(44px, calc(50cqh - 56px));
+    }
+    .video-stage:not(.stage-messages) .stage-column .group-call-camera-focused .camera-tiles:has(figure:nth-child(3)) :is(video, .camera-off) {
+        aspect-ratio: 3 / 4;
+    }
     .video-stage:not(.stage-messages) .call-panel-full .camera-tiles:not(.compact, .focused) {
         grid-template-columns: minmax(0, 1fr);
     }
@@ -95,10 +152,12 @@
     .stage-messages .stage-column { flex: 0 0 min(49dvh, 412px); }
     .stage-messages .stage-column app-call-surface-frame { padding: 8px 12px; }
     .stage-messages .stage-column .zwei-call-frame-header,
+    .workspace.stage-messages .stage-column .group-call-card .group-call-support[call-support],
     .stage-messages .stage-column [call-support],
     .stage-messages .stage-column .call-devices,
     .stage-messages .stage-column .group-call-devices,
     .stage-messages .stage-column .group-call-roster { display: none; }
+    .stage-messages .stage-column .group-call-card .devices-expanded :is(.group-call-devices, .group-call-roster) { display: block; }
     .stage-messages .stage-column .zwei-call-frame { padding: 6px; }
     .stage-messages .stage-column .zwei-call-frame .zwei-call-frame-footer { padding-top: 4px; }
     .stage-messages .stage-column :is(.call-card-content, .group-call-content) { padding: 0; }

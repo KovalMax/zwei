@@ -24,9 +24,27 @@ export type GroupCallSurfaceIntent =
 export class GroupCallSurfaceComponent implements OnDestroy {
     private currentState?: GroupCallState;
     protected cameraFocusID?: string;
+    protected devicesExpanded = false;
+    @ViewChild('devicesToggle') private devicesToggle?: ElementRef<HTMLButtonElement>;
+
+    protected toggleDevices(content: HTMLElement): void {
+        this.devicesExpanded = !this.devicesExpanded;
+        content.scrollTop = 0;
+        if (this.devicesExpanded) content.focus({preventScroll: true});
+        else this.devicesToggle?.nativeElement.focus();
+    }
+
+    @HostListener('keydown.escape', ['$event'])
+    protected closeDevices(event: Event): void {
+        if (!this.devicesExpanded || event.defaultPrevented) return;
+        event.stopPropagation();
+        this.devicesExpanded = false;
+        this.devicesToggle?.nativeElement.focus();
+    }
     @Input({required: true})
     public set state(value: GroupCallState | undefined) {
         const previous = this.currentState?.room;
+        if (!value?.localStream || previous?.room_id !== value.room?.room_id) this.devicesExpanded = false;
         if (value?.phase !== 'active' || !previous || previous.room_id !== value.room?.room_id ||
             previous.generation !== value.room.generation ||
             (this.cameraFocusID !== 'local' && !value.peers.some(peer => peer.userID === this.cameraFocusID))) {

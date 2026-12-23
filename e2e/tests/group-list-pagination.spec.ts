@@ -1,3 +1,4 @@
+import {workspaceTheme} from './workspace-actions';
 import {expect, Page, test, WebSocketRoute} from '@playwright/test';
 import {restoreSession, fixtureToken} from './session-helpers';
 
@@ -333,17 +334,10 @@ async function expectGroupPageErrorAppearance(page: Page, width: number): Promis
   }
 }
 
-async function expectAccountMenuOverlayRemoved(page: Page): Promise<void> {
-  // Material marks menu content aria-hidden as soon as closing starts, before
-  // the exit animation finishes. Role-based hidden assertions therefore do
-  // not prove that the visually covering panel/backdrop has gone away.
+async function expectUnobstructedWorkspace(page: Page): Promise<void> {
+  await expect(page.locator('app-header .topbar')).toHaveCount(0);
   await expect(page.locator('.cdk-overlay-pane .mat-mdc-menu-panel')).toHaveCount(0);
   await expect(page.locator('.cdk-overlay-backdrop')).toHaveCount(0);
-}
-
-async function expectAccountMenuOverlayOpen(page: Page): Promise<void> {
-  await expect(page.locator('.cdk-overlay-pane .mat-mdc-menu-panel')).toBeVisible();
-  await expect(page.locator('.cdk-overlay-backdrop')).toHaveCount(1);
 }
 
 test('loads 26 shared groups by pages and keeps the rail contained across theme/viewport matrix', async ({browser}, testInfo) => {
@@ -426,10 +420,8 @@ test('loads 26 shared groups by pages and keeps the rail contained across theme/
         await target.setViewportSize(viewport);
         const lightTheme = await target.locator('html').evaluate(element => element.classList.contains('light-theme'));
         if (lightTheme !== (theme === 'light')) {
-          await target.getByRole('button', {name: 'Account menu'}).click();
-          await expectAccountMenuOverlayOpen(target);
-          await target.getByRole('menuitem', {name: theme === 'light' ? 'Switch to light theme' : 'Switch to dark theme'}).click();
-          await expectAccountMenuOverlayRemoved(target);
+          await workspaceTheme(target, theme);
+          await expectUnobstructedWorkspace(target);
         }
         const list = target.locator('.people-list');
         await list.evaluate(element => { element.scrollTop = 0; });
@@ -514,10 +506,8 @@ test('loads 26 shared groups by pages and keeps the rail contained across theme/
     await target.setViewportSize({width: 1440, height: 900});
     const currentLightTheme = await target.locator('html').evaluate(element => element.classList.contains('light-theme'));
     if (currentLightTheme) {
-      await target.getByRole('button', {name: 'Account menu'}).click();
-      await expectAccountMenuOverlayOpen(target);
-      await target.getByRole('menuitem', {name: 'Switch to dark theme'}).click();
-      await expectAccountMenuOverlayRemoved(target);
+      await workspaceTheme(target, 'dark');
+      await expectUnobstructedWorkspace(target);
     }
     await target.locator('.people-list').evaluate(element => { element.scrollTop = element.scrollHeight; });
     const loadMore = target.getByRole('button', {name: 'Load more groups'});
@@ -556,18 +546,15 @@ test('loads 26 shared groups by pages and keeps the rail contained across theme/
     expect(firstPageIDsAfterFailure).toEqual(firstPageIDsBeforeFailure);
     expect(await target.locator('.person-option strong').allTextContents()).toEqual(firstPageNamesBeforeFailure);
     await target.mouse.click(700, 500);
-    await expect(target.getByRole('menuitem', {name: 'Switch to light theme'})).toBeHidden();
-    await expectAccountMenuOverlayRemoved(target);
+    await expectUnobstructedWorkspace(target);
     const retry = pageError.getByRole('button', {name: 'Retry'});
     for (const theme of ['dark', 'light'] as const) {
       for (const viewport of paginationViewports) {
         await target.setViewportSize(viewport);
         const isLightTheme = await target.locator('html').evaluate(element => element.classList.contains('light-theme'));
         if (isLightTheme !== (theme === 'light')) {
-          await target.getByRole('button', {name: 'Account menu'}).click();
-          await expectAccountMenuOverlayOpen(target);
-          await target.getByRole('menuitem', {name: theme === 'light' ? 'Switch to light theme' : 'Switch to dark theme'}).click();
-          await expectAccountMenuOverlayRemoved(target);
+          await workspaceTheme(target, theme);
+          await expectUnobstructedWorkspace(target);
         }
         await expect(pageError).toBeVisible();
         await retry.focus();
@@ -576,7 +563,7 @@ test('loads 26 shared groups by pages and keeps the rail contained across theme/
         await expect(retry).toBeFocused();
         await expectGroupPageErrorAppearance(target, viewport.width);
         await expectLastGroupRowReachable(target, `${theme}/${viewport.width} error state`);
-        await expectAccountMenuOverlayRemoved(target);
+        await expectUnobstructedWorkspace(target);
         await target.screenshot({path: testInfo.outputPath(`groups-second-page-error-${theme}-${viewport.width}x${viewport.height}.png`)});
       }
     }
@@ -584,9 +571,8 @@ test('loads 26 shared groups by pages and keeps the rail contained across theme/
     await target.setViewportSize({width: 1440, height: 900});
     const beforeRetryLightTheme = await target.locator('html').evaluate(element => element.classList.contains('light-theme'));
     if (beforeRetryLightTheme) {
-      await target.getByRole('button', {name: 'Account menu'}).click();
-      await target.getByRole('menuitem', {name: 'Switch to dark theme'}).click();
-      await expectAccountMenuOverlayRemoved(target);
+      await workspaceTheme(target, 'dark');
+      await expectUnobstructedWorkspace(target);
     }
 
     const retriedPageResponse = target.waitForResponse(response => response.url() === failedCursorURL && response.status() === 200);
@@ -615,9 +601,8 @@ test('loads 26 shared groups by pages and keeps the rail contained across theme/
         await target.setViewportSize(viewport);
         const lightTheme = await target.locator('html').evaluate(element => element.classList.contains('light-theme'));
         if (lightTheme !== (theme === 'light')) {
-          await target.getByRole('button', {name: 'Account menu'}).click();
-          await target.getByRole('menuitem', {name: theme === 'light' ? 'Switch to light theme' : 'Switch to dark theme'}).click();
-          await expectAccountMenuOverlayRemoved(target);
+          await workspaceTheme(target, theme);
+          await expectUnobstructedWorkspace(target);
         }
         const list = target.locator('.people-list');
         await list.evaluate(element => { element.scrollTop = 0; });

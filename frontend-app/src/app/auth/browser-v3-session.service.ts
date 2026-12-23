@@ -135,9 +135,45 @@ export class BrowserV3SessionService {
         return this.issue({purpose: 'rotation', prior}, () => ({}));
     }
 
+    private unavailablePassword?: BrowserV3IntentTransaction;
+
+    get canRestartPassword(): boolean {
+        if (!this.unavailablePassword) return false;
+        try { this.unavailablePassword.assertCurrent(); return true; }
+        catch { return false; }
+    }
+
+    restartPassword(current = () => true): Observable<boolean> {
+        const tx = this.unavailablePassword;
+        return this.owned(interested => this.ledger.runLocked(select => {
+            if (!tx || tx !== this.unavailablePassword || !current()) throw new BrowserCookieLedgerError('scope-changed');
+            this.unavailablePassword = undefined;
+            tx.assertCurrent();
+            const {pending, scopeId} = tx.current;
+            if (!scopeId || pending?.purpose !== 'password' || pending.phase !== 'dispatched') {
+                throw new BrowserCookieLedgerError('invalid-request');
+            }
+            return select(scopeId).pipe(switchMap(scope => {
+                this.assertInterested(interested);
+                tx.assertCurrent();
+                return scope.requestStatus(pending).pipe(map(status => {
+                    this.assertInterested(interested);
+                    scope.assertCurrent();
+                    tx.assertCurrent();
+                    if (!current()) throw new BrowserCookieLedgerError('scope-changed');
+                    if (status.state !== 'unavailable') return false;
+                    // Never reselect an older account or retire its independent proof.
+                    tx.write({...tx.current, binding: null, pending: null});
+                    return true;
+                }));
+            }));
+        }));
+    }
+
     /** Explicitly resume our dispatched write; status never authenticates or replays that write. */
     recoverSession(): Observable<BrowserV3Recovery> {
         return this.owned(interested => this.ledger.runLocked(select => {
+            this.unavailablePassword = undefined;
             const tx = this.readIntent();
             const {pending, scopeId} = tx.current;
             if (!scopeId || pending?.phase !== 'dispatched' || pending.purpose === 'logout') {
@@ -150,6 +186,10 @@ export class BrowserV3SessionService {
                     this.assertInterested(interested);
                     tx.assertCurrent();
                     if (status.state !== 'committed_present') {
+                        if (pending.purpose === 'password' && status.state === 'unavailable') {
+                            scope.assertCurrent();
+                            this.unavailablePassword = tx;
+                        }
                         if (pending.purpose === 'rotation' && status.state === 'unavailable') {
                             scope.assertCurrent();
                             const resume = this.settleRotation(tx, scope.id, pending, 'unavailable');
@@ -266,7 +306,7 @@ export class BrowserV3SessionService {
             this.assertInterested(interested);
             tx.assertCurrent();
             return scope.reserve(reservation).pipe(catchError(error => {
-                if ((purpose !== 'password' && purpose !== 'otp' && purpose !== 'rotation') ||
+                if ((purpose !== 'password' && purpose !== 'otp' && purpose !== 'rotation' && purpose !== 'setup') ||
                     !(error instanceof BrowserCookieLedgerError) || error.kind !== 'capacity') throw error;
                 // Capacity is an explicit reservation rejection. No writer has run.
                 return retireNext(error).pipe(switchMap(reserve));

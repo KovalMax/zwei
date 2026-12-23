@@ -33,6 +33,8 @@ export class LoginComponent implements OnInit, OnDestroy {
     public get requiresExplicitSession() { return this.client.requiresExplicitSession; }
     public get maintenance(): boolean { return this.client.maintenance; }
     public get pendingSession(): boolean { return this.client.pendingSession; }
+    public get canRestartPassword(): boolean { return this.client.canRestartPassword; }
+    public sessionNotice = '';
     public verificationRecoveryError = '';
     public verificationRecovered = '';
     public logoutRecoveryError = false;
@@ -138,7 +140,12 @@ export class LoginComponent implements OnInit, OnDestroy {
                     this.errorMessage = '';
                     void this.router.navigate([this.client.defaultAuthenticatedRoute()]);
                 },
-                error: (error: string | HttpErrorResponse | AuthCookieLockUnavailableError) => this.showError(this.loginErrorMessage(error)),
+                error: (error: unknown) => {
+                    // The recovery notice already explains an interrupted submission.
+                    // Keep specific server guidance (capacity, upgrade, maintenance).
+                    if (this.pendingSession && error instanceof HttpErrorResponse && error.status === 0) return;
+                    this.showError(this.loginErrorMessage(error));
+                },
             });
     }
 
@@ -198,6 +205,27 @@ export class LoginComponent implements OnInit, OnDestroy {
         });
     }
 
+    public restartPassword(): void {
+        if (!this.pendingSession || !this.canRestartPassword || this.isLoading || this.maintenance) return;
+        this.isLoading = true;
+        this.errorMessage = this.sessionNotice = '';
+        this.client.restartPassword().pipe(takeUntil(this.destroyed), finalize(() => {
+            this.isLoading = false;
+            this.changeDetector.markForCheck();
+        })).subscribe({
+            next: restarted => {
+                if (restarted) this.changeModeAfterRestart();
+                else this.sessionNotice = 'The earlier sign-in has changed. Check it again before continuing.';
+            },
+            error: error => this.sessionNotice = this.loginErrorMessage(error),
+        });
+    }
+
+    private changeModeAfterRestart(): void {
+        this.password.reset();
+        this.mode = 'password';
+    }
+
     public confirmPendingSession(): void {
         if (!this.pendingSession || this.isLoading || this.maintenance) return;
         this.isLoading = true;
@@ -208,9 +236,10 @@ export class LoginComponent implements OnInit, OnDestroy {
         })).subscribe({
             next: token => {
                 if (token) void this.router.navigate([this.client.defaultAuthenticatedRoute()]);
+                else if (this.pendingSession) this.sessionNotice = 'The earlier sign-in cannot be confirmed yet. No session was restored.';
                 else this.showError('The earlier sign-in cannot be confirmed yet. No session was restored.');
             },
-            error: error => this.showError(this.loginErrorMessage(error)),
+            error: error => this.sessionNotice = this.loginErrorMessage(error),
         });
     }
 

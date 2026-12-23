@@ -92,6 +92,8 @@ export class AuthService {
     retryPendingLogout(): Observable<void> { return this.browser.retryLogout(); }
     recoverPendingVerification(): Observable<VerificationRecoveryOutcome> { return this.browser.recoverOtp(); }
     recoverPendingSession(): Observable<Token | null> { return this.browser.recoverSession(); }
+    get canRestartPassword(): boolean { return this.browser.canRestartPassword; }
+    restartPassword(): Observable<boolean> { return this.browser.restartPassword(); }
 
     profile(): Observable<Profile> { return this.http.get<Profile>(this.host.authEndpoint('profile')); }
     updateProfile(update: ProfileUpdate): Observable<Profile> {

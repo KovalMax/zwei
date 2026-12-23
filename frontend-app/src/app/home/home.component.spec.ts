@@ -79,7 +79,7 @@ describe('HomeComponent', () => {
     beforeEach(async () => {
         await TestBed.configureTestingModule({
             imports: [AppModule, HomeModule],
-            providers: [{provide: AuthService, useValue: {profile: () => of({id: 'test-user'}), token: new BehaviorSubject(null), mediaPolicy: () => of({giphy_enabled: false})}}]
+            providers: [{provide: AuthService, useValue: {profile: () => of({id: 'test-user', display_name: 'Fern'}), token: new BehaviorSubject(null), sessionChanges: NEVER, mediaPolicy: () => of({giphy_enabled: false})}}]
         }).compileComponents();
     });
 
@@ -90,6 +90,17 @@ describe('HomeComponent', () => {
 
     it('should create', () => {
         expect(component).toBeTruthy();
+    });
+
+    it('opens one embedded Profile from the workspace avatar', () => {
+        fixture.detectChanges();
+        const root: HTMLElement = fixture.nativeElement;
+        const profile = root.querySelector<HTMLButtonElement>('nav button[aria-label="Profile"]');
+        expect(profile).not.toBeNull();
+        profile?.click();
+        fixture.detectChanges();
+        expect(root.querySelectorAll('app-profile').length).toBe(1);
+        expect(root.querySelector('.profile-tabs')?.textContent).toContain('Alerts');
     });
 
     it('renders only marked messages as formatting and keeps code links inert', () => {
@@ -1639,7 +1650,7 @@ describe('HomeComponent', () => {
     it('safely escapes an untrusted mention name inside formatted text and preserves UTF-16 metadata', () => {
         const send = vi.fn().mockReturnValue(true);
         const home = createHomeComponent({} as ConversationService, {} as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {send, close: () => undefined} as unknown as DataProviderService, {close: () => undefined} as CallFacade);
-        home.selectedConversation = conversation('selected');
+        home.selectedConversation = {...conversation('selected'), otherUserId: 'alice'};
         home.socketReady = true;
         home.profile = {id: 'user-1'} as Profile;
         home.draft = 'Hello @Ali';
@@ -1852,7 +1863,7 @@ describe('HomeComponent', () => {
         component.ngOnDestroy();
     });
 
-    it('keeps emoji picker while exposing only the sparkle GIPHY trigger', () => {
+    it('keeps the emoji picker alongside one named GIF trigger', () => {
         fixture.detectChanges();
         const buttons = Array.from(fixture.nativeElement.querySelectorAll('button')) as HTMLButtonElement[];
         expect(buttons.some(button => button.getAttribute('aria-label') === 'Open emoji picker')).toBe(true);
@@ -1862,7 +1873,7 @@ describe('HomeComponent', () => {
         expect(buttons.find(button => button.getAttribute('aria-label') === 'Open emoji picker')?.disabled).toBe(true);
         const giphyTrigger = buttons.find(button => button.getAttribute('aria-label') === 'Open GIPHY picker');
         expect(giphyTrigger?.disabled).toBe(true);
-        expect(giphyTrigger?.textContent?.trim()).toBe('✦');
+        expect(giphyTrigger?.textContent?.trim()).toBe('GIF');
         expect(fixture.nativeElement.querySelector('[aria-label="Open sticker picker"]')).toBeNull();
         expect(fixture.nativeElement.querySelector('#sticker-picker')).toBeNull();
         component.ngOnDestroy();
@@ -1979,7 +1990,7 @@ describe('HomeComponent', () => {
         component.ngOnDestroy();
     });
 
-    it('uses the sparkle as the only GIPHY trigger and hides legacy stickers without blanking history', () => {
+    it('uses GIF as the only GIPHY trigger and hides legacy stickers without blanking history', () => {
         const legacySticker: Message = {id: 'sticker-message', conversationId: 'sticker-assets', senderId: 'peer', clientMessageId: 'client', sequence: 1, body: 'heart', contentType: 'sticker', createdAt: '2026-01-01T00:00:00Z'};
         component.selectedConversation = conversation('sticker-assets'); component.socketReady = true;
         component.messages = [
@@ -1990,15 +2001,15 @@ describe('HomeComponent', () => {
         component.selectedConversation = conversation('sticker-assets'); component.socketReady = true; component.giphyEnabled = true;
         fixture.detectChanges();
 
-        const sparkleTrigger = fixture.nativeElement.querySelector('button[aria-label="Open GIPHY picker"]') as HTMLButtonElement;
-        expect(sparkleTrigger.textContent.trim()).toBe('✦');
+        const gifTrigger = fixture.nativeElement.querySelector('button[aria-label="Open GIPHY picker"]') as HTMLButtonElement;
+        expect(gifTrigger.textContent.trim()).toBe('GIF');
         expect(fixture.nativeElement.querySelector('[aria-label="Open sticker picker"]')).toBeNull();
         expect(fixture.nativeElement.querySelector('.message-sticker')).toBeNull();
         expect(fixture.nativeElement.querySelector('.message-history').textContent).toContain('Visible text remains');
         expect(fixture.nativeElement.querySelector('.message-history').textContent).not.toContain('heart');
         component.selectedConversation = conversation('sticker-assets'); component.socketReady = true; component.giphyEnabled = true; component.giphyPickerOpen = false;
-        sparkleTrigger.disabled = false;
-        sparkleTrigger.dispatchEvent(new MouseEvent('click', {bubbles: true})); fixture.detectChanges();
+        gifTrigger.disabled = false;
+        gifTrigger.dispatchEvent(new MouseEvent('click', {bubbles: true})); fixture.detectChanges();
         expect(component.giphyPickerOpen).toBe(true);
         expect(fixture.nativeElement.querySelector('#giphy-picker')).not.toBeNull();
 
@@ -2037,6 +2048,7 @@ describe('HomeComponent', () => {
         home.cancelGiphySelection(); home.sendSelectedGiphy();
         expect(send.mock.calls.filter(([event]) => event.type === 'message.send')).toHaveLength(0);
         expect(COMPOSER_EMOJIS.length).toBeGreaterThanOrEqual(24);
+        expect(new Set(COMPOSER_EMOJIS.map(emoji => emoji.glyph)).size).toBe(COMPOSER_EMOJIS.length);
         home.ngOnDestroy();
     });
 
@@ -2636,6 +2648,28 @@ describe('HomeComponent', () => {
 
         expect(historyComponent.selectedConversation?.id).toBe(created.id);
         expect(historyComponent.isCreatingGroup).toBe(false);
+    });
+
+    it('only submits selected current contacts, at most fifteen, and resets the selection on cancel', () => {
+        const createGroup = vi.fn().mockReturnValue(throwError(() => new Error('unavailable')));
+        const home = createHomeComponent({createGroup} as unknown as ConversationService, {} as AuthService,
+            {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {} as DataProviderService, {} as CallFacade);
+        const contacts = Array.from({length: 16}, (_, index) => ({id: `contact-${index}`, display_name: `Contact ${index}`}));
+        Object.defineProperty(home, 'organization', {value: {contacts: () => contacts, failed: () => false}});
+        home.openGroupCreation();
+        home.groupName = 'Plan';
+        home.toggleInitialMember('unknown');
+        for (const contact of contacts) home.toggleInitialMember(contact.id);
+        home.createGroup();
+        expect(createGroup).toHaveBeenCalledWith('Plan', contacts.slice(0, 15).map(contact => contact.id));
+        contacts.shift();
+        home.createGroup();
+        expect(createGroup).toHaveBeenCalledTimes(1);
+        home.cancelGroupCreation();
+        home.openGroupCreation();
+        home.groupName = 'Solo';
+        home.createGroup();
+        expect(createGroup).toHaveBeenLastCalledWith('Solo', []);
     });
 
     it('keeps group creation open when creation fails and clears it on cancel', () => {
@@ -4434,6 +4468,46 @@ describe('HomeComponent', () => {
         expect(historyComponent.isLatestReadMessage(historyComponent.messages[0])).toBe(true);
     });
 
+    it('previews formatted text without changing literal messages or code', () => {
+        const selected = conversation('selected');
+        const home = createHomeComponent({} as ConversationService, {} as AuthService,
+            {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {} as DataProviderService,
+            {state: {phase: 'idle'}} as unknown as CallFacade);
+        home.selectedConversation = selected;
+        const body = '**Bold** \\*literal\\* `a\\b`';
+        const message = {id: 'latest', conversationId: selected.id, senderId: 'peer', clientMessageId: 'latest',
+            sequence: 1, body, createdAt: selected.lastMessageAt};
+        home.messages = [message];
+        expect(home.conversationSubtitle(selected)).toBe(body);
+        home.messages = [{...message, bodyFormat: 'basic_v1'}];
+        expect(home.conversationSubtitle(selected)).toBe('Bold *literal* a\\b');
+    });
+
+    for (const section of ['people', 'calls', 'me'] as const) {
+        it(`defers the read cursor until Chats replaces ${section}`, () => {
+            const send = vi.fn().mockReturnValue(true);
+            const selected = conversation('selected');
+            const home = createHomeComponent({} as ConversationService, {} as AuthService,
+                {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {send} as unknown as DataProviderService,
+                {state: {phase: 'idle'}} as unknown as CallFacade);
+            home.profile = {id: 'user-me'} as Profile;
+            home.selectedConversation = selected;
+            home.conversations.next([selected]);
+            home.socketReady = true;
+            home.changeSection(section);
+            home.handleSocketEvent({version: WEBSOCKET_PROTOCOL_VERSION, type: 'message.created', payload: {
+                id: 'hidden', conversation_id: selected.id, sender_id: selected.otherUserId, client_message_id: 'hidden',
+                sequence: 2, body: 'While away', created_at: '2026-01-01T00:00:02Z',
+            }});
+            const read = {type: 'conversation.read', payload: {conversation_id: selected.id, sequence: 2}};
+            expect(send).not.toHaveBeenCalledWith(read);
+            expect(home.conversations.value[0].unreadCount).toBe(1);
+            home.changeSection('chats');
+            expect(send).toHaveBeenCalledWith(read);
+            expect(home.conversations.value[0].unreadCount).toBe(0);
+        });
+    }
+
     it('shows an unread badge for an incoming message while the call surface is open', () => {
         const send = vi.fn().mockName('send').mockReturnValue(true);
         const selected = conversation('selected');
@@ -5134,6 +5208,67 @@ describe('HomeComponent', () => {
             expect(home.historyCursor).toBe('current-cursor');
             home.ngOnDestroy();
         }));
+
+        it('isolates committed text, formatting and mentions across switch, Back, send and session change', () => {
+            const first = {...conversation('first'), kind: 'direct' as const, otherUserId: 'user-2', otherDisplayName: 'Alice'};
+            const {home, other, messageSends, sessionChanges} = startHome(first);
+            home.draft = '@Al';
+            home.onDraftChange();
+            home.selectMention();
+            const input = document.createElement('textarea');
+            input.value = home.draft;
+            input.select();
+            home.applyFormat('bold', input);
+            const formatted = home.draft;
+            expect(home.draftFormatted).toBe(true);
+            expect(home.draftMentionNames()).toEqual(['Alice']);
+            home.selectConversation(other);
+            expect(home.draft).toBe('');
+            expect(home.draftFormatted).toBe(false);
+            home.sendMessage();
+            expect(messageSends()).toEqual([]);
+            home.draft = 'Other only';
+            home.onDraftChange();
+            home.closeConversation();
+            expect(home.draft).toBe('');
+            home.selectConversation(first);
+            expect(home.draft).toBe(formatted);
+            expect(home.draftFormatted).toBe(true);
+            expect(home.draftMentionNames()).toEqual(['Alice']);
+            home.sendMessage();
+            expect(messageSends()).toHaveLength(1);
+            expect(messageSends()[0].payload).toMatchObject({conversation_id: first.id, body: formatted});
+            home.selectConversation(other);
+            expect(home.draft).toBe('Other only');
+            home.selectConversation(first);
+            expect(home.draft).toBe('');
+            home.draft = 'New private text';
+            sessionChanges.next();
+            expect(home.draft).toBe('');
+            home.selectConversation(other);
+            expect(home.draft).toBe('');
+            home.ngOnDestroy();
+        });
+
+        it('removes departed mention targets and discards parked drafts when group access becomes uncertain', () => {
+            const group = {...groupConversation('group'), members: [groupMember('user-1', 1), groupMember('user-2', 1)]};
+            const {home, other} = startHome(group);
+            home.draft = '@';
+            home.onDraftChange();
+            home.selectMention();
+            expect(home.draftMentionNames()).toEqual(['user-2']);
+            home.selectConversation(other);
+            home.selectConversation({...group, membershipRevision: 2, members: group.members.slice(0, 1)});
+            expect(home.draft).toBe('@user-2 ');
+            home.selectConversation({...group, membershipRevision: 3});
+            expect(home.draftMentionNames()).toEqual([]);
+            home.selectConversation(other);
+            home.handleSocketEvent({version: WEBSOCKET_PROTOCOL_VERSION, type: 'group.membership.changed',
+                payload: {conversation_id: group.id, membership_revision: 4, deleted: true}});
+            home.selectConversation({...group, membershipRevision: 5});
+            expect(home.draft).toBe('');
+            home.ngOnDestroy();
+        });
 
         it('recovers a send while a different conversation is selected', () => {
             const {home, other, reconnect, messageSends} = startHome();
@@ -5864,12 +5999,18 @@ describe('HomeComponent', () => {
             fixture.detectChanges();
             expect(trigger.getAttribute('aria-expanded')).toBe('true');
 
-            composer.focus();
-            composer.click();
+            if (trigger === settings) {
+                expect(composer.closest('[inert]')).not.toBeNull();
+                host.querySelector<HTMLElement>('.settings-backdrop')!.click();
+            } else {
+                composer.focus();
+                composer.click();
+            }
             fixture.detectChanges();
             expect(host.querySelector(panel)).toBeNull();
             expect(trigger.getAttribute('aria-expanded')).toBe('false');
-            expect(document.activeElement).toBe(composer);
+            expect(composer.closest('[inert]')).toBeNull();
+            expect(document.activeElement).toBe(trigger === settings ? settings : composer);
 
             trigger.click();
             fixture.detectChanges();

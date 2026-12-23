@@ -1,3 +1,4 @@
+import {showAccount, workspaceTheme, visitProfileRoute} from './workspace-actions';
 import {expect, Page, test} from '@playwright/test';
 import {fixtureToken} from './session-helpers';
 
@@ -42,7 +43,8 @@ test('mobile edge swipe returns selected chat and profile without replacing back
   await page.locator('[formControlName="confirmPassword"]').fill(password);
   await page.getByRole('button', {name: 'Create account'}).click();
   await expect(page).toHaveURL(/\/home$/);
-  await page.getByRole('button', {name: 'Create group'}).click();
+  await page.getByRole('button', {name: 'Start a conversation'}).click();
+  await page.getByRole('button', {name: 'New group'}).click();
   await page.locator('#group-name').fill('Swipe test group');
   await page.getByRole('button', {name: 'Create group', exact: true}).last().click();
   const closeSettings = page.locator('.group-manager').getByRole('button', {name: 'Close group settings'});
@@ -66,13 +68,18 @@ test('mobile edge swipe returns selected chat and profile without replacing back
     state.swipeTouchObservation = {events, listener};
     document.addEventListener('touchstart', listener, true);
   });
+  // The chat now covers the entire phone. Reserve a small strip of the real
+  // shell for the second finger, outside the swipe directive's subtree.
+  const strip = await page.addStyleTag({content: '.app-shell { padding-top: 20px; box-sizing: border-box; }'});
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x: 25, y, id: 1}]});
-  await cdp.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x: 25, y, id: 1}, {x: 200, y: 30, id: 2}]});
+  await cdp.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x: 25, y, id: 1},
+    {x: 195, y: 10, id: 2}]});
   await cdp.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: [{x: 25, y, id: 1}]});
   await cdp.send('Input.dispatchTouchEvent', {type: 'touchMove', touchPoints: [{x: 140, y, id: 1}]});
   await cdp.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
   await cdp.detach();
+  await strip.evaluate(node => node.remove());
   const starts = await page.evaluate(() => {
     const state = window as Window & {swipeTouchObservation?: {events: {count: number; inChat: boolean}[]; listener: EventListener}};
     const observation = state.swipeTouchObservation;
@@ -93,32 +100,20 @@ test('mobile edge swipe returns selected chat and profile without replacing back
   await page.screenshot({path: testInfo.outputPath('list-mobile.png')});
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 
-  await page.getByRole('button', {name: 'Account menu'}).click();
-  await page.getByRole('menuitem', {name: /profile/i}).click();
+  await visitProfileRoute(page);
   await expect(page).toHaveURL(/\/profile$/);
   await expect(page.getByRole('link', {name: 'Back to chats'})).toBeVisible();
-  // Open a real overlay deliberately rather than depending on its navigation lifecycle.
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('menu')).toBeHidden();
-  await page.getByRole('button', {name: 'Account menu'}).click();
-  await expect(page.getByRole('menu')).toBeVisible();
-  await swipe(page, 400);
-  await expect(page).toHaveURL(/\/profile$/);
-  await expect(page.getByRole('menu')).toBeVisible();
-  await page.locator('.cdk-overlay-pane').evaluate(async pane => {
-    await Promise.all(pane.getAnimations({subtree: true}).map(animation => animation.finished.catch(() => undefined)));
-  });
-  await page.screenshot({path: testInfo.outputPath('profile-overlay-mobile.png')});
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('menu')).toBeHidden();
+  await expect(page.locator('app-header .topbar')).toHaveCount(0);
   await page.screenshot({path: testInfo.outputPath('profile-mobile.png')});
-  await swipe(page, 400);
+  const identity = page.locator('.identity');
+  await expect(identity).toBeVisible();
+  const edgeY = await identity.evaluate(element => Math.round(element.getBoundingClientRect().top + 12));
+  await swipe(page, edgeY);
   await expect(page).toHaveURL(/\/home$/);
   await expect(page.locator('.conversation-rail')).toBeVisible();
 
   if (!(await page.locator('html').evaluate(node => node.classList.contains('light-theme')))) {
-    await page.getByRole('button', {name: 'Account menu'}).click();
-    await page.getByRole('menuitem', {name: 'Switch to light theme'}).click();
+    await workspaceTheme(page, 'light');
     await page.keyboard.press('Escape');
     await expect(page.getByRole('menu')).toBeHidden();
   }
@@ -179,6 +174,24 @@ test('mobile edge swipe returns selected chat and profile without replacing back
   await page.getByRole('button', {name: 'Back to chats'}).click();
   await expect(page.locator('.conversation-rail')).toBeVisible();
   await expect.poll(tracks).toContain('live');
+  const liveTracks = await tracks();
+  await showAccount(page);
+  await page.getByRole('button', {name: 'GIPHY loading privacy details'}).tap();
+  const disclosure = page.getByRole('dialog', {name: 'GIPHY loading privacy'});
+  await expect(disclosure).toContainText('IP address');
+  await expect(disclosure).toBeInViewport({ratio: 1});
+  await page.keyboard.press('Escape');
+  await expect(disclosure).toBeHidden();
+  await page.locator('.profile-sign-out').click();
+  await expect(page.getByRole('dialog', {name: 'Sign out all sessions?'})).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.profile-sign-out')).toBeFocused();
+  await page.locator('.profile-page').evaluate(element => { element.scrollTop = 0; });
+  const nav = page.getByRole('navigation', {name: 'Workspace'});
+  await expect(nav.getByRole('button', {name: 'Resume active call'})).toBeInViewport({ratio: 1});
+  await page.screenshot({path: testInfo.outputPath('profile-active-call-mobile.png')});
+  await nav.getByRole('button', {name: 'Chats'}).click();
+  expect(await tracks()).toEqual(liveTracks);
   await page.getByRole('button', {name: 'Swipe test group', exact: true}).click();
   page.once('dialog', dialog => dialog.accept());
   await page.locator('.chat-panel app-minimized-call-banner').getByRole('button', {name: 'End group call for everyone'}).click();
@@ -201,8 +214,31 @@ test('KYC profile edge swipe returns to admin', async ({browser}, testInfo) => {
     await page.getByRole('menuitem', {name: 'Profile'}).click();
     await expect(page).toHaveURL(/\/profile$/);
     await expect(page.getByRole('link', {name: 'Back to KYC admin'})).toBeVisible();
+    const account = page.getByRole('button', {name: 'Account menu'});
+    await account.click();
+    await expect(page.getByRole('menu')).toBeVisible();
+    await swipe(page, 400);
+    await expect(page).toHaveURL(/\/profile$/);
+    await expect(page.getByRole('menu')).toBeVisible();
+    await page.screenshot({path: testInfo.outputPath('kyc-profile-overlay-mobile.png')});
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({width, height: 844});
+      await expect(async () => {
+        const trigger = (await account.boundingBox())!;
+        const menu = (await page.getByRole('menu').boundingBox())!;
+        expect(menu.x).toBeGreaterThanOrEqual(0);
+        expect(menu.x + menu.width).toBeLessThanOrEqual(width + 1);
+        expect(menu.y).toBeGreaterThanOrEqual(0);
+        expect(menu.y + menu.height).toBeLessThanOrEqual(845);
+        expect(menu.x + menu.width).toBeGreaterThan(trigger.x);
+        expect(menu.x).toBeLessThan(trigger.x + trigger.width);
+        expect(Math.abs(menu.y - trigger.y - trigger.height)).toBeLessThanOrEqual(24);
+      }).toPass({timeout: 3000});
+      await page.screenshot({path: testInfo.outputPath(`kyc-profile-overlay-resized-${width}.png`)});
+    }
     await page.keyboard.press('Escape');
     await expect(page.getByRole('menu')).toBeHidden();
+    await expect(account).toBeFocused();
     await page.screenshot({path: testInfo.outputPath('kyc-profile-mobile.png')});
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     await swipe(page, 400);

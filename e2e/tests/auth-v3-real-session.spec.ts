@@ -1,3 +1,4 @@
+import {showAccount, workspaceProfile, signOutWorkspace} from './workspace-actions';
 import {Browser, BrowserContext, chromium, expect, Page, Response, test} from '@playwright/test';
 import {registerFixtureAccount, reloadSession, restoreSession} from './session-helpers';
 
@@ -73,8 +74,7 @@ async function registerWithInvitation(page: Page, browser: Browser, email: strin
 }
 
 async function logout(page: Page): Promise<void> {
-  await page.getByRole('button', {name: 'Account menu'}).click();
-  await page.getByRole('menuitem', {name: 'Sign out all sessions'}).click();
+  await signOutWorkspace(page);
   await expect(page).toHaveURL(/\/login$/);
 }
 
@@ -188,8 +188,7 @@ test('short-token-renewal', async ({page, browser}, info) => {
         console.log('Other protected request rejected', Date.now() - start, r.status());
       }
     });
-    await client.getByRole('button', {name: 'Account menu'}).click();
-    await client.getByRole('menuitem', {name: 'Profile'}).click();
+    await showAccount(client);
     const refreshProfile = client.getByRole('button', {name: 'Refresh profile'});
     await expect(refreshProfile).toBeEnabled();
     for (let cycle = 1; cycle <= 2; cycle++) {
@@ -213,13 +212,62 @@ test('short-token-renewal', async ({page, browser}, info) => {
       expect(unauthorized).toBe(0);
       expect(redirected).toBe(false);
       expect(await client.evaluate(() => performance.timeOrigin)).toBe(documentStart);
-      await expect(client).toHaveURL(`${chat}/profile`);
+      await expect(client).toHaveURL(`${chat}/home`);
+      await expect(workspaceProfile(client)).toHaveAttribute('aria-current', 'page');
       current = next;
       console.log(`Renewal ${cycle}: lifetime 30s, refresh POST 200, profile GET 200, same session and document`);
     }
   } finally {
     await persistent?.close();
   }
+});
+
+test('unavailable password sign-in requires an explicit restart and fresh credentials', async ({page}, info) => {
+  let submissions = 0;
+  let checks = 0;
+  await page.route(`${auth}/api/auth/v3/login`, route => {
+    submissions++;
+    return route.abort();
+  });
+  await page.route(`${auth}/api/auth/v3/cookies/request/status`, route => {
+    checks++;
+    return route.fulfill({json: {state: 'unavailable'}});
+  });
+  await page.goto(`${chat}/login`);
+  await page.getByRole('button', {name: 'Use password'}).click();
+  await page.getByLabel('Email address').fill('interrupted@example.test');
+  await page.getByLabel('Password', {exact: true}).fill(crypto.randomUUID());
+  await page.getByRole('button', {name: 'Sign in', exact: true}).click();
+  const check = page.getByRole('button', {name: 'Check sign-in'});
+  await expect(check).toBeVisible();
+  await expect(page.locator('app-notice')).toHaveCount(1);
+  const restart = page.getByRole('button', {name: 'Restart password sign-in'});
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate(value => localStorage.setItem('zwei_theme', value), theme);
+    await page.reload();
+    await check.click();
+    await expect(restart).toBeVisible();
+    await expect(page.locator('app-notice')).toHaveCount(1);
+    await expect(page.getByRole('button', {name: /Use password|Use email code/})).toHaveCount(0);
+    for (const width of [2560, 1440, 1024, 390]) {
+      await page.setViewportSize({width, height: 844});
+      await expect(restart).toBeInViewport({ratio: 1});
+      expect(await restart.evaluate(button => {
+        const card = button.closest('.auth-card')!.getBoundingClientRect();
+        const rect = button.getBoundingClientRect();
+        return document.documentElement.scrollWidth <= innerWidth && rect.left >= card.left &&
+          rect.right <= card.right && rect.bottom <= card.bottom && getComputedStyle(button).visibility === 'visible';
+      })).toBe(true);
+      if (width === 390 || width === 1440) {
+        await page.locator('.auth-card').screenshot({path: info.outputPath(`restart-${theme}-${width}.png`)});
+      }
+    }
+  }
+  await restart.click();
+  await expect(page.getByLabel('Password', {exact: true})).toHaveValue('');
+  await expect(page.getByRole('button', {name: 'Sign in', exact: true})).toBeDisabled();
+  expect(checks).toBe(3);
+  expect(submissions).toBe(1);
 });
 
 test('real HTTPS v3 password and OTP sessions rotate, restore, and revoke', async ({page, request, browser}) => {
@@ -241,8 +289,8 @@ test('real HTTPS v3 password and OTP sessions rotate, restore, and revoke', asyn
     new URL(response.url()).pathname === '/api/auth/v3/refresh' && response.request().method() === 'POST');
   await secondTab.goto(`${chat}/home`);
   expect((await refresh).status()).toBe(200);
-  await expect(secondTab.getByRole('button', {name: 'Account menu'})).toBeVisible();
-  await expect(page.getByRole('button', {name: 'Account menu'})).toBeVisible();
+  await expect(workspaceProfile(secondTab)).toBeVisible();
+  await expect(workspaceProfile(page)).toBeVisible();
   expect((await page.context().cookies(auth)).some(cookie =>
     cookie.name.startsWith('__Host-zwei_v3_refresh_') && cookie.httpOnly && cookie.secure)).toBe(true);
   for (let renewal = 0; renewal < 8; renewal++) {
@@ -251,10 +299,10 @@ test('real HTTPS v3 password and OTP sessions rotate, restore, and revoke', asyn
       new URL(response.url()).pathname === '/api/auth/v3/refresh' && response.request().method() === 'POST');
     await secondTab.reload();
     expect((await refreshed).status()).toBe(200);
-    await expect(secondTab.getByRole('button', {name: 'Account menu'})).toBeVisible();
+    await expect(workspaceProfile(secondTab)).toBeVisible();
   }
   await logout(page);
-  await expect(secondTab.getByRole('button', {name: 'Account menu'})).toBeHidden();
+  await expect(workspaceProfile(secondTab)).toBeHidden();
   await secondTab.close();
 
   await page.getByLabel('Email address').fill(email);
@@ -277,7 +325,7 @@ test('real HTTPS v3 password and OTP sessions rotate, restore, and revoke', asyn
     new URL(response.url()).pathname === '/api/auth/v3/refresh' && response.request().method() === 'POST');
   await page.reload();
   expect((await otpRefresh).status()).toBe(200);
-  await expect(page.getByRole('button', {name: 'Account menu'})).toBeVisible();
+  await expect(workspaceProfile(page)).toBeVisible();
   await logout(page);
 });
 
@@ -330,7 +378,7 @@ test('recovers an interrupted rotation at the cookie limit without signing out a
     }
   };
   recoveringTab.on('response', captureReservation);
-  const siblingMenu = page.getByRole('button', {name: 'Account menu'});
+  const siblingMenu = workspaceProfile(page);
   try {
     await checkSignIn.click();
     await expect(page.locator('html')).toHaveAttribute('data-session-recovery-changed', 'true');

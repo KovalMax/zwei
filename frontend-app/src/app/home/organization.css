@@ -26,14 +26,3 @@
 .search-results ~ .people-list { min-height: 140px; }
 .chat-filters button[aria-pressed=true] { box-shadow: inset 0 0 0 2px var(--zwei-brand-edge); }
 .chat-filters button[aria-pressed=false]:hover { color: var(--chat-text); background: var(--chat-surface-control); }
-.conversation-row:has(.pin-chat) { container-type: inline-size; }
-@container (max-width: 325px) {
-    .conversation-row .person-option {
-        display: grid; grid-template-columns: 36px minmax(0, 1fr) auto;
-        grid-template-rows: auto auto; column-gap: 6px; row-gap: 3px; padding: 6px;
-    }
-    .person-option .person-avatar { grid-row: 1 / 3; width: 36px; height: 36px; margin: 0; }
-    .person-option .conversation-copy { grid-column: 2 / 4; padding-right: 0; }
-    .person-option .conversation-time { position: static; grid-column: 2; }
-    .person-option .unread-count { position: static; grid-column: 3; }
-}

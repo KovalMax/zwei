@@ -5,23 +5,30 @@
 [data-bubble="Stone"] { --sent-bubble: light-dark(#e8e9e9, #384041); }
 .light-theme :is(.message-own, button[data-bubble]) { color-scheme: light; }
 .dark-theme :is(.message-own, button[data-bubble]) { color-scheme: dark; }
-[data-background="Plain"] app-home .workspace .chat-panel section.message-history[aria-label] { background: var(--grove-paper); }
-[data-background="Mist"] app-home .workspace .chat-panel section.message-history[aria-label] {
+[data-background="Plain"] app-home section.workspace main.chat-panel:has(section.message-history[aria-label]) { background: var(--grove-paper); }
+[data-background="Mist"] app-home section.workspace main.chat-panel:has(section.message-history[aria-label]) {
     background: linear-gradient(145deg, var(--zwei-brand-surface), var(--grove-paper) 72%);
 }
-app-home .workspace .chat-panel section.message-history[aria-label] {
+app-home section.workspace main.chat-panel:has(section.message-history[aria-label]) {
     background: radial-gradient(var(--grove-dots) 1px, transparent 1px) 0 0 / 19px 19px var(--grove-paper);
     font-family: var(--zwei-font);
 }
-app-home .message-history .message-list .message-bubble:not(.message-system) {
+app-home .workspace .chat-panel section.message-history[aria-label] {
+    background: transparent;
+    scroll-padding-block: 12px;
+}
+app-home .message-history .message-list .message-content {
     background: var(--grove-panel);
+    padding: 8px 13px;
+    border: 1px solid var(--chat-line);
     border-radius: 6px 18px 18px;
     box-shadow: 0 2px 6px #102e1f12;
 }
-app-home .message-history .message-list .message-bubble.message-own {
+app-home .message-history .message-list .message-own .message-content {
     background: var(--sent-bubble, var(--zwei-brand-surface));
     border-radius: 18px 6px 18px 18px;
 }
+app-home .message-list .message-system .message-content { background: transparent; padding: 0; border: 0; box-shadow: none; }
 app-home .message-list .message-heading .message-sender { min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
 app-home .message-list .message-bubble .message-meta time { font-size: 12px; }
 app-home .message-list .message-bubble .message-heading .reply-action { color: var(--zwei-brand-text); }
