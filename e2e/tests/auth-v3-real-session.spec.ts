@@ -1,4 +1,6 @@
 import {Browser, BrowserContext, chromium, expect, Page, Response, test, type Request} from '@playwright/test';
+import {Client} from 'pg';
+import {fixtureDatabaseConfig} from './legacy-message-fixture';
 import {registerFixtureAccount, reloadSession, restoreSession} from './session-helpers';
 
 // This scenario carries passwords, OTP codes, bootstrap selectors, and session
@@ -8,6 +10,8 @@ const chat = process.env.BASE_URL ?? 'https://chat.localhost';
 const admin = process.env.ADMIN_BASE_URL ?? 'https://kyc.localhost';
 const auth = process.env.AUTH_BASE_URL ?? 'https://auth.localhost';
 const logoutURL = `${auth}/api/auth/v3/logout`;
+const logoutRetryURL = logoutURL + '/retry';
+const logoutSettleURL = logoutURL + '/settle';
 const adminEmail = process.env.E2E_ADMIN_EMAIL ?? 'e2e-admin@example.test';
 const adminPassword = process.env.E2E_ADMIN_PASSWORD ?? 'Password123!';
 
@@ -400,7 +404,7 @@ for (const outcome of ['lost acknowledgement', 'server rejection'] as const) {
     const watchLogout = (request: Request) => {
       if (request.method() !== 'POST') return;
       const path = new URL(request.url()).pathname;
-      if (request.url() === logoutURL || request.url() === logoutURL + '/retry' ||
+      if ([logoutURL, logoutRetryURL, logoutSettleURL].includes(request.url()) ||
           path.startsWith('/api/auth/v3/cookies/retire')) requests.push(path);
     };
     page.on('request', watchLogout);
@@ -421,20 +425,158 @@ for (const outcome of ['lost acknowledgement', 'server rejection'] as const) {
     const send = page.getByRole('button', {name: 'Send sign-in code'});
     await expect(send).toBeDisabled();
     const [confirmation] = await Promise.all([
-      page.waitForResponse(response => response.url() === logoutURL + '/retry' && response.request().method() === 'POST'),
+      waitForPost(page, logoutRetryURL),
       retry.click(),
     ]);
     if (outcome === 'lost acknowledgement') {
       expect(confirmation.status()).toBe(204);
       await expect(retry).toBeHidden();
+      await expect(page.getByRole('button', {name: 'Finish signing out here'})).toBeHidden();
       await expect(send).toBeEnabled();
     } else {
-      expect(confirmation.ok()).toBe(false);
-      await expect(page.getByText('Could not confirm sign out. Try again.')).toBeVisible();
+      expect(confirmation.status()).toBe(401);
+      await expect(page.getByRole('button', {name: 'Finish signing out here'})).toBeEnabled();
       await expect(send).toBeDisabled();
       await expect(retry).toBeEnabled();
     }
     await expect(page.getByLabel('Email address')).toHaveValue(email);
     expect(requests).toEqual(['/api/auth/v3/logout', '/api/auth/v3/logout/retry']);
+  });
+}
+
+function waitForPost(page: Page, url: string): Promise<Response> {
+  return page.waitForResponse(response => response.url() === url && response.request().method() === 'POST');
+}
+
+async function offerLocalSignOut(page: Page, receiptStatus: number): Promise<void> {
+  const finish = page.getByRole('button', {name: 'Finish signing out here'});
+  await expect(finish).toBeHidden();
+  const [receipt] = await Promise.all([
+    waitForPost(page, logoutRetryURL),
+    page.getByRole('button', {name: 'Retry sign out'}).click(),
+  ]);
+  expect(receipt.status()).toBe(receiptStatus);
+  await expect(finish).toBeEnabled();
+  await expect(page.getByText('Other sessions may remain active.', {exact: false})).toBeVisible();
+}
+
+for (const proof of ['live', 'expired'] as const) {
+  const condition = proof === 'live' ? 'for a live session' : 'after the refresh cookie expired';
+  test(`replays a lost local sign-out answer ${condition}`, async ({page, browser}) => {
+    const email = `v3-settle-${crypto.randomUUID()}@example.test`;
+    const password = 'V3-test-password-271!';
+    await registerWithInvitation(page, browser, email, password);
+
+    const siblings: Page[] = [];
+    const contexts: BrowserContext[] = [];
+    const addSibling = async () => {
+      const context = await browser.newContext({ignoreHTTPSErrors: true, serviceWorkers: 'block'});
+      contexts.push(context);
+      const sibling = await context.newPage();
+      await sibling.goto(`${chat}/login`);
+      await loginWithPassword(sibling, email, password);
+      siblings.push(sibling);
+    };
+    const database = new Client(fixtureDatabaseConfig(process.env));
+    try {
+      await database.connect();
+      if (proof === 'live') await addSibling();
+
+      const posts: string[] = [];
+      page.on('request', request => {
+        if (request.method() === 'POST' && [logoutURL, logoutRetryURL, logoutSettleURL].includes(request.url())) {
+          posts.push(new URL(request.url()).pathname);
+        }
+      });
+      const requestFailed = (url: string) => page.waitForEvent('requestfailed', {
+        predicate: request => request.url() === url && request.method() === 'POST',
+      });
+      // Drop the upload entirely. Recovery starts with an unconfirmed operation.
+      await page.route(logoutURL, route =>
+        route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue());
+      await Promise.all([requestFailed(logoutURL), logout(page)]);
+      await page.unroute(logoutURL);
+
+      if (proof === 'expired') {
+        const {rowCount} = await database.query(
+          `UPDATE sessions SET created_at=now()-interval '2 minutes', expires_at=now()-interval '1 minute'
+           WHERE current_database()='messenger_test' AND user_id=(SELECT id FROM users WHERE email=$1)
+             AND revoked_at IS NULL AND expires_at>now()`,
+          [email],
+        );
+        expect(rowCount).toBe(1);
+        // Model the browser dropping the expired cookie. Retain the confirmed scope.
+        await page.context().clearCookies({name: /^__Host-zwei_v3_refresh_/});
+      }
+
+      const fixtureState = async () => {
+        const {rows} = await database.query<{active: number; attached: number}>(
+          `SELECT (SELECT count(*)::int FROM sessions s
+                   WHERE s.user_id=u.id AND s.revoked_at IS NULL AND s.expires_at>now()) AS active,
+                  (SELECT count(*)::int FROM browser_auth_heads h
+                   WHERE h.user_id=u.id AND h.current_refresh_hash IS NOT NULL) AS attached
+           FROM users u WHERE u.email=$1`,
+          [email],
+        );
+        return rows[0];
+      };
+      const send = page.getByRole('button', {name: 'Send sign-in code'});
+      await page.getByLabel('Email address').fill(email);
+      await expect(send).toBeDisabled();
+      const receiptStatus = proof === 'live' ? 401 : 409;
+      await offerLocalSignOut(page, receiptStatus);
+      await expect(send).toBeDisabled();
+      expect(await fixtureState()).toEqual(proof === 'live' ? {active: 2, attached: 2} : {active: 0, attached: 1});
+
+      const finish = page.getByRole('button', {name: 'Finish signing out here'});
+      let committedStatus: number | undefined;
+      // Let the real endpoint commit, then lose the answer to the browser.
+      await page.route(logoutSettleURL, async route => {
+        if (route.request().method() !== 'POST') return route.continue();
+        // A transport error can include request headers. Report only status.
+        committedStatus = await route.fetch({maxRedirects: 0}).then(response => response.status(), () => undefined);
+        await route.abort('connectionreset');
+      });
+      await Promise.all([requestFailed(logoutSettleURL), finish.click()]);
+      await page.unroute(logoutSettleURL);
+      expect(committedStatus, 'The first local completion must commit before its answer is lost').toBe(200);
+      expect(await fixtureState()).toEqual({active: siblings.length, attached: siblings.length});
+      await expect(page.getByRole('button', {name: 'Retry sign out'})).toBeEnabled();
+      await expect(send).toBeDisabled();
+
+      // The replay must preserve a fresh session created after the first commit.
+      await addSibling();
+      await page.reload();
+      await page.getByLabel('Email address').fill(email);
+      await expect(send).toBeDisabled();
+      await offerLocalSignOut(page, receiptStatus);
+      const [replay] = await Promise.all([waitForPost(page, logoutSettleURL), finish.click()]);
+      expect(replay.status()).toBe(200);
+      await expect(page.getByText('This session has ended. Other sessions may still be active.', {exact: false})).toBeVisible();
+      await expect(page.getByRole('button', {name: 'Retry sign out'})).toBeHidden();
+      await expect(send).toBeEnabled();
+      await expect(page.getByLabel('Email address')).toHaveValue(email);
+
+      await page.reload();
+      await page.getByLabel('Email address').fill(email);
+      await expect(send).toBeEnabled();
+      await expect(page.getByRole('button', {name: 'Retry sign out'})).toBeHidden();
+
+      for (const sibling of siblings) {
+        const [refresh] = await Promise.all([waitForPost(sibling, `${auth}/api/auth/v3/refresh`), sibling.reload()]);
+        expect(refresh.status()).toBe(200);
+        await expect(sibling.getByRole('button', {name: 'Account menu'})).toBeVisible();
+      }
+      expect(await fixtureState()).toEqual({active: siblings.length, attached: siblings.length});
+      expect(posts).toEqual([
+        '/api/auth/v3/logout',
+        '/api/auth/v3/logout/retry',
+        '/api/auth/v3/logout/settle',
+        '/api/auth/v3/logout/retry',
+        '/api/auth/v3/logout/settle',
+      ]);
+    } finally {
+      await Promise.all([database.end(), ...contexts.map(context => context.close())]);
+    }
   });
 }

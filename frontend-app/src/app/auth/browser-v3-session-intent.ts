@@ -18,6 +18,7 @@ export interface BrowserV3Intent {
     readonly pending: PendingOperation | null;
     /** Deselect these proofs locally and let the server verify eligibility for retirement. */
     readonly retiring: readonly string[];
+    readonly logoutSessionEnded?: true;
 }
 
 export class BrowserV3IntentTransaction {
@@ -71,7 +72,9 @@ function parseIntent(raw: string | null): BrowserV3Intent {
         (!binding || pending.browserId !== binding.browserId || pending.generation !== binding.generation)) {
         throw new BrowserCookieLedgerError('storage-unavailable');
     }
-    return {scopeId, binding, pending, retiring};
+    const intent = {scopeId, binding, pending, retiring};
+    return !binding && field(value, 'logoutSessionEnded') === true
+        ? {...intent, logoutSessionEnded: true} : intent;
 }
 
 function parsePending(value: unknown): PendingOperation | null {

@@ -28,7 +28,7 @@ export type BrowserCookieRequestStatus =
     {readonly state: 'committed_present'; readonly cookieName: string};
 
 type BrowserCookieLedgerErrorKind = 'invalid-request' | 'invalid-response' | 'scope-changed' | 'operation-pending' |
-    'storage-unavailable' | 'scope-proof-required' | 'scope-bootstrap-expired' | 'capacity';
+    'storage-unavailable' | 'scope-proof-required' | 'scope-bootstrap-expired' | 'capacity' | 'logout-receipt-unavailable';
 
 export class BrowserCookieLedgerError extends Error {
     override name = 'BrowserCookieLedgerError';

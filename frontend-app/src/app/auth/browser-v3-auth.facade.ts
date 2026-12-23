@@ -62,6 +62,11 @@ export class BrowserV3AuthFacade implements OnDestroy {
         return this.adapter.pendingLogoutOperation();
     }
 
+    get logoutSessionEnded(): boolean {
+        this.intentRevision();
+        return this.adapter.logoutSessionEnded();
+    }
+
     check(force = false): Observable<BrowserV3Readiness> {
         return defer(() => {
             if (this.capabilityCheck) return this.capabilityCheck;
@@ -195,6 +200,10 @@ export class BrowserV3AuthFacade implements OnDestroy {
 
     retryLogout(expected: BrowserV3PendingLogout): Observable<void> {
         return this.whenReady(() => this.adapter.confirmAccountLogout(expected, this.announceIntentChange));
+    }
+
+    finishLogoutHere(expected: BrowserV3PendingLogout): Observable<void> {
+        return this.whenReady(() => this.adapter.finishLogoutHere(expected, this.announceIntentChange));
     }
 
     private start(action: () => Observable<BrowserV3Session>, otp = false): Observable<Token> {
