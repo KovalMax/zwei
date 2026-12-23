@@ -26,7 +26,7 @@
     }
 </dialog>
 <dialog #editDialog class="receipt-dialog" aria-labelledby="change-heading" (cancel)="changes?.close()"
-        (click)="!changes?.saving() && backdropClick($event, editDialog) && changes?.close()">
+        (click)="!changes?.saving() && backdropClick($event, editDialog) ? changes?.close() : null">
     @if (changes && changes.target(); as target) {
         <form (ngSubmit)="changes.save()">
             @if (changes.action === 'edit') {
