@@ -34,9 +34,36 @@ func (c BrowserV3Logout) ReceiptDigest(scope BrowserCookieScope) [32]byte {
 	return digest
 }
 
+type BrowserV3LogoutSettlement struct {
+	RequestID, Subject, Browser, Generation uuid.UUID
+	CookieName                              string
+	Proof                                   *BrowserCookieProof // nil only when the exact cookie is absent
+}
+
+func (c BrowserV3LogoutSettlement) Valid() bool {
+	if c.RequestID == uuid.Nil || c.Subject == uuid.Nil || c.Browser == uuid.Nil || c.Generation == uuid.Nil {
+		return false
+	}
+	if c.Proof != nil {
+		return c.CookieName == c.Proof.Name && c.Proof.Valid() && *c.Proof == BrowserV3RefreshProof(c.Proof.Hash)
+	}
+	return ValidBrowserV3ProofName(c.CookieName)
+}
+
+const (
+	BrowserV3AccountConfirmed = "account_confirmed"
+	BrowserV3SessionEnded     = "session_ended"
+)
+
+type BrowserV3LogoutOutcome struct {
+	State              string
+	RetirementRequired bool
+}
+
 type BrowserV3LogoutRepository interface {
 	LogoutBrowserV3Account(context.Context, BrowserCookieScope, BrowserV3Logout) error
 	ConfirmBrowserV3AccountLogout(context.Context, BrowserCookieScope, BrowserV3Logout) error
+	SettleBrowserV3Logout(context.Context, BrowserCookieScope, BrowserV3LogoutSettlement) (BrowserV3LogoutOutcome, error)
 }
 
 func (s *BrowserV3Sessions) Logout(ctx context.Context, scope BrowserCookieScope, cmd BrowserV3Logout) error {
@@ -45,4 +72,8 @@ func (s *BrowserV3Sessions) Logout(ctx context.Context, scope BrowserCookieScope
 
 func (s *BrowserV3Sessions) ConfirmLogout(ctx context.Context, scope BrowserCookieScope, cmd BrowserV3Logout) error {
 	return s.repository.ConfirmBrowserV3AccountLogout(ctx, scope, cmd)
+}
+
+func (s *BrowserV3Sessions) SettleLogout(ctx context.Context, scope BrowserCookieScope, cmd BrowserV3LogoutSettlement) (BrowserV3LogoutOutcome, error) {
+	return s.repository.SettleBrowserV3Logout(ctx, scope, cmd)
 }
