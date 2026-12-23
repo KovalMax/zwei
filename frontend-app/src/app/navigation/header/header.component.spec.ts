@@ -34,7 +34,8 @@ describe('HeaderComponent', () => {
         component.logoutError = true;
         fixture.detectChanges();
         expect(!!fixture.nativeElement.querySelector('.topbar')).toBe(route === '/admin');
-        expect(fixture.nativeElement.querySelector('.header-logout-notice').textContent).toContain('Retry');
+        expect(fixture.nativeElement.querySelector('.header-logout-notice').textContent).toContain('Sign out could not be completed.');
+        expect(fixture.nativeElement.querySelector('.header-logout-notice button')).toBeNull();
     });
 
     it('drops previous profiles on account change and ignores late responses after logout', () => {
@@ -92,7 +93,7 @@ describe('HeaderComponent', () => {
         expect(unsubscribe).toHaveBeenCalledOnce();
     });
 
-    it('retries a Profile sign-out from the shell notice without a workspace toolbar', () => {
+    it('requires a new Profile request to retry a failed sign-out without a workspace toolbar', () => {
         vi.spyOn(TestBed.inject(Router), 'url', 'get').mockReturnValue('/home');
         const logout = vi.spyOn(TestBed.inject(AuthService), 'logout')
             .mockReturnValueOnce(throwError(() => new Error('offline')))
@@ -101,9 +102,10 @@ describe('HeaderComponent', () => {
         TestBed.inject(AccountActions).requestSignOut();
         fixture.detectChanges();
         expect(fixture.nativeElement.querySelector('.topbar')).toBeNull();
-        const retry = fixture.nativeElement.querySelector('.header-logout-notice button') as HTMLButtonElement;
-        expect(retry.textContent).toContain('Retry');
-        retry.click();
+        expect(fixture.nativeElement.querySelector('.header-logout-notice').textContent).toContain('Sign out could not be completed.');
+        expect(fixture.nativeElement.querySelector('.header-logout-notice button')).toBeNull();
+        expect(logout).toHaveBeenCalledOnce();
+        TestBed.inject(AccountActions).requestSignOut();
         fixture.detectChanges();
         expect(logout).toHaveBeenCalledTimes(2);
         expect(fixture.nativeElement.querySelector('.header-logout-notice')).toBeNull();
@@ -130,6 +132,53 @@ describe('HeaderComponent', () => {
         const alert = fixture.nativeElement.querySelector('[role="alert"]') as HTMLElement;
         expect(alert.textContent).toContain('server session may still be active');
         expect(alert.textContent).toContain('Web Locks');
+        expect(navigate).not.toHaveBeenCalled();
+    });
+
+    it('leaves an unconfirmed sign-out to the login page, which can confirm it without repeating it', () => {
+        const auth = TestBed.inject(AuthService);
+        vi.spyOn(auth, 'pendingLogout', 'get').mockReturnValue(true);
+        vi.spyOn(auth, 'logout').mockReturnValue(throwError(() => new Error('lost response')));
+        const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+        fixture.detectChanges();
+        component.onLogout();
+        fixture.detectChanges();
+        expect(navigate).toHaveBeenCalledExactlyOnceWith(['login']);
+        expect(fixture.nativeElement.querySelector('.header-logout-notice')).toBeNull();
+    });
+
+    it('drops the notice of an earlier sign-out when a new session starts', () => {
+        const auth = TestBed.inject(AuthService);
+        vi.spyOn(auth, 'profile').mockReturnValue(EMPTY);
+        vi.spyOn(auth, 'logout').mockReturnValue(throwError(() => new Error('not dispatched')));
+        fixture.detectChanges();
+        component.onLogout();
+        auth.token.next(null);
+        fixture.detectChanges();
+        const notice = fixture.nativeElement.querySelector('.header-logout-notice');
+        expect(notice?.textContent).toContain('Sign out could not be completed.');
+        expect(notice?.querySelector('button')).toBeNull();
+
+        auth.token.next({token_type: 'Bearer', access_token: 'new-session', expires_in: 0});
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('.header-logout-notice')).toBeNull();
+    });
+
+    it('ignores an earlier sign-out failure after a new session starts', () => {
+        const auth = TestBed.inject(AuthService);
+        const revoke = new Subject<void>();
+        const logout = vi.spyOn(auth, 'logout').mockReturnValue(revoke);
+        vi.spyOn(auth, 'profile').mockReturnValue(EMPTY);
+        const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+        fixture.detectChanges();
+        component.onLogout();
+        component.onLogout();
+        expect(logout).toHaveBeenCalledOnce();
+
+        auth.token.next({token_type: 'Bearer', access_token: 'new-session', expires_in: 0});
+        revoke.error(new Error('late response'));
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('.header-logout-notice')).toBeNull();
         expect(navigate).not.toHaveBeenCalled();
     });
 

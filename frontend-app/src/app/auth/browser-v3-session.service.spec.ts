@@ -1,16 +1,29 @@
 import {provideHttpClient, withInterceptors} from '@angular/common/http';
 import {HttpTestingController, provideHttpClientTesting} from '@angular/common/http/testing';
+import {Component, DestroyRef, inject} from '@angular/core';
+import {takeUntilDestroyed} from '@angular/core/rxjs-interop';
 import {TestBed} from '@angular/core/testing';
 import {firstValueFrom} from 'rxjs';
 import {SKIP_AUTH_INTERCEPTOR} from './auth-interceptor.service';
 import {BrowserV3AuthFacade} from './browser-v3-auth.facade';
-import {BrowserV3SessionService} from './browser-v3-session.service';
+import {BrowserV3PendingLogout, BrowserV3SessionService} from './browser-v3-session.service';
 import {HostService} from './host.service';
+
+@Component({template: `{{ facade.pendingPurpose ?? 'idle' }}`})
+class WaitingForLogout {
+    readonly facade = inject(BrowserV3AuthFacade);
+    private readonly destroyRef = inject(DestroyRef);
+
+    retry(operation: BrowserV3PendingLogout): void {
+        this.facade.retryLogout(operation).pipe(takeUntilDestroyed(this.destroyRef)).subscribe();
+    }
+}
 
 describe('BrowserV3SessionService (staged)', () => {
     const root = 'https://auth.localhost/api/auth/v3/';
     const bootstrapKey = 'zwei.auth.v3.bootstrap:https://auth.localhost';
-    const sessionKey = 'zwei.auth.v3.session:https://auth.localhost';
+    const host = {browserCookieLedgerEndpoint: () => root + 'cookies/', isAdminHost: () => false};
+    const sessionKey = 'zwei.auth.v3.session:' + new URL(host.browserCookieLedgerEndpoint()).origin;
     const bootstrap = 'b0b48395-ca89-453d-9f4f-2cbc7e7b5118';
     const scope = 'eec7c083-9306-9a42-81c2-92f409463077';
     const requestId = 'c0b48395-ca89-453d-9f4f-2cbc7e7b5118';
@@ -47,7 +60,7 @@ describe('BrowserV3SessionService (staged)', () => {
                     return next(request);
                 }])),
                 provideHttpClientTesting(),
-                {provide: HostService, useValue: {browserCookieLedgerEndpoint: () => root + 'cookies/', isAdminHost: () => false}},
+                {provide: HostService, useValue: host},
             ],
         });
         adapter = TestBed.inject(BrowserV3SessionService);
@@ -426,10 +439,59 @@ describe('BrowserV3SessionService (staged)', () => {
         (await post('logout', body)).error(new ProgressEvent('error'));
         expect(await first).toEqual(expect.objectContaining({status: 0}));
         expect(adapter.selectedBinding()).toBeNull();
-        const retry = firstValueFrom(adapter.confirmAccountLogout());
+        reloadAdapter();
+        const expected = {requestId: generation, binding};
+        expect(adapter.pendingLogoutOperation()).toEqual(expected);
+        const retry = firstValueFrom(adapter.confirmAccountLogout(expected));
         (await post('logout/retry', body)).flush(null, {status: 204, statusText: 'No Content'});
         await expect(retry).resolves.toBeUndefined();
         expect(adapter.selectedBinding()).toBeNull();
+    });
+
+    it('updates a remounted sign-in view when a dispatched confirmation outlives its initiating view', async () => {
+        const fixture = TestBed.createComponent(WaitingForLogout);
+        await signIn();
+        const expected = {requestId: generation, binding};
+        const body = {...selectors, request_id: generation, subject, cookie_name: cookieName, mode: 'account_wide'};
+        const original = firstValueFrom(adapter.logoutAccount(binding)).catch(error => error);
+        (await post('logout', body)).error(new ProgressEvent('error'));
+        await original;
+
+        fixture.componentInstance.retry(expected);
+        (await post('readiness', {})).flush({ready: true});
+        const receipt = await post('logout/retry', body);
+        fixture.destroy();
+
+        const remounted = TestBed.createComponent(WaitingForLogout);
+        await remounted.whenStable();
+        expect(remounted.nativeElement.textContent).toBe('logout');
+        receipt.flush(null, {status: 204, statusText: 'No Content'});
+        await remounted.whenStable();
+        expect(remounted.nativeElement.textContent).toBe('idle');
+    });
+
+    it.each([
+        {requestId: subject, binding},
+        {requestId: generation, binding: {...binding, cookieName: nextCookie}},
+    ])('ignores a queued confirmation after the pending request or proof is replaced', async (replacement: BrowserV3PendingLogout) => {
+        await signIn();
+        const expected = {requestId: generation, binding};
+        const original = firstValueFrom(adapter.logoutAccount(binding)).catch(error => error);
+        const body = {...selectors, request_id: generation, subject, cookie_name: cookieName, mode: 'account_wide'};
+        const sent = await post('logout', body);
+        expect(adapter.pendingLogoutOperation()).toEqual(expected);
+        const queued = firstValueFrom(adapter.confirmAccountLogout(expected));
+
+        localStorage.setItem(sessionKey, JSON.stringify({
+            scopeId: scope, binding: replacement.binding, retiring: [],
+            pending: {...selectors, requestId: replacement.requestId, browserId, generation, phase: 'dispatched', purpose: 'logout'},
+        }));
+        sent.error(new ProgressEvent('error'));
+        await original;
+        await expect(queued).rejects.toMatchObject({kind: 'scope-changed'});
+        expect(adapter.pendingLogoutOperation()).toEqual(replacement);
+        http.expectNone(root + 'logout/retry');
+        http.expectNone(root + 'logout');
     });
 
     it('does not dispatch a writer when the ledger reports capacity, even after an interrupted reserve', async () => {

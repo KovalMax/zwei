@@ -1,11 +1,11 @@
 import {HttpErrorResponse} from '@angular/common/http';
-import {Injectable, OnDestroy, inject} from '@angular/core';
+import {Injectable, OnDestroy, inject, signal} from '@angular/core';
 import {BehaviorSubject, Observable, Subject, catchError, defer, filter, finalize, map, merge, of, pairwise, shareReplay, switchMap} from 'rxjs';
 import {AuthCookieLockUnavailableError} from './auth-cookie-lock.service';
 import {BrowserV3Readiness} from './browser-cookie-ledger.service';
 import {BrowserCookieLedgerError} from './browser-cookie-ledger.model';
 import {BrowserV3Binding, BrowserV3Invitation, BrowserV3Login, BrowserV3OtpChallenge, BrowserV3PendingRegistration, BrowserV3Session, BrowserV3Setup, sameV3Binding} from './browser-v3-session.mapper';
-import {BrowserV3SessionService} from './browser-v3-session.service';
+import {BrowserV3PendingLogout, BrowserV3SessionService} from './browser-v3-session.service';
 import {HostService} from './host.service';
 import type {Token} from './token';
 
@@ -31,10 +31,13 @@ export class BrowserV3AuthFacade implements OnDestroy {
     private challenge?: BrowserV3OtpChallenge;
     private revision = 0;
     restoreFailure: 'lock-unavailable' | 'temporarily-unavailable' | null = null;
+    private readonly intentRevision = signal(0);
     private readonly storageChanged = (event: StorageEvent): void => {
+        const sessionChanged = event.key === this.adapter.sessionStorageKey;
+        if (event.key === null || sessionChanged) this.announceIntentChange();
         if (!this.ownedBinding) return;
         if (event.key === null || event.key.startsWith('zwei.auth.v3.bootstrap:')) this.clear();
-        else if (event.key.startsWith('zwei.auth.v3.session:')) this.sessionIsCurrent();
+        else if (sessionChanged) this.sessionIsCurrent();
     };
 
     constructor() {
@@ -50,7 +53,13 @@ export class BrowserV3AuthFacade implements OnDestroy {
     }
 
     get pendingPurpose() {
+        this.intentRevision();
         return this.adapter.pendingPurpose();
+    }
+
+    get pendingLogoutOperation(): BrowserV3PendingLogout | null {
+        this.intentRevision();
+        return this.adapter.pendingLogoutOperation();
     }
 
     check(force = false): Observable<BrowserV3Readiness> {
@@ -200,12 +209,12 @@ export class BrowserV3AuthFacade implements OnDestroy {
             this.clear();
             if (!revoke) return of(undefined);
             if (!binding) throw new BrowserCookieLedgerError('scope-changed');
-            return this.whenReady(() => this.adapter.logoutAccount(binding));
+            return this.whenReady(() => this.adapter.logoutAccount(binding, this.announceIntentChange));
         });
     }
 
-    retryLogout(): Observable<void> {
-        return this.whenReady(() => this.adapter.confirmAccountLogout());
+    retryLogout(expected: BrowserV3PendingLogout): Observable<void> {
+        return this.whenReady(() => this.adapter.confirmAccountLogout(expected, this.announceIntentChange));
     }
 
     private start(action: () => Observable<BrowserV3Session>, otp = false): Observable<Token> {
@@ -218,6 +227,10 @@ export class BrowserV3AuthFacade implements OnDestroy {
             }));
         });
     }
+
+    private readonly announceIntentChange = (): void => {
+        this.intentRevision.update(count => count + 1);
+    };
 
     private clear(requireSignIn = true): void {
         this.revision++;
