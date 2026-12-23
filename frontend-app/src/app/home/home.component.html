@@ -98,7 +98,7 @@
             (back)="changeSection('chats')" (profileChanged)="profile = $event"></app-profile>
         @if (section === 'calls' && callHistory) {
             @let recent = callHistory.recent;
-            <div class="chat-filters" role="group" aria-label="Filter calls">
+            <div class="workspace-tabs" role="group" aria-label="Filter calls">
                 @for (filter of callFilters; track filter) {
                     <button type="button" [attr.aria-pressed]="filter === callFilter" (click)="callFilter = filter">{{ filter }}</button>
                 }
@@ -116,8 +116,12 @@
                 @for (row of filteredCalls(recent.items()); track row.id) {
                     <article class="past-call" [class.missed]="row.missed">
                         <button type="button" class="past-detail" (click)="openPastCall(row)">
+                            <span class="call-mark" aria-hidden="true">
+                                @if (row.group) { <zwei-icon name="group"></zwei-icon> }
+                                @else { {{ callerInitials(row.name) }} }
+                            </span>
                             <strong>{{ row.name }}</strong>
-                            <span>{{ row.label }}</span>
+                            <span class="call-outcome">{{ row.label }}</span>
                             <time [attr.datetime]="row.started">{{ row.started | date:'MMM d, y · HH:mm' }}</time>
                         </button>
                         <button type="button" [disabled]="callEntryDisabled" [attr.aria-label]="'Video call ' + row.name" (click)="openPastCall(row, true)"><zwei-icon name="videocam"></zwei-icon></button>
@@ -232,7 +236,7 @@
                     <p class="rail-section" role="status">More groups may match. Load more to search them.</p>
                 }
             } @else if (archiveMode === 'active' && (items.length || rail.count || chatFilter !== 'All')) {
-                <div class="chat-filters" role="group" aria-label="Filter chats">
+                <div class="workspace-tabs" role="group" aria-label="Filter chats">
                     @for (filter of filters; track filter) {
                         <button type="button" [attr.aria-pressed]="filter === chatFilter" (click)="chatFilter = filter">{{ filter }}</button>
                     }

@@ -3,14 +3,13 @@
 [data-bubble="Lilac"] { --sent-bubble: light-dark(#efe6ff, #403458); }
 [data-bubble="Sand"] { --sent-bubble: light-dark(#faebcf, #49391e); }
 [data-bubble="Stone"] { --sent-bubble: light-dark(#e8e9e9, #384041); }
-.light-theme :is(.message-own, button[data-bubble]) { color-scheme: light; }
-.dark-theme :is(.message-own, button[data-bubble]) { color-scheme: dark; }
-[data-background="Plain"] app-home section.workspace main.chat-panel:has(section.message-history[aria-label]) { background: var(--grove-paper); }
-[data-background="Mist"] app-home section.workspace main.chat-panel:has(section.message-history[aria-label]) {
-    background: linear-gradient(145deg, var(--zwei-brand-surface), var(--grove-paper) 72%);
-}
+.light-theme :is(.message-own, [data-bubble]) { color-scheme: light; }
+.dark-theme :is(.message-own, [data-bubble]) { color-scheme: dark; }
+:root { --conversation-wallpaper: radial-gradient(var(--grove-dots) 1px, transparent 1px) 0 0 / 19px 19px var(--grove-paper); }
+[data-background="Plain"] { --conversation-wallpaper: var(--grove-paper); }
+[data-background="Mist"] { --conversation-wallpaper: linear-gradient(145deg, var(--zwei-brand-surface), var(--grove-paper) 72%); }
 app-home section.workspace main.chat-panel:has(section.message-history[aria-label]) {
-    background: radial-gradient(var(--grove-dots) 1px, transparent 1px) 0 0 / 19px 19px var(--grove-paper);
+    background: var(--conversation-wallpaper);
     font-family: var(--zwei-font);
 }
 app-home .workspace .chat-panel section.message-history[aria-label] {
@@ -18,13 +17,16 @@ app-home .workspace .chat-panel section.message-history[aria-label] {
     scroll-padding-block: 12px;
 }
 app-home .message-history .message-list .message-content {
+    color: var(--chat-text-strong);
     background: var(--grove-panel);
     padding: 8px 13px;
     border: 1px solid var(--chat-line);
     border-radius: 6px 18px 18px;
     box-shadow: 0 2px 6px #102e1f12;
 }
-app-home .message-history .message-list .message-own .message-content {
+app-home .message-history .message-list .message-own .message-content,
+app-browser-settings .preview .preview-sent {
+    color: var(--chat-text-strong);
     background: var(--sent-bubble, var(--zwei-brand-surface));
     border-radius: 18px 6px 18px 18px;
 }

@@ -76,7 +76,7 @@
 .profile-page .profile-card :is(.eyebrow, .back-link) { color: var(--zwei-brand-text); }
 .profile-page .profile-card :is(dt, .alert-settings p, .alert-options small) { color: var(--chat-muted); }
 .profile-page .profile-card .alert-options button.selected, .profile-page .profile-card .profile-refresh {
-    background: var(--zwei-brand-surface);
+    background: color-mix(in srgb, var(--chat-text) 7%, transparent);
     border-color: var(--zwei-brand-edge);
     color: var(--zwei-brand-text);
     min-height: 44px;

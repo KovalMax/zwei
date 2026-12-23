@@ -380,7 +380,15 @@ app-home .workspace .conversation-rail .discovery-row .search-field {
     min-width: 0; flex: 1; --chat-search-label: var(--chat-text-strong);
 }
 app-home .workspace .conversation-rail .discovery-row .search-field .mat-mdc-text-field-wrapper { background: var(--grove-paper); }
-app-home .workspace .conversation-rail .search-results { background: var(--grove-panel); }
+app-home .workspace .conversation-rail .search-results { border: 0; box-shadow: none; background: var(--grove-panel); }
+app-home .workspace .conversation-rail :is(.contact-row,.conversation-row) .person-avatar {
+    background: color-mix(in srgb, var(--chat-text) 8%, var(--grove-panel));
+    color: var(--chat-text-strong);
+}
+app-home .workspace .conversation-rail .contact-row button:not(.search-result,.contact-chat) {
+    border-radius: 50%; color: var(--chat-text);
+}
+app-home .workspace .conversation-rail .contact-row button[aria-pressed=true] { color: var(--zwei-brand-edge); }
 html.dark-theme app-home .workspace .chat-panel:has(.chat-empty) form.composer:has(textarea:disabled) {
     background: var(--grove-panel);
 }
@@ -391,10 +399,26 @@ app-home .workspace .conversation-rail .discovery-row button.new-group-button {
     flex: none; width: 48px; height: 48px; margin: 4px 0; padding: 0; border: 0; cursor: pointer;
     background: var(--zwei-mint); color: var(--zwei-mint-ink); border-radius: 14px;
 }
-app-home .workspace .conversation-rail .chat-filters button[aria-pressed=true] {
-    background: var(--grove-panel); box-shadow: 0 1px 5px #102e1f12;
+.workspace-tabs { display: flex; gap: 4px; flex: none; }
+.workspace-tabs button {
+    position: relative; flex: 1; min-height: 44px; padding: 0; border: 0; border-radius: 10px;
+    background: transparent; color: var(--chat-muted); font: 600 .875rem/1.35 var(--zwei-font); cursor: pointer;
 }
-app-home .workspace .conversation-rail .chat-filters { background: var(--grove-paper); padding: 3px; border-radius: 15px; }
+.workspace-tabs button[aria-pressed=true] { color: var(--chat-text-strong); }
+.workspace-tabs button[aria-pressed=true]::after {
+    content: ""; position: absolute; inset: auto 0 1px; margin-inline: auto; width: 24px; height: 3px;
+    background: var(--zwei-brand-edge); border-radius: 3px;
+}
+.workspace-tabs button:focus-visible { outline: 2px solid var(--zwei-focus); outline-offset: -2px; }
+@media (hover: hover) {
+    .workspace-tabs button:hover, app-home .workspace .conversation-rail .contact-row button:enabled:hover,
+    app-home .workspace .conversation-rail .people-list .person-option:hover {
+        background: color-mix(in srgb, var(--chat-text) 6%, transparent);
+    }
+}
+app-home .workspace .conversation-rail .people-list .person-option.selected {
+    background: color-mix(in srgb, var(--chat-text) 10%, transparent);
+}
 app-home .workspace .conversation-rail .rail-section { font-size: 11px; text-transform: uppercase; letter-spacing: .09em; }
 app-home .people-list .conversation-row { position: relative; flex: none; }
 app-home .people-list .conversation-row :is(.pin-chat,.archive-chat-button) {
@@ -426,24 +450,7 @@ app-home .conversation-row .person-option .unread-count { position: static; grid
     app-home .people-list .conversation-row:not(:focus-within) :is(.pin-chat,.archive-chat-button) { visibility: hidden; }
 }
 app-profile .profile-card .identity strong { font: 700 20px var(--zwei-font); }
-app-profile .profile-card .profile-tabs {
-    display: flex;
-    margin-top: 16px;
-    padding: 4px;
-    border-radius: 16px;
-    background: var(--grove-paper);
-}
-app-profile .profile-tabs button {
-    flex: 1;
-    min-height: 44px;
-    background: transparent;
-    border: none;
-    border-radius: 12px;
-    color: var(--chat-text-strong);
-    font: 700 13px var(--zwei-font);
-    cursor: pointer;
-}
-app-profile .profile-tabs button[aria-pressed=true] { background: var(--zwei-brand-surface); }
+app-profile .profile-tabs { margin-top: 16px; }
 app-profile .profile-card app-browser-settings fieldset button { flex: 1; }
 app-profile .profile-card app-browser-settings fieldset { margin-block: 12px; }
 app-profile .profile-card app-browser-settings legend { padding-bottom: 6px; }
@@ -491,3 +498,10 @@ app-home .group-settings-panel .group-members { max-height: none; overflow: visi
         & .group-members { height: 100%; max-height: min(100%, var(--roster-aligned-height, 100%)); overflow: hidden auto; align-content: start; }
     }
 }
+app-home .past-calls .app-notice {
+    border: 0;
+    padding: 6px 12px;
+    align-items: center;
+}
+app-home .past-calls .app-notice p { flex-basis: 10rem; }
+app-home .past-calls .app-notice button { border: 0; padding-inline: 8px; align-self: center; }

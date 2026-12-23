@@ -1,22 +1,48 @@
-.past-calls { flex: 1; min-height: 0; overflow: auto; padding: 8px 12px; }
-.past-call, .past-event, .past-empty {
+.past-call button {
+    display: grid; place-items: center; min-width: 44px; min-height: 44px;
+    background: transparent; color: var(--chat-text); border: 0; padding: 0;
+    font: 600 .875rem/1.35 var(--zwei-font); cursor: pointer; border-radius: 50%;
+}
+.past-calls { flex: 1; min-height: 0; overflow: auto; padding-block: 8px; container-type: inline-size; }
+.past-call { display: flex; align-items: center; border-radius: 14px; padding-block: 5px; }
+.past-call .past-detail {
+    flex: 1; min-width: 0; grid-template-columns: auto minmax(0, 1fr);
+    justify-items: start; text-align: start; gap: 2px 12px; padding: 5px 6px;
+    border-radius: 12px; overflow-wrap: anywhere;
+}
+.call-mark {
+    grid-row: 1 / 4; display: grid; place-items: center; width: 40px; height: 40px;
+    border-radius: 50%; background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.past-detail strong { color: var(--chat-text-strong); font-size: .9375rem; }
+.call-outcome, .past-detail time { color: var(--chat-muted); font-weight: 500; font-size: .8125rem; }
+.past-detail time { font-size: .75rem; font-variant-numeric: tabular-nums; }
+.past-call.missed .call-outcome { color: var(--chat-danger-text); }
+.past-call button:disabled { opacity: .55; cursor: default; }
+.past-empty { display: grid; justify-items: center; gap: 10px; margin: 32px 0; color: var(--chat-muted); }
+@container (width < 285px) {
+    .past-call .past-detail { grid-template-columns: minmax(0, 1fr); }
+    .call-mark { display: none; }
+}
+@media (hover: hover) {
+    .past-call:has(.past-detail:hover), .past-call button:not(.past-detail):enabled:hover {
+        background: color-mix(in srgb, var(--chat-text) 6%, transparent);
+    }
+}
+.past-call button:focus-visible {
+    outline: 2px solid var(--zwei-focus); outline-offset: -2px;
+}
+.past-event {
     display: flex; align-items: center; gap: 6px; margin: 6px auto; padding: 8px;
     background: var(--zwei-brand-surface); color: var(--zwei-brand-text);
     border-radius: 18px; font: 600 13px/1.5 var(--zwei-font);
 }
-.past-call button, .past-event button {
+.past-event button {
     display: grid; place-items: center; min-width: 44px; min-height: 44px;
     border: 0; border-radius: 16px; background: transparent; color: inherit; cursor: pointer;
 }
-.past-call button:hover { box-shadow: inset 0 0 0 1px currentColor; }
-.past-call button:focus-visible, .past-event button:focus-visible { outline: 2px solid currentColor; }
-.past-call button:disabled { opacity: .55; cursor: default; }
-.past-call button:nth-child(2) { background: var(--zwei-mint); color: var(--zwei-mint-ink); }
-.past-call .past-detail { flex: 1; min-width: 0; justify-items: start; text-align: left; font: inherit; overflow-wrap: anywhere; }
-.past-detail strong { font-size: 15px; }
-.past-detail time { font-size: 12px; }
+.past-event button:focus-visible { outline: 2px solid currentColor; }
 .past-event { align-self: center; max-width: 100%; box-sizing: border-box; padding: 2px 6px 2px 14px; }
 .past-event button { flex: 0 0 44px; }
 .past-event button:disabled { opacity: .55; cursor: default; }
-.past-event.missed, .past-call.missed span { font-weight: 800; text-decoration: underline; text-underline-offset: 3px; }
-.past-empty { flex-direction: column; padding: 32px; }
+.past-event.missed { font-weight: 800; text-decoration: underline; text-underline-offset: 3px; }

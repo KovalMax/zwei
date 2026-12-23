@@ -39,7 +39,10 @@ import {of, switchMap, timer, map} from 'rxjs';
                 }
             </fieldset>
             @if (tab()) {
-                <div class="preview"><span [attr.data-bubble]="identity.value()?.bubble ?? 'Mint'">See you tomorrow!</span></div>
+                <div class="preview" [attr.data-background]="identity.value()?.background ?? 'Dots'">
+                    <span class="preview-received">Same time tomorrow?</span>
+                    <span class="preview-sent" [attr.data-bubble]="identity.value()?.bubble ?? 'Mint'">See you tomorrow!</span>
+                </div>
             }
         </details>
         <details #calls [hidden]="tab() && tab() !== 'Calls'" [open]="active() && tab() === 'Calls'" (toggle)="watchDevices(calls.open)">
@@ -69,8 +72,10 @@ import {of, switchMap, timer, map} from 'rxjs';
     styles: `
         :host { display: block; color: var(--chat-text-strong); }
         [hidden] { display: none; }
-        .preview { padding: 14px; border-radius: 16px; background: var(--grove-paper); text-align: right; }
-        .preview span { display: inline-block; padding: 9px 14px; background: var(--sent-bubble); border-radius: 16px 4px 16px 16px; }
+        .preview { display: grid; gap: 12px; padding: 16px; border-radius: 16px; background: var(--conversation-wallpaper); }
+        .preview span { padding: 8px 13px; font-size: .9375rem; line-height: 1.45; }
+        .preview-received { justify-self: start; background: var(--grove-panel); border-radius: 6px 18px 18px; }
+        .preview-sent { justify-self: end; }
         details { border-top: 1px solid var(--chat-line); margin-top: 12px; }
         summary { padding: 14px 0; cursor: pointer; font-weight: 800; }
         p { color: var(--chat-muted); font-size: 14px; margin: 0 0 10px; }
@@ -79,12 +84,21 @@ import {of, switchMap, timer, map} from 'rxjs';
         input, button, select { min-height: 44px; padding: 0 10px; border-radius: 12px; border: 1px solid var(--chat-line-strong);
             background: var(--grove-panel); color: inherit; font: inherit; cursor: pointer; }
         input, select { display: block; width: 100%; box-sizing: border-box; margin: 4px 0 12px; }
-        button[aria-pressed=true] { box-shadow: inset 0 0 0 2px currentColor; font-weight: 800; }
+        fieldset button { border: 0; background: var(--grove-paper); font-size: .875rem; }
+        fieldset button[aria-pressed=true]:not([data-bubble]) {
+            background: var(--preference-selected, #e5e8ec);
+            font-weight: 700;
+        }
+        :host-context(.dark-theme) { --preference-selected: #384341; }
+        fieldset button[aria-pressed=true]:not([data-bubble])::after {
+            content: ""; display: inline-block; width: 5px; height: 9px; margin-inline-start: 8px;
+            border: solid var(--zwei-brand-edge); border-width: 0 2px 2px 0; transform: rotate(45deg);
+        }
+        fieldset button:focus-visible { outline: 2px solid var(--zwei-focus); outline-offset: 2px; }
         .theme-choice { display: flex; align-items: center; justify-content: center; gap: 8px; }
-        .theme-choice[aria-pressed=true] { background: var(--zwei-brand-surface); }
         button[data-bubble] {
             display: grid; justify-items: center; gap: 7px; padding: 5px 0; min-width: 44px;
-            border: none; box-shadow: none; font-size: 13px;
+            border: none; background: transparent; box-shadow: none; font-size: 13px;
         }
         button[data-bubble] span { width: 32px; height: 32px; border-radius: 50%; background: var(--sent-bubble); }
         button[data-bubble][aria-pressed=true] span { outline: 2px solid currentColor; outline-offset: 2px; }

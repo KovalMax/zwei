@@ -106,6 +106,13 @@ export class HomeComponent implements OnInit, OnDestroy {
     protected readonly callFilters = ['All', 'Missed', 'Groups'] as const;
     protected callFilter: typeof this.callFilters[number] = 'All';
 
+    protected callerInitials(name: string): string {
+        const words = name.trim().split(/\s+/u);
+        const first = Array.from(words[0])[0] ?? '';
+        const last = words.length > 1 ? Array.from(words[words.length - 1])[0] : '';
+        return (first + last).toUpperCase();
+    }
+
     protected filteredCalls(rows: CallRecord[]): CallRecord[] {
         if (this.callFilter === 'All') return rows;
         return rows.filter(row => this.callFilter === 'Missed' ? row.missed : row.group);

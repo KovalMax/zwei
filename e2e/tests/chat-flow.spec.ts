@@ -3478,6 +3478,39 @@ test('recipient isolation across chat switches and mobile Back', async ({browser
   } finally { await Promise.all([sender, a, b].map(page => page.close())); }
 });
 
+test('appearance preview renders every wallpaper and readable sent color in both themes', async ({page}, testInfo) => {
+  await register(page, uniqueEmail('appearance-preview'), 'Preview Person');
+  await page.getByRole('navigation', {name: 'Workspace'}).getByRole('button', {name: 'Profile', exact: true}).click();
+  const preview = page.locator('app-browser-settings .preview');
+  const sent = preview.locator('.preview-sent');
+  for (const [style, pattern] of [['Plain', /^none$/], ['Mist', /linear-gradient/], ['Dots', /radial-gradient/]] as const) {
+    await page.getByRole('button', {name: style, exact: true}).click();
+    await expect(preview).toHaveCSS('background-image', pattern);
+  }
+  for (const theme of ['Dark', 'Light']) {
+    await page.getByRole('button', {name: theme, exact: true}).click();
+    await expect(page.locator('html')).toHaveClass(new RegExp(`${theme.toLowerCase()}-theme`));
+    const surfaces = new Set<string>();
+    for (const color of ['Mint', 'Sky', 'Sand', 'Stone', 'Lilac']) {
+      const choice = page.getByRole('button', {name: color, exact: true});
+      if (await choice.getAttribute('aria-pressed') !== 'true') await choice.click();
+      await expect(sent).toHaveAttribute('data-bubble', color);
+      const fill = await choice.locator('span').evaluate(node => getComputedStyle(node).backgroundColor);
+      await expect(sent).toHaveCSS('background-color', fill);
+      surfaces.add(fill);
+      expect((await measureRenderedTextContrastAtSurface(sent)).ratio).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(surfaces.size).toBe(5);
+    for (const width of [390, 1024, 1440, 2560]) {
+      await page.setViewportSize({width, height: width === 390 ? 844 : 960});
+      await preview.scrollIntoViewIfNeeded();
+      await expect(preview).toBeInViewport({ratio: 1});
+      expect(await preview.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      await page.screenshot({path: testInfo.outputPath(`appearance-${theme}-${width}.png`)});
+    }
+  }
+});
+
 test('private identity, invisible presence and appearance follow the account', async ({browser}, testInfo) => {
   test.setTimeout(150_000);
   const owner = await browser.newPage();
@@ -3536,6 +3569,11 @@ test('private identity, invisible presence and appearance follow the account', a
     await owner.getByRole('button', {name: 'Mist', exact: true}).click();
     await expect(other.locator('html')).toHaveAttribute('data-bubble','Lilac',{timeout: 22000});
     await expect(other.locator('html')).toHaveAttribute('data-background','Mist');
+    await setTheme(other, 'dark');
+    await owner.getByRole('button', {name: 'Dark', exact: true}).click();
+    const example = owner.locator('app-browser-settings .preview');
+    const wallpaper = await example.evaluate(el => getComputedStyle(el).backgroundImage);
+    const bubble = await example.locator('.preview-sent').evaluate(el => getComputedStyle(el).backgroundColor);
     const request = peer.waitForResponse(response => response.url().endsWith('/api/chat/pictures') && response.request().method() === 'POST');
     await peer.getByPlaceholder('Name or email').fill(email);
     await expect(peer.locator('.search-result')).toContainText('Mint Person');
@@ -3547,6 +3585,16 @@ test('private identity, invisible presence and appearance follow the account', a
     await expect(card).toContainText('Shared with contacts only');
     await expect.poll(() => card.locator('img').evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(512);
     await peer.getByRole('button', {name: 'Contact details'}).click();
+    await peer.getByPlaceholder('Write a message…').fill('Check appearance');
+    await peer.getByPlaceholder('Write a message…').press('Enter');
+    await other.locator('.person-option[aria-label="Identity Peer"]').click();
+    await other.getByPlaceholder('Write a message…').fill('See you tomorrow!');
+    await other.getByPlaceholder('Write a message…').press('Enter');
+    const delivered = other.locator('.message-own .message-content').filter({hasText: 'See you tomorrow!'});
+    await expect(delivered).toHaveCSS('background-color', bubble);
+    await expect(other.locator('main.chat-panel')).toHaveCSS('background-image', wallpaper);
+    expect((await measureRenderedTextContrastAtSurface(delivered.locator('p span').first())).ratio).toBeGreaterThanOrEqual(4.5);
+    await other.screenshot({path: testInfo.outputPath('appearance-thread-dark.png')});
     const priorWrites = identityPatches.length;
     const quiet = owner.getByRole('dialog', {name: 'Silence alerts'});
     for (const width of [390, 1024, 1440, 2560]) {
@@ -3666,6 +3714,10 @@ test('call history persists missed calls and clears the badge on sibling devices
         await setTheme(recipient, theme);
         await checkNotice(callsNotice);
         await expect(row).toBeInViewport({ratio: 1});
+        await expect(row).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+        await expect(row.locator('.call-outcome')).toHaveCSS('text-decoration-line', 'none');
+        expect((await measureRenderedTextContrastAtSurface(row.locator('.call-outcome'))).ratio).toBeGreaterThanOrEqual(4.5);
+        expect((await measureRenderedTextContrastAtSurface(row.locator('time'))).ratio).toBeGreaterThanOrEqual(4.5);
         expect(await row.evaluate(element => {
           const buttons = [...element.querySelectorAll('button')].map(button => button.getBoundingClientRect());
           return element.scrollWidth <= element.clientWidth + 1 && buttons.every((box, i) =>
@@ -4784,12 +4836,11 @@ test('register, create conversation, and deliver a message', async ({ browser },
         expect(geometry.result.right, context).toBeLessThanOrEqual(geometry.results.right + 1);
        expect(geometry.result.top, context).toBeGreaterThanOrEqual(0);
        expect(geometry.result.bottom, context).toBeLessThanOrEqual(viewport.height + 1);
-        expect(geometry.borderStyle, context).toBe('solid');
-        expect(Number.parseFloat(geometry.border), context).toBeGreaterThan(0);
+        expect(geometry.borderStyle, context).toBe('none');
+        expect(Number.parseFloat(geometry.border), context).toBe(0);
         expect(Number.parseFloat(geometry.outlineBorder), context).toBeGreaterThan(0);
          expect(geometry.surface, context).toBe(theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(32, 44, 42)');
-         const searchBorderColor = await alice.locator('.search-results').evaluate(element => getComputedStyle(element).borderTopColor);
-         expect(searchBorderColor, context).toBe(theme === 'light' ? 'rgb(220, 227, 239)' : 'rgb(42, 57, 74)');
+         await expect(alice.locator('.search-results')).toHaveCSS('box-shadow', 'none');
         const searchAdornment = alice.locator('.search-field zwei-icon');
         const searchAdornmentBox = await searchAdornment.boundingBox();
         expect(searchAdornmentBox, context).not.toBeNull();

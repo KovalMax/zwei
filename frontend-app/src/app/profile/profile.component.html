@@ -32,7 +32,7 @@
                     <zwei-icon name="pencil"></zwei-icon>
                 </button>
             </div>
-            <div class="profile-tabs" role="group" aria-label="Profile settings">
+            <div class="profile-tabs workspace-tabs" role="group" aria-label="Profile settings">
                 @for (label of tabs; track label) {
                     <button *ngIf="label !== 'Calls' || backRoute === '/home'" type="button" [attr.aria-pressed]="tab === label" (click)="tab = label">{{ label }}</button>
                 }

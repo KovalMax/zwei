@@ -1,20 +1,17 @@
-.chat-filters, .contact-row { display: flex; align-items: center; min-width: 0; }
-.chat-filters { gap: 4px; padding: 2px 6px 6px; }
+.contact-row { display: flex; align-items: center; min-width: 0; padding-block: 4px; }
 .rail-section, .recent-people h2 { margin: 12px 8px 4px; font: 700 14px/1.5 var(--zwei-font); color: var(--chat-muted); }
-.chat-filters button, .pin-chat, .contact-row button {
+.pin-chat, .contact-row button {
     display: grid; place-items: center; flex: 0 0 44px; width: 44px; min-height: 44px;
     background: transparent; padding: 0; border: 0; border-radius: 14px; cursor: pointer;
     color: var(--chat-muted); font: 700 13px var(--zwei-font);
 }
-.chat-filters button { flex: 1; width: auto; }
-.contact-row .contact-chat { display: flex; flex: 1; min-width: 0; gap: 8px; padding: 6px 4px; color: var(--chat-text); }
+.contact-row .contact-chat { display: flex; flex: 1; min-width: 0; gap: 12px; padding: 6px; color: var(--chat-text); text-align: start; font-size: .9375rem; }
 .contact-chat .person-avatar { flex: 0 0 36px; width: 36px; height: 36px; margin-right: 0; }
 .contact-chat span:last-child { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .pin-chat zwei-icon { transform: rotate(35deg); width: 19px; height: 19px; }
 .pin-chat[aria-pressed=true] zwei-icon { transform: none; }
-.chat-filters button[aria-pressed=true], .contact-row button[aria-pressed=true], .pin-chat[aria-pressed=true],
-.chat-filters button:hover, .contact-row button:hover, .pin-chat:hover { color: var(--zwei-brand-text); background: var(--zwei-brand-surface); }
-.pin-chat:focus-visible, .chat-filters button:focus-visible, .contact-row button:focus-visible { outline: 2px solid var(--zwei-focus); outline-offset: -2px; }
+.contact-row button[aria-pressed=true], .pin-chat[aria-pressed=true] { color: var(--zwei-brand-edge); }
+.pin-chat:focus-visible, .contact-row button:focus-visible { outline: 2px solid var(--zwei-focus); outline-offset: -2px; }
 .contact-row button:disabled, .pin-chat:disabled { opacity: .6; cursor: default; }
 .search-person { flex: 0 0 auto; }
 .search-person button { scroll-margin-block: 8px; }
@@ -24,5 +21,3 @@
 .conversation-rail:has(.search-results) { overflow-y: auto; }
 .conversation-rail .search-results { min-height: 80px; }
 .search-results ~ .people-list { min-height: 140px; }
-.chat-filters button[aria-pressed=true] { box-shadow: inset 0 0 0 2px var(--zwei-brand-edge); }
-.chat-filters button[aria-pressed=false]:hover { color: var(--chat-text); background: var(--chat-surface-control); }

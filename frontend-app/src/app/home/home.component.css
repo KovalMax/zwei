@@ -58,7 +58,6 @@
 .search-field zwei-icon { color: var(--chat-search-label); }
 .search-field ::ng-deep .mdc-floating-label { color: var(--chat-search-label) !important; transition: none !important; }
 .person-option { color: var(--chat-text); }
-.search-results { border-color: var(--chat-line); background: var(--chat-surface-raised); box-shadow: 0 8px 20px rgba(23, 32, 51, .06); }
 .search-result { color: var(--chat-text); }
 .search-result:hover { background-color: color-mix(in srgb, var(--chat-accent) 12%, var(--chat-surface-raised)); }
 .search-result small { color: var(--chat-muted); }
@@ -95,7 +94,6 @@
 :host-context(.light-theme) .search-field ::ng-deep .mat-mdc-text-field-wrapper { background: #f6f8fc; }
 :host-context(.light-theme) .search-field ::ng-deep .mdc-notched-outline > *:not(.mdc-notched-outline__notch) { border-color: #cfd9e8 !important; }
 :host-context(.light-theme) .search-field ::ng-deep .mdc-notched-outline__notch { border-top-color: #cfd9e8 !important; border-bottom-color: #cfd9e8 !important; border-left-color: transparent !important; }
-:host-context(.light-theme) .search-results { border-color: #dce3ef; background: #fff; box-shadow: 0 8px 20px rgba(23, 32, 51, .06); }
 :host-context(.light-theme) .search-result { color: #172033; }
 :host-context(.light-theme) .search-result:hover { background: #f1f4f9; }
 :host-context(.light-theme) .search-result small { color: #667085; }
