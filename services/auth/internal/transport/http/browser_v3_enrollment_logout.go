@@ -3,6 +3,7 @@ package httptransport
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/KovalMax/zwei/services/auth/internal/application"
@@ -72,13 +73,15 @@ func (h *browserV3Cookies) pendingRegistration(w http.ResponseWriter, r *http.Re
 		Email: fields["email"], DisplayName: fields["display_name"], DeviceID: fields["device_id"], DeviceName: fields["device_name"],
 	})
 	switch {
-	case errors.Is(err, application.ErrEmailAlreadyRegistered):
-		runtime.WriteJSON(w, http.StatusAccepted, map[string]string{"status": "pending"})
-	case err != nil:
+	case errors.Is(err, application.ErrPasswordSetupDelivery):
+		// Relay and database errors can contain private account details.
+		slog.WarnContext(r.Context(), "password setup delivery failed")
+	case err != nil && !errors.Is(err, application.ErrEmailAlreadyRegistered):
 		browserV3Error(w, err)
-	default:
-		runtime.WriteJSON(w, http.StatusAccepted, map[string]string{"status": "pending"})
+		return
 	}
+	// The answer must not tell whether the account already existed.
+	runtime.WriteJSON(w, http.StatusAccepted, map[string]string{"status": "pending"})
 }
 func (h *browserV3Cookies) enroll(purpose application.BrowserCookiePurpose, service browserV3EnrollmentUseCases) func(http.ResponseWriter, *http.Request, map[string]string, browserV3CookieJar) {
 	return func(w http.ResponseWriter, r *http.Request, fields map[string]string, jar browserV3CookieJar) {

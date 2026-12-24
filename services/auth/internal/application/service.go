@@ -2,7 +2,6 @@ package application
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -56,20 +55,18 @@ func (s *Service) registerPending(ctx context.Context, input Credentials) (strin
 	if !validRegistrationIdentity(input.Email, input.DisplayName, input.DeviceID) {
 		return "", ErrInvalidInput
 	}
-	tokenBytes := make([]byte, 32)
-	if _, err := rand.Read(tokenBytes); err != nil {
+	token, tokenHash, err := activationToken()
+	if err != nil {
 		return "", err
 	}
-	token := base64.RawURLEncoding.EncodeToString(tokenBytes)
-	tokenHash := sha256.Sum256([]byte(token))
-	_, _, err := s.repository.CreateUserWithDevice(ctx, CreateUserParams{
+	_, _, err = s.repository.CreateUserWithDevice(ctx, CreateUserParams{
 		Email:          normalizeEmail(input.Email),
 		DisplayName:    strings.TrimSpace(input.DisplayName),
 		ClientDeviceID: input.DeviceID,
 		DeviceName:     input.DeviceName,
 		KYCStatus:      user.KYCPending,
-		SetupTokenHash: tokenHash[:],
-		SetupExpiresAt: s.clock().Add(72 * time.Hour),
+		SetupTokenHash: tokenHash,
+		SetupExpiresAt: s.clock().Add(setupLinkLifetime),
 	})
 	if err != nil {
 		return "", err

@@ -11,6 +11,10 @@ import (
 	"github.com/google/uuid"
 )
 
+// ErrPasswordSetupDelivery reports that an existing account did not get a usable
+// setup link. The joined cause is private: callers must neither return nor log it.
+var ErrPasswordSetupDelivery = errors.New("password setup delivery failed")
+
 // BrowserRegistrationRepository commits the invitation, account, device and
 // browser head together, including access-token issuance.
 type BrowserRegistrationRepository interface {
@@ -73,6 +77,7 @@ func (s *BrowserRegistration) Register(ctx context.Context, input Credentials, c
 
 // RegisterPending sends a password setup link but neither selects a browser
 // head nor issues a session. Invitation enrollment is a separate use case.
+// Repeating it for an unfinished account mails a new link within a fixed budget.
 func (s *BrowserRegistration) RegisterPending(ctx context.Context, input Credentials) error {
 	if !validRegistrationIdentity(input.Email, input.DisplayName, input.DeviceID) {
 		return ErrInvalidInput
@@ -80,10 +85,51 @@ func (s *BrowserRegistration) RegisterPending(ctx context.Context, input Credent
 	if s.email == nil || strings.TrimSpace(s.setupURL) == "" {
 		return errors.New("password setup email unavailable")
 	}
+	email := normalizeEmail(input.Email)
 	token, err := s.auth.registerPending(ctx, input)
+	switch {
+	case err == nil:
+		// The stored link stays valid if this fails, since the relay may still
+		// have accepted the message.
+		err = s.sendPasswordSetup(ctx, email, strings.TrimSpace(input.DisplayName), token)
+	case errors.Is(err, ErrEmailAlreadyRegistered):
+		err = s.reissuePasswordSetup(ctx, email)
+	default:
+		return err
+	}
+	if err == nil || errors.Is(err, ErrEmailAlreadyRegistered) {
+		return err
+	}
+	return errors.Join(ErrPasswordSetupDelivery, err)
+}
+
+// reissuePasswordSetup mails a replacement link for an unfinished account. The
+// admitted attempt is committed before the relay is contacted, and the earlier
+// link keeps working until the relay has accepted the new one.
+func (s *BrowserRegistration) reissuePasswordSetup(ctx context.Context, email string) error {
+	claim, err := s.auth.repository.ClaimPasswordSetupReissue(ctx, email, PasswordSetupReissuePolicy{
+		LinkLifetime: setupLinkLifetime,
+		Interval:     15 * time.Minute,
+		Window:       24 * time.Hour,
+		MaxAttempts:  6,
+	})
 	if err != nil {
 		return err
 	}
-	link := s.setupURL + "#setup=" + token
-	return s.email.SendPasswordSetup(ctx, normalizeEmail(input.Email), strings.TrimSpace(input.DisplayName), link)
+	token, hash, err := activationToken()
+	if err != nil {
+		return err
+	}
+	if err := s.sendPasswordSetup(ctx, claim.Email, claim.DisplayName, token); err != nil {
+		return err
+	}
+	// The mailed link is useless until it is stored, so a client that has
+	// disconnected by now must not prevent that. The write gets its own deadline.
+	install, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	return s.auth.repository.InstallPasswordSetupReissue(install, claim, hash, claim.AttemptedAt.Add(setupLinkLifetime))
+}
+
+func (s *BrowserRegistration) sendPasswordSetup(ctx context.Context, email, displayName, token string) error {
+	return s.email.SendPasswordSetup(ctx, email, displayName, s.setupURL+"#setup="+token)
 }
