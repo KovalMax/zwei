@@ -481,13 +481,20 @@ app-home .stage-messages form.composer .mention-trigger { display: none; }
 .member-title:focus-visible { outline:2px solid var(--zwei-focus); outline-offset:-2px; }
 .group-presence-trigger zwei-icon { display:inline-block; width:15px; height:15px; vertical-align:middle; margin-right:4px; }
 .group-presence-list > li > app-avatar { flex:none; width:32px; height:32px; border-radius:50%; background:var(--zwei-brand-surface); color:var(--zwei-brand-text); }
-app-home .group-presence-list > li { min-height: 44px; align-items: center; padding-block: 0; background: transparent; }
+app-home .group-presence-list > li {
+    display: grid; grid-template-columns: 32px 8px minmax(0, 1fr) auto;
+    min-height: 44px; align-items: center; padding-block: 0; background: transparent;
+}
+app-home .group-presence-list:has(.group-member-message) > li {
+    grid-template-columns: 32px 8px minmax(0, 1fr) auto 44px;
+}
 app-home .group-presence-panel { width: min(384px, calc(100% - 24px)); }
 app-home .group-presence-heading:last-child { justify-content: flex-start; border-top: 1px solid var(--chat-line); border-bottom: 0; }
 app-home .group-presence-heading button { min-height: 44px; border: 0; border-radius: 22px; background: var(--grove-paper); }
-app-home .group-presence-name { display: grid; gap: 2px; }
-app-home .group-presence-name strong { overflow: hidden; text-overflow: ellipsis; }
-app-home .group-presence-name small { color: var(--chat-muted); font-weight: 500; }
+app-home .group-presence-name { display: flex; align-items: baseline; gap: 6px; }
+app-home .group-presence-name strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+app-home .group-presence-name small { flex: none; color: var(--chat-muted); font-weight: 500; }
+app-home .group-presence-name small::before { content: '·'; margin-inline-end: 6px; }
 app-home .group-member-message { display: grid; place-items: center; flex: 0 0 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--chat-text-strong); cursor: pointer; }
 app-home .group-member-message zwei-icon { width: 18px; height: 18px; }
 app-home .group-member-message:hover { background: var(--grove-paper); }

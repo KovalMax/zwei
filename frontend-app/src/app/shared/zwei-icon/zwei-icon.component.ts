@@ -11,6 +11,7 @@ export type ZweiIconName =
     | 'chat_outline'
     | 'phone_outline'
     | 'people_outline'
+    | 'person_outline'
     | 'video_outline'
     | 'archive_outline'
     | 'moon_outline'
@@ -67,6 +68,7 @@ const ICON_PATHS: Record<ZweiIconName, string> = {
     chat_outline: 'M3 16V5q0-2 2-2h9q2 0 2 2v6q0 2-2 2H7zM10 16v1q0 2 2 2h5l4 3V10q0-2-2-2',
     phone_outline: 'M7 3H4Q2 3 3 7q3 11 14 14 4 1 4-1v-3q0-1-2-2l-3-1-2 2q-4-2-6-6l2-2-1-3Q8 3 7 3z',
     people_outline: 'M13 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M2 21v-2q0-4 5-4h4q5 0 5 4v2M17 4q6 4 0 8M19 15q3 1 3 4v2',
+    person_outline: 'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M5 21v-2q0-4 5-4h4q5 0 5 4v2',
     video_outline: 'M4 5h10q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2zM16 10l6-4v12l-6-4',
     archive_outline: 'M2 4h20v4H2zM4 8v12h16V8M10 12h4',
     moon_outline: 'M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11z',

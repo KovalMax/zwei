@@ -8926,7 +8926,10 @@ test('attributes group messages and system actions to their members', async ({br
         [...el.querySelectorAll('li')].every(row => {
           const avatar = row.querySelector('app-avatar')!.getBoundingClientRect();
           const identity = row.querySelector('.group-presence-name')!.getBoundingClientRect();
-          return avatar.right < identity.left && Math.abs(avatar.height - 32) < 1;
+          const name = row.querySelector('.group-presence-name strong')!.getBoundingClientRect();
+          const role = row.querySelector('.group-presence-name small')!.getBoundingClientRect();
+          return avatar.right < identity.left && Math.abs(avatar.height - 32) < 1 &&
+            name.right < role.left && name.top < role.bottom && role.top < name.bottom;
         }))).toBe(true);
       const viewport = await page.evaluate(() => ({scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth}));
       expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth + 1);

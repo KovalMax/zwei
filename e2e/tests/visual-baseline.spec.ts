@@ -356,7 +356,9 @@ test('stable authenticated Home, search, and group-create visual baselines', asy
         await expect(profile.locator('.profile-details')).toBeVisible();
         await expect(nav.locator('app-avatar')).toHaveCount(0);
         await expect(profile.locator('.identity app-avatar')).toHaveCount(1);
-        await expect(nav.getByRole('button', {name: 'Profile', exact: true}).locator('zwei-icon')).toBeVisible();
+        const profileIcon = nav.getByRole('button', {name: 'Profile', exact: true}).locator('zwei-icon path');
+        await expect(profileIcon).toHaveAttribute('fill', 'none');
+        await expect(profileIcon).toHaveAttribute('stroke', 'currentColor');
         expect(await nav.evaluate(element => Array.from(element.querySelectorAll('button:has(svg)')).filter(button => button.checkVisibility()).every(button =>
           getComputedStyle(button.querySelector('svg')!).fill === getComputedStyle(button).color
         ))).toBe(true);

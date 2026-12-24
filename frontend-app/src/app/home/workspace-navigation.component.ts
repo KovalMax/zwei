@@ -78,6 +78,6 @@ export class WorkspaceNavigationComponent {
         {id: 'chats', label: 'Chats', icon: 'chat_outline'},
         {id: 'calls', label: 'Calls', icon: 'phone_outline'},
         {id: 'people', label: 'People', icon: 'people_outline'},
-        {id: 'me', label: 'Profile', icon: 'person'},
+        {id: 'me', label: 'Profile', icon: 'person_outline'},
     ] as const;
 }
