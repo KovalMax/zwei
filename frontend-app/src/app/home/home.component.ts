@@ -3910,10 +3910,14 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.awayFromLatest = element.scrollHeight - element.clientHeight - element.scrollTop > 80;
     }
 
-    public jumpToLatest(): void {
+    public jumpToLatest(event: MouseEvent): void {
         this.awayFromLatest = false;
+        const history = this.messageHistory?.nativeElement;
+        if (history) {
+            if (event.detail === 0) history.focus({preventScroll: true});
+            history.scrollTop = history.scrollHeight;
+        }
         this.scrollToLatest();
-        this.messageDraft?.nativeElement.focus({preventScroll: true});
     }
 
     private scrollToLatest(startAtUnread = false): void {

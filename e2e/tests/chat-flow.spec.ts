@@ -3670,8 +3670,11 @@ test('private identity, invisible presence and appearance follow the account', a
       return canvas.toDataURL().split(',')[1];
     });
     const upload = owner.locator('app-avatar.edit input[type=file]');
+    await upload.setInputFiles({name: 'iphone.heic', mimeType: 'image/heic', buffer: Buffer.from('unsupported image')});
+    await expect(edit.getByRole('alert')).toContainText('HEIC photos aren’t supported');
+    await expect(edit.getByRole('button', {name: 'Save profile'})).toBeDisabled();
     await upload.setInputFiles({name: 'broken.png', mimeType: 'image/png', buffer: Buffer.from('not an image')});
-    await expect(owner.locator('app-avatar.edit [role=alert]')).toBeVisible();
+    await expect(edit.getByRole('alert')).toContainText('This picture could not be opened');
     await upload.setInputFiles({name: 'portrait.png', mimeType: 'image/png', buffer: Buffer.from(png,'base64')});
     await expect(owner.locator('app-avatar.edit img')).toBeVisible();
     await owner.getByLabel('Display name', {exact: true}).fill('Mint Person');
@@ -3682,6 +3685,12 @@ test('private identity, invisible presence and appearance follow the account', a
     await expect(edit.getByRole('alert')).toBeVisible();
     await expect(edit.locator('textarea')).toHaveValue('Shared with\ncontacts only');
     await owner.unroute('**/identity');
+    await owner.route('**/api/chat/pictures/users/**', route =>
+      route.request().method() === 'PUT' ? route.fulfill({status: 503}) : route.continue());
+    await edit.getByRole('button', {name: 'Save profile'}).click();
+    await expect(edit.getByRole('alert')).toContainText('Could not save the picture');
+    await expect(edit.locator('app-avatar.edit img')).toBeVisible();
+    await owner.unroute('**/api/chat/pictures/users/**');
     await owner.getByRole('button', {name: 'Save profile'}).click();
     await expect(edit).toBeHidden();
     expect(identityPatches.at(-1)).toEqual({display_name: 'Mint Person', bio: 'Shared with contacts only'});
@@ -6985,7 +6994,14 @@ test('contextual message actions preserve selection, edge navigation and swipe r
         await page.setViewportSize({width, height});
         await setTheme(page, theme);
         if (page === author) await sent.locator('p').click({button: 'right', position: {x: 4, y: 6}});
-        else await received.getByRole('button', {name: 'Message actions'}).click();
+        else {
+          const more = received.getByRole('button', {name: 'Message actions'});
+          await peer.getByRole('region', {name: 'Message history'}).focus();
+          await expect(more).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+          await expect(more).toHaveCSS('font-size', '11px');
+          await expect(more).toHaveCSS('height', '44px');
+          await more.click();
+        }
         const sheet = dialog(page);
         await expect(sheet.getByRole('button', {name: 'Reply', exact: true})).toBeFocused();
         await expect(sheet.getByRole('button', {name: 'Cancel', exact: true})).not.toHaveCSS(
@@ -11493,6 +11509,7 @@ test('preserves formatted links and exact code copy across direct and group chat
           await timeline.evaluate(node => node.scrollTop = 0);
           const jump = recipient.getByRole('button', {name: 'Jump to latest'});
           await expect(jump).toBeVisible();
+          await expect(jump).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
           expect(await jump.evaluate(node => {
             const bounds = node.getBoundingClientRect();
             return bounds.top >= document.querySelector('.message-history')!.getBoundingClientRect().bottom - 1 &&
@@ -11500,6 +11517,8 @@ test('preserves formatted links and exact code copy across direct and group chat
           })).toBe(true);
           await recipient.screenshot({path: testInfo.outputPath(`timeline-${chat}-${theme}-${viewport.width}.png`)});
           await jump.click();
+          await expect(recipient.getByRole('textbox', {name: 'Message', exact: true})).not.toBeFocused();
+          await expect(jump).toBeHidden();
           await expect.poll(() => timeline.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThan(2);
           await block.scrollIntoViewIfNeeded();
           const copy = block.getByRole('button', {name: 'Copy code'});
