@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -245,8 +246,77 @@ func TestBrowserRegistrationDuplicateDoesNotSendSetupEmail(t *testing.T) {
 	if !errors.Is(err, duplicate) {
 		t.Fatalf("duplicate registration error = %v, want %v", err, duplicate)
 	}
-	if email.setupCalls != 0 {
-		t.Fatalf("duplicate registration sent %d setup emails", email.setupCalls)
+	if email.setupCalls != 0 || repository.reissueEmail != "" {
+		t.Fatalf("unclassified duplicate sent %d setup emails and claimed a reissue for %q", email.setupCalls, repository.reissueEmail)
+	}
+}
+
+func TestPendingRegistrationReissuesTheStoredAccount(t *testing.T) {
+	claim := PasswordSetupReissueClaim{
+		UserID: uuid.New(), Email: "stored@example.test", DisplayName: "Stored", SessionVersion: 4,
+		AttemptedAt: time.Date(2026, 8, 21, 12, 0, 0, 0, time.UTC), PreviousHash: []byte("previous"),
+	}
+	repository := &fakeRepository{createUserErr: errors.Join(ErrEmailAlreadyRegistered, errors.New("unique violation")), reissueClaim: claim}
+	registration := NewBrowserRegistration(NewService(repository, nil, nil, time.Minute, time.Hour), nil, nil)
+	request, cancel := context.WithCancel(context.Background())
+	// The client disconnects as soon as the relay has the message.
+	email := &fakeEmailSender{setupAccepted: cancel}
+	registration.SetPasswordSetupEmail(email, "https://chat.localhost/activate")
+
+	started := time.Now()
+	if err := registration.RegisterPending(request, Credentials{Email: " Stored@Example.test ", DisplayName: "Submitted", DeviceID: "other-device"}); err != nil {
+		t.Fatal(err)
+	}
+	if repository.reissueEmail != "stored@example.test" || email.setupCalls != 1 || email.to != "stored@example.test" || email.name != "Stored" {
+		t.Fatalf("reissue claimed %q and mailed %q at %q %d times", repository.reissueEmail, email.name, email.to, email.setupCalls)
+	}
+	token, found := strings.CutPrefix(email.setupLink, "https://chat.localhost/activate#setup=")
+	hash := sha256.Sum256([]byte(token))
+	if !found || !bytes.Equal(repository.reissueHash, hash[:]) || !reflect.DeepEqual(repository.reissueInstalled, claim) {
+		t.Fatal("installation must store the mailed credential for the admitted claim")
+	}
+	if !repository.reissueExpiresAt.Equal(claim.AttemptedAt.Add(72 * time.Hour)) {
+		t.Fatalf("replacement expires at %v, want 72 hours after its admission", repository.reissueExpiresAt)
+	}
+	deadline, bounded := repository.reissueContext.Deadline()
+	if repository.reissueCancelled || !bounded || deadline.After(started.Add(3*time.Second)) {
+		t.Fatalf("installation after acceptance: cancelled=%v bounded=%v deadline=%v", repository.reissueCancelled, bounded, deadline)
+	}
+	if repository.reissueContext.Err() == nil {
+		t.Fatal("installation context was not released")
+	}
+}
+
+func TestPendingRegistrationClassifiesFailuresAfterTheAccountExists(t *testing.T) {
+	storage, relay := errors.New("storage failed"), errors.New("relay failed")
+	for _, test := range []struct {
+		name                                 string
+		create, claim, send, install, result error
+		delivery                             bool
+		mails, installs                      int
+	}{
+		{name: "account creation fails", create: storage, result: storage},
+		{name: "first handoff fails", send: relay, result: relay, delivery: true, mails: 1},
+		{name: "retry is refused", create: ErrEmailAlreadyRegistered, claim: ErrEmailAlreadyRegistered, result: ErrEmailAlreadyRegistered},
+		{name: "admission fails", create: ErrEmailAlreadyRegistered, claim: storage, result: storage, delivery: true},
+		{name: "replacement handoff fails", create: ErrEmailAlreadyRegistered, send: relay, result: relay, delivery: true, mails: 1},
+		{name: "installation fails", create: ErrEmailAlreadyRegistered, install: storage, result: storage, delivery: true, mails: 1, installs: 1},
+		{name: "attempt is superseded", create: ErrEmailAlreadyRegistered, install: ErrEmailAlreadyRegistered, result: ErrEmailAlreadyRegistered, mails: 1, installs: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			repository := &fakeRepository{createUserErr: test.create, reissueClaimErr: test.claim, reissueInstallErr: test.install}
+			registration := NewBrowserRegistration(NewService(repository, nil, nil, time.Minute, time.Hour), nil, nil)
+			email := &fakeEmailSender{setupErr: test.send}
+			registration.SetPasswordSetupEmail(email, "https://chat.localhost/activate")
+			err := registration.RegisterPending(context.Background(), Credentials{Email: "pending@example.test", DisplayName: "Pending", DeviceID: "browser-device"})
+			if !errors.Is(err, test.result) || errors.Is(err, ErrPasswordSetupDelivery) != test.delivery ||
+				errors.Is(err, ErrEmailAlreadyRegistered) != (test.result == ErrEmailAlreadyRegistered) {
+				t.Fatalf("registration error = %v", err)
+			}
+			if email.setupCalls != test.mails || repository.reissueInstalls != test.installs {
+				t.Fatalf("sent %d mails and installed %d links, want %d and %d", email.setupCalls, repository.reissueInstalls, test.mails, test.installs)
+			}
+		})
 	}
 }
 
@@ -256,7 +326,7 @@ func TestBrowserRegistrationReturnsEmailDeliveryFailureAfterPersistingSetupCrede
 	email := &fakeEmailSender{setupErr: errors.New("mail unavailable")}
 	registration.SetPasswordSetupEmail(email, "https://chat.localhost/activate")
 	_, _, err := registration.Register(context.Background(), Credentials{Email: "pending@example.test", DisplayName: "Pending", DeviceID: "browser-device"}, nil)
-	if !errors.Is(err, email.setupErr) {
+	if !errors.Is(err, email.setupErr) || !errors.Is(err, ErrPasswordSetupDelivery) {
 		t.Fatalf("delivery error = %v", err)
 	}
 	if repository.params.PasswordHash != "" || len(repository.params.SetupTokenHash) != sha256.Size || email.setupCalls != 1 {
@@ -495,6 +565,16 @@ type fakeRepository struct {
 	pushSessionVersion   int64
 	pushSubscription     PushSubscription
 	createUserErr        error
+	reissueEmail         string
+	reissueClaim         PasswordSetupReissueClaim
+	reissueClaimErr      error
+	reissueInstalls      int
+	reissueInstalled     PasswordSetupReissueClaim
+	reissueHash          []byte
+	reissueExpiresAt     time.Time
+	reissueContext       context.Context
+	reissueCancelled     bool
+	reissueInstallErr    error
 }
 
 func (f *fakeRepository) CreateUserWithDevice(_ context.Context, params CreateUserParams) (uuid.UUID, uuid.UUID, error) {
@@ -558,6 +638,16 @@ func (f *fakeRepository) PrepareActivationEmail(_ context.Context, _ uuid.UUID, 
 	f.resendExpiresAt = expiresAt
 	return f.resendEmail, f.resendDisplayName, f.resendNeedsSetup, nil
 }
+func (f *fakeRepository) ClaimPasswordSetupReissue(_ context.Context, email string, _ PasswordSetupReissuePolicy) (PasswordSetupReissueClaim, error) {
+	f.reissueEmail = email
+	return f.reissueClaim, f.reissueClaimErr
+}
+func (f *fakeRepository) InstallPasswordSetupReissue(ctx context.Context, claim PasswordSetupReissueClaim, hash []byte, expiresAt time.Time) error {
+	f.reissueInstalls++
+	f.reissueInstalled, f.reissueHash, f.reissueExpiresAt = claim, append([]byte(nil), hash...), expiresAt
+	f.reissueContext, f.reissueCancelled = ctx, ctx.Err() != nil
+	return f.reissueInstallErr
+}
 func (f *fakeRepository) VerifyActivation(context.Context, []byte, time.Time) error { return nil }
 func (f *fakeRepository) CompletePasswordSetup(_ context.Context, tokenHash []byte, passwordHash, deviceID, deviceName string, _ uuid.UUID, _ uuid.UUID, _ []byte, _ time.Time, now time.Time, issue func(user.Session) error) error {
 	f.setupHash = append([]byte(nil), tokenHash...)
@@ -583,6 +673,7 @@ type fakeEmailSender struct {
 	setupCalls      int
 	setupLink       string
 	setupErr        error
+	setupAccepted   func()
 }
 
 func (f *fakeEmailSender) SendActivation(_ context.Context, to, name, link string) error {
@@ -596,6 +687,9 @@ func (f *fakeEmailSender) SendActivation(_ context.Context, to, name, link strin
 func (f *fakeEmailSender) SendPasswordSetup(_ context.Context, to, name, link string) error {
 	f.setupCalls++
 	f.to, f.name, f.setupLink = to, name, link
+	if f.setupAccepted != nil {
+		f.setupAccepted()
+	}
 	return f.setupErr
 }
 

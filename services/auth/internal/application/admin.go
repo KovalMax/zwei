@@ -21,6 +21,10 @@ var (
 	ErrInvitationInvalid = errors.New("invalid invitation")
 )
 
+// setupLinkLifetime is shared by every writer of a password setup link. A stored
+// expiry therefore also tells when its link was issued.
+const setupLinkLifetime = 72 * time.Hour
+
 type AdminService struct {
 	repository     Repository
 	passwords      PasswordHasher
@@ -39,7 +43,7 @@ func NewAdminService(repository Repository, passwords PasswordHasher, email Emai
 		email:          email,
 		activationURL:  strings.TrimRight(activationURL, "/"),
 		invitationURL:  strings.TrimRight(invitationURL, "/"),
-		activationLife: 72 * time.Hour,
+		activationLife: setupLinkLifetime,
 		invitationLife: 7 * 24 * time.Hour,
 		clock:          time.Now,
 	}

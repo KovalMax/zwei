@@ -490,6 +490,7 @@ func TestBrowserV3SessionsFullSchema(t *testing.T) {
 	flows.otp(true, true)
 	flows.logoutAndConflict()
 	flows.logoutSettlement()
+	flows.passwordSetupReissue()
 	flows.expiresNaturally()
 
 	// An account revocation can race with a reserved refresh. Its definitive

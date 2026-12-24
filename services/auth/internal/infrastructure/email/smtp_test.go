@@ -226,6 +226,56 @@ func TestSMTPDoesNotExposeRejectionText(t *testing.T) {
 	}
 }
 
+// The reply to the message decides whether the relay has it. Whatever happens to
+// the connection before or after that reply must not blur the result.
+func TestSMTPResultFollowsTheMessageReply(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		finish func(relay *textproto.Conn, cancel func(), deadline time.Time) error
+		want   string // the send error, empty once the relay has the message
+	}{
+		{"connection lost before the reply", func(*textproto.Conn, func(), time.Time) error { return nil }, "smtp: submit message failed"},
+		{"QUIT refused", func(relay *textproto.Conn, _ func(), _ time.Time) error {
+			if err := acceptSMTP(relay); err != nil {
+				return err
+			}
+			return relay.PrintfLine("421 relay closing connection")
+		}, ""},
+		{"connection lost during QUIT", func(relay *textproto.Conn, _ func(), _ time.Time) error { return acceptSMTP(relay) }, ""},
+		{"cancelled during QUIT", func(relay *textproto.Conn, cancel func(), deadline time.Time) error {
+			if err := acceptSMTP(relay); err != nil {
+				return err
+			}
+			cancel()
+			if _, err := relay.ReadLine(); !errors.Is(err, io.EOF) {
+				return fmt.Errorf("expected sender to close after cancellation, got %v", err)
+			}
+			// A sender stuck waiting for the QUIT reply also closes at its deadline.
+			if !time.Now().Before(deadline) {
+				return errors.New("sender stayed connected until its original deadline")
+			}
+			return nil
+		}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			deadline := time.Now().Add(4 * time.Second)
+			ctx, cancel := context.WithDeadline(t.Context(), deadline)
+			defer cancel()
+			host, port, _ := captureSMTPUntil(t, func(relay *textproto.Conn) error {
+				return tt.finish(relay, cancel, deadline)
+			})
+			sender := NewSMTP(host, port, "sender@example.test", "", "")
+			got := ""
+			if err := sender.SendPasswordSetup(ctx, "recipient@example.test", "Test", "https://chat.example.test/activate#setup=test_value"); err != nil {
+				got = err.Error()
+			}
+			if got != tt.want {
+				t.Fatalf("send error = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestSMTPCancellationInterruptsStalledNetwork(t *testing.T) {
 	for _, stage := range []string{"greeting", "data"} {
 		t.Run(stage, func(t *testing.T) {
@@ -473,6 +523,36 @@ type smtpDelivery struct{ from, to, data string }
 // public adapter sends. It neither uses Mailpit nor touches the dev stack.
 func captureSMTP(t *testing.T, rejection string) (host, port string, result <-chan smtpDelivery) {
 	t.Helper()
+	return captureSMTPUntil(t, func(relay *textproto.Conn) error {
+		if rejection != "" {
+			return relay.PrintfLine("554 %s", rejection)
+		}
+		if err := acceptSMTP(relay); err != nil {
+			return err
+		}
+		return relay.PrintfLine("221 closing")
+	})
+}
+
+// acceptSMTP confirms the message and leaves the following QUIT unanswered.
+func acceptSMTP(relay *textproto.Conn) error {
+	if err := relay.PrintfLine("250 queued"); err != nil {
+		return err
+	}
+	line, err := relay.ReadLine()
+	if err != nil {
+		return err
+	}
+	if line != "QUIT" {
+		return fmt.Errorf("expected QUIT after delivery")
+	}
+	return nil
+}
+
+// captureSMTPUntil leaves the reply to the message, and all that follows it, to
+// finish. The connection closes when finish returns.
+func captureSMTPUntil(t *testing.T, finish func(*textproto.Conn) error) (host, port string, result <-chan smtpDelivery) {
+	t.Helper()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -481,7 +561,7 @@ func captureSMTP(t *testing.T, rejection string) (host, port string, result <-ch
 	stopped := make(chan error, 1)
 	go func() {
 		defer close(delivered)
-		stopped <- serveSMTP(listener, delivered, rejection)
+		stopped <- serveSMTP(listener, delivered, finish)
 	}()
 	t.Cleanup(func() {
 		_ = listener.Close()
@@ -493,7 +573,7 @@ func captureSMTP(t *testing.T, rejection string) (host, port string, result <-ch
 	return address.IP.String(), fmt.Sprint(address.Port), delivered
 }
 
-func serveSMTP(listener net.Listener, delivered chan<- smtpDelivery, rejection string) error {
+func serveSMTP(listener net.Listener, delivered chan<- smtpDelivery, finish func(*textproto.Conn) error) error {
 	conn, err := listener.Accept()
 	if err != nil {
 		return err
@@ -529,18 +609,5 @@ func serveSMTP(listener net.Listener, delivered chan<- smtpDelivery, rejection s
 		return err
 	}
 	delivered <- smtpDelivery{from: lines[1], to: lines[2], data: strings.ReplaceAll(string(data), "\n", "\r\n")}
-	if rejection != "" {
-		return smtp.PrintfLine("554 %s", rejection)
-	}
-	if err := smtp.PrintfLine("250 queued"); err != nil {
-		return err
-	}
-	line, err := smtp.ReadLine()
-	if err != nil {
-		return err
-	}
-	if line != "QUIT" {
-		return fmt.Errorf("expected QUIT after delivery")
-	}
-	return smtp.PrintfLine("221 closing")
+	return finish(smtp)
 }
