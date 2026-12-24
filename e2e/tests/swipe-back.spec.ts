@@ -154,11 +154,12 @@ test('mobile edge swipe returns selected chat and profile without replacing back
   if (!callBounds) throw new Error('Missing group call bounds');
   await swipe(page, Math.round(callBounds.y + callBounds.height / 2));
   await expect(callSurface).toBeVisible();
-  await expect(page.getByRole('button', {name: 'Back to chats'})).toBeVisible();
+  await expect(page.getByRole('button', {name: 'Minimize group call'})).toBeVisible();
   const tracks = () => page.evaluate(() => (window as Window & {swipeCallTracks?: MediaStreamTrack[]}).swipeCallTracks?.map(track => track.readyState) ?? []);
   await expect.poll(tracks).toContain('live');
   await page.screenshot({path: testInfo.outputPath('group-call-focused-mobile.png')});
   await page.getByRole('button', {name: 'Minimize group call'}).click();
+  await expect(page.getByRole('button', {name: 'Back to chats'})).toBeVisible();
   await expect(history).toBeVisible();
   const minimizedHistory = await history.boundingBox();
   if (!minimizedHistory) throw new Error('Missing minimized call chat bounds');
@@ -193,8 +194,10 @@ test('mobile edge swipe returns selected chat and profile without replacing back
   await nav.getByRole('button', {name: 'Chats'}).click();
   expect(await tracks()).toEqual(liveTracks);
   await page.getByRole('button', {name: 'Swipe test group', exact: true}).click();
-  page.once('dialog', dialog => dialog.accept());
-  await page.locator('.chat-panel app-minimized-call-banner').getByRole('button', {name: 'End group call for everyone'}).click();
+  await page.locator('.chat-panel app-minimized-call-banner').getByRole('button', {name: 'Leave or end group call'}).click();
+  await page.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+  await expect(page.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+  await page.locator('dialog.grove-confirm').locator('.confirm-action').click();
   await expect.poll(tracks).not.toContain('live');
 });
 

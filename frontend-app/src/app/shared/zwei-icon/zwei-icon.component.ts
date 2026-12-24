@@ -1,6 +1,7 @@
 import {ChangeDetectionStrategy, Component, computed, input} from '@angular/core';
 
 export type ZweiIconName =
+    | 'sliders'
     | 'type'
     | 'smile'
     | 'at'
@@ -56,6 +57,7 @@ export type ZweiIconName =
     | 'unarchive';
 
 const ICON_PATHS: Record<ZweiIconName, string> = {
+    sliders: 'M3 6h4V4h2v2h12v2H9v2H7V8H3zm0 10h12v-2h2v2h4v2h-4v2h-2v-2H3z',
     type: 'M4 7V4h16v3M12 4v16M8 20h8',
     smile: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M8 14q4 5 8 0M9 9h.01M15 9h.01',
     at: 'M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-5 8.66',

@@ -42,6 +42,10 @@ export class MinimizedCallBannerComponent {
     @Input() public endLabel = 'End ongoing call';
     @Input() public endText = 'End';
     @Input() public canEnd = true;
+    @Input() public group = false;
+    @Input() public solo = false;
+    @Input() public duration = '';
+    @Output() public readonly stay = new EventEmitter<void>();
     @Input() public supportReference = '';
     @Input() public sharing = false;
     @Input() public cameraOn = false;

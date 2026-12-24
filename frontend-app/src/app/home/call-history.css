@@ -33,16 +33,17 @@
     outline: 2px solid var(--zwei-focus); outline-offset: -2px;
 }
 .past-event {
-    display: flex; align-items: center; gap: 6px; margin: 6px auto; padding: 8px;
-    background: var(--zwei-brand-surface); color: var(--zwei-brand-text);
-    border-radius: 18px; font: 600 13px/1.5 var(--zwei-font);
+    display: flex; align-items: center; gap: 4px; margin: 0 auto;
+    background: transparent; color: var(--chat-text);
+    font: 500 12px/1.4 var(--zwei-font);
 }
 .past-event button {
     display: grid; place-items: center; min-width: 44px; min-height: 44px;
     border: 0; border-radius: 16px; background: transparent; color: inherit; cursor: pointer;
 }
 .past-event button:focus-visible { outline: 2px solid currentColor; }
-.past-event { align-self: center; max-width: 100%; box-sizing: border-box; padding: 2px 6px 2px 14px; }
+.past-event { align-self: center; max-width: 100%; box-sizing: border-box; }
+.past-event button:disabled { display: none; }
 .past-event button { flex: 0 0 44px; }
 .past-event button:disabled { opacity: .55; cursor: default; }
 .past-event.missed { font-weight: 800; text-decoration: underline; text-underline-offset: 3px; }

@@ -1,15 +1,27 @@
-<div class="call-minimized-banner" [class.call-minimized-banner-rail]="variant === 'rail'" [class.call-minimized-banner-chat]="variant === 'chat'" [class.call-minimized-sharing-active]="sharing" role="status">
+<div class="call-minimized-banner" [class.group-strip]="group" [class.solo-strip]="solo" [class.call-minimized-banner-rail]="variant === 'rail'" [class.call-minimized-banner-chat]="variant === 'chat'" [class.call-minimized-sharing-active]="sharing" role="status">
     <button type="button" class="call-minimized-summary" [attr.aria-label]="cameraOn ? restoreLabel + ', your camera is on' : restoreLabel" (click)="restore.emit()">
-        <span><strong>{{ title }}</strong><small><span class="call-minimized-sharing-label" *ngIf="sharing">Sharing screen · </span><span *ngIf="cameraOn">Camera on · </span>{{ detail }}</small></span>
+        <zwei-icon *ngIf="group" name="fullscreen"></zwei-icon>
+        <span><strong>{{ title }}</strong><small><span class="call-minimized-sharing-label" *ngIf="sharing">Sharing screen · </span><span *ngIf="cameraOn">Camera on · </span>{{ solo ? 'No one has joined yet.' : detail }} {{ duration }}</small></span>
     </button>
-    <app-copy-support-reference *ngIf="supportReference" [reference]="supportReference" [compact]="true"></app-copy-support-reference>
-    <button *ngIf="canEnd" type="button" class="call-minimized-end" [attr.aria-label]="endLabel" [attr.title]="variant === 'group' ? endLabel : null" [matTooltip]="endLabel" [matTooltipDisabled]="variant !== 'group'" matTooltipClass="group-call-end-tooltip group-call-minimized-end-tooltip" matTooltipPosition="below" (click)="end.emit()">{{ endText }}</button>
-    @if (actions.length) {
-        <button class="quick-call" type="button" aria-label="Call controls" aria-haspopup="dialog" (click)="openControls(controls)">•••</button>
+    <button *ngIf="solo" type="button" class="stay" aria-label="Stay in call" (click)="stay.emit()">Stay</button>
+    <app-copy-support-reference *ngIf="!group && supportReference" [reference]="supportReference" [compact]="true"></app-copy-support-reference>
+    @if (group) {
+        <app-call-icon-actions class="strip-actions" [actions]="actions | slice:0:2" appearance="round" (action)="action.emit($event)"></app-call-icon-actions>
     }
+    @if (!group && canEnd) {
+        <button type="button" class="call-minimized-end" [attr.aria-label]="endLabel" [attr.title]="variant === 'group' ? endLabel : null"
+                [matTooltip]="endLabel" [matTooltipDisabled]="variant !== 'group'" matTooltipPosition="below" (click)="end.emit()">{{ endText }}</button>
+    }
+    @if (actions.length || (group && supportReference)) {
+        <button class="quick-call" type="button" aria-label="Call controls" title="Call controls" aria-haspopup="dialog" (click)="openControls(controls)">•••</button>
+    }
+    <button *ngIf="group && canEnd" type="button" class="call-minimized-end" [attr.aria-label]="endLabel" aria-haspopup="dialog" (click)="end.emit()">
+        <zwei-icon name="call_end"></zwei-icon>
+    </button>
 </div>
 <dialog #controls class="quick-controls" aria-label="Call controls">
     <strong>{{ title }}</strong>
+    <app-copy-support-reference *ngIf="group && supportReference" [reference]="supportReference" [compact]="true"></app-copy-support-reference>
     @if (cameras().length) {
         <label>Camera for next start
             <select #camera (change)="preferCamera(camera)">

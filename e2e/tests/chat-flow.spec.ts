@@ -1746,10 +1746,17 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
   await setTheme(page, theme);
   await page.waitForTimeout(300);
   await expect(page.locator('.topbar .brand')).toBeHidden();
-  const header = page.locator('.chat-header');
+  await expect(page.locator('.chat-header')).toBeHidden();
+  const header = page.locator('.group-call-panel .zwei-call-frame-header');
+  const options = page.getByRole('button', {name: 'More call options'});
+  if (await options.getAttribute('aria-expanded') === 'true') await options.click();
+  await expect(page.locator('.group-call-devices')).toBeHidden();
+  await expect(page.locator('.group-call-participants app-avatar')).toHaveCount(2);
+  await page.screenshot({path: testInfo.outputPath(`audio-stage-${theme}-${viewport.width}.png`)});
+  await options.click();
   const headerSurface = await header.evaluate(element => getComputedStyle(element).backgroundColor);
   expect(headerSurface, `${theme}/${viewport.width} header surface`).toBe(theme === 'dark' ? 'rgb(32, 44, 42)' : 'rgb(255, 255, 255)');
-  const titleContrast = await measureRenderedTextContrast(header.locator('h2'));
+  const titleContrast = await measureRenderedTextContrast(header.locator('.call-presentation-copy strong'));
   expect(titleContrast.ratio, `${theme}/${viewport.width} chat title contrast: ${JSON.stringify(titleContrast)}`).toBeGreaterThanOrEqual(4.5);
     const panel = page.locator('.group-call-panel');
   await expect(panel).toBeVisible();
@@ -1772,12 +1779,12 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
     const headerTitle = document.querySelector<HTMLElement>('.chat-header .group-title-row h2')?.getBoundingClientRect();
     const headerAction = document.querySelector<HTMLElement>('.chat-header > .call-button')?.getBoundingClientRect();
        const selectText = select?.querySelector<HTMLElement>('.mat-mdc-select-value-text, .mat-mdc-select-value');
-       const action = element.querySelector<HTMLElement>('.group-call-actions .mat-mdc-outlined-button');
-        const leaveAction = element.querySelector<HTMLElement>('.group-call-actions button.mat-mdc-outlined-button');
+       const action = element.querySelector<HTMLElement>('.group-call-actions .devices-toggle');
+        const leaveAction = element.querySelector<HTMLElement>('.group-call-actions .stage-messages-toggle');
         const callActions = element.querySelector<HTMLElement>('.group-call-actions');
         const supportCopy = element.querySelector<HTMLElement>('.group-call-support app-copy-support-reference button');
         const footer = element.querySelector<HTMLElement>('.zwei-call-frame-footer');
-        const endAction = element.querySelector<HTMLElement>('.group-call-active-controls .group-call-end-button:not(.group-call-end-button-labeled)');
+        const endAction = element.querySelector<HTMLElement>('.group-call-end-button');
         const activeControlRow = element.querySelector<HTMLElement>('.group-call-active-controls')?.getBoundingClientRect();
         const collapse = element.querySelector<HTMLElement>('.zwei-call-frame-collapse');
        const avatar = element.querySelector<HTMLElement>('.call-presentation-avatar');
@@ -1788,7 +1795,7 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
     const panelStyle = getComputedStyle(element);
        const sharedHost = element.closest<HTMLElement>('app-call-surface-frame');
        const sharedHostStyle = sharedHost ? getComputedStyle(sharedHost) : null;
-       const panelAvailableWidth = Math.min(720, sharedHost ? sharedHost.clientWidth - (Number.parseFloat(sharedHostStyle?.paddingLeft || '0') || 0) - (Number.parseFloat(sharedHostStyle?.paddingRight || '0') || 0) : element.clientWidth - (Number.parseFloat(panelStyle.paddingLeft) || 0) - (Number.parseFloat(panelStyle.paddingRight) || 0));
+       const panelAvailableWidth = (sharedHost ? sharedHost.clientWidth - (Number.parseFloat(sharedHostStyle?.paddingLeft || '0') || 0) - (Number.parseFloat(sharedHostStyle?.paddingRight || '0') || 0) : element.clientWidth - (Number.parseFloat(panelStyle.paddingLeft) || 0) - (Number.parseFloat(panelStyle.paddingRight) || 0));
     return {
       documentScrollWidth: document.documentElement.scrollWidth,
       documentClientWidth: document.documentElement.clientWidth,
@@ -1827,7 +1834,7 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
      expect(metrics.controlsInViewport).toBeTruthy();
      expect(metrics.cardContained).toBeTruthy();
      if (!metrics.card) throw new Error('Group call card geometry was not rendered');
-     expect(Math.abs((metrics.card.rect.right - metrics.card.rect.left) - Math.min(720, metrics.card.availableWidth))).toBeLessThanOrEqual(8);
+     expect(Math.abs((metrics.card.rect.right - metrics.card.rect.left) - metrics.card.availableWidth)).toBeLessThanOrEqual(8);
       if (!metrics.groupTitle) throw new Error('Group call title was not rendered');
     expect(metrics.groupTitle.text).toBe('Deterministic media group');
     expect(metrics.groupTitle.whiteSpace).toBe('normal');
@@ -1848,8 +1855,8 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
      if (!metrics.endAction) throw new Error('Group call end action was not rendered');
       expect(metrics.endAction.color).toBe('rgb(255, 255, 255)');
       expect(metrics.endAction.contrast).toBeGreaterThanOrEqual(4.5);
-      expect(metrics.endAction.rect.width).toBe(viewport.width <= 760 ? 64 : 68);
-      expect(metrics.endAction.rect.height).toBe(viewport.width <= 760 ? 64 : 68);
+      expect(metrics.endAction.rect.width).toBe(44);
+      expect(metrics.endAction.rect.height).toBe(44);
       expect(metrics.activeControlRow).toBeDefined();
        if (!metrics.leaveAction || !metrics.collapse || !metrics.avatar) throw new Error('Active group call leave/collapse controls were not rendered');
         if (!metrics.supportCopy || !metrics.callActions) throw new Error('Active group call header copy/footer controls were not rendered');
@@ -1878,9 +1885,9 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
         expect(supportCopyFocus.outlineWidth, JSON.stringify(supportCopyFocus)).not.toBe('0px');
         await page.keyboard.press('Tab');
         expect(metrics.callActions.display).toBe('flex');
-        expect(metrics.callActions.flexDirection).toBe('column');
-       const leaveContrast = await measureRenderedTextContrast(page.getByRole('button', {name: 'Leave call'}));
-       expect(leaveContrast.ratio, `${theme}/${viewport.width} Leave call contrast: ${JSON.stringify(leaveContrast)}`).toBeGreaterThanOrEqual(4.5);
+        expect(metrics.callActions.flexDirection).toBe('row');
+       const leaveContrast = await measureRenderedTextContrast(page.getByRole('button', {name: 'Leave or end group call', exact: true}));
+       expect(leaveContrast.ratio, `${theme}/${viewport.width} Hangup contrast: ${JSON.stringify(leaveContrast)}`).toBeGreaterThanOrEqual(4.5);
        console.info(`GROUP_CALL_VIEWPORT ${JSON.stringify({theme, viewport, leaveContrast, selectorWidth: metrics.select.width, contentScrollWidth: metrics.contentScrollWidth, contentClientWidth: metrics.contentClientWidth, contentScrollHeight: metrics.contentScrollHeight, contentClientHeight: metrics.contentClientHeight})}`);
       expect(metrics.contentScrollWidth).toBeLessThanOrEqual(metrics.contentClientWidth! + 1);
       expect(metrics.contentRect).toBeDefined();
@@ -1911,13 +1918,13 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
      expect(metrics.leaveAction.rect.left).toBeGreaterThanOrEqual(metrics.card.rect.left - 1);
       expect(metrics.leaveAction.rect.right).toBeLessThanOrEqual(metrics.card.rect.right + 1);
         expect(metrics.leaveAction.rect.bottom).toBeLessThanOrEqual(metrics.card.rect.bottom + 1);
-        expect(metrics.leaveAction.rect.top).toBeGreaterThanOrEqual((metrics.activeControlRow?.bottom ?? 0) - 1);
-        expect(Math.abs((metrics.leaveAction.rect.left + metrics.leaveAction.rect.right) / 2 - (metrics.card.rect.left + metrics.card.rect.right) / 2)).toBeLessThanOrEqual(1);
-        expect(metrics.leaveAction.label).toBe('Leave call');
+        expect(Math.abs(metrics.leaveAction.rect.top - (metrics.activeControlRow?.top ?? 0))).toBeLessThanOrEqual(2);
+        expect(metrics.leaveAction.rect.left).toBeGreaterThanOrEqual(metrics.activeControlRow?.right ?? 0);
+        await expect(page.locator('.stage-messages-toggle')).toHaveAccessibleName('Show messages');
         expect(metrics.leaveAction.background).not.toBe(metrics.endAction.background);
-       const roomEnd = page.getByRole('button', {name: 'End group call for everyone'});
+       const roomEnd = page.getByRole('button', {name: 'Leave or end group call'});
        await roomEnd.hover();
-       const roomEndTooltip = page.locator('.mat-mdc-tooltip-panel .mat-mdc-tooltip-surface').filter({hasText: 'End group call for everyone'}).last();
+       const roomEndTooltip = page.locator('.mat-mdc-tooltip-panel .mat-mdc-tooltip-surface').filter({hasText: 'Leave or end group call'}).last();
        await expect(roomEndTooltip).toBeVisible();
         const roomEndTooltipContrast = await waitForReadableTooltip(roomEndTooltip);
         expect(roomEndTooltipContrast.ratio, `${theme}/${viewport.width} End group call tooltip contrast: ${JSON.stringify(roomEndTooltipContrast)}`).toBeGreaterThanOrEqual(4.5);
@@ -1997,7 +2004,8 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
           expect(collapseTooltipGeometry.button).toBeDefined();
           expect(collapseTooltipGeometry.header).toBeDefined();
           expect(collapseTooltipGeometry.frame).toBeDefined();
-          expect(collapseTooltipGeometry.tooltip.bottom).toBeLessThanOrEqual((collapseTooltipGeometry.button?.top ?? 0) + 1);
+          expect(collapseTooltipGeometry.tooltip.bottom <= (collapseTooltipGeometry.button?.top ?? 0) + 1 ||
+            collapseTooltipGeometry.tooltip.top >= (collapseTooltipGeometry.button?.bottom ?? 0) - 1).toBe(true);
           expect(collapseTooltipGeometry.intersectsName, `${theme}/${viewport.width}px collapse tooltip overlaps group name: ${JSON.stringify(collapseTooltipGeometry)}`).toBe(false);
           expect(collapseTooltipGeometry.intersectsStatus, `${theme}/${viewport.width}px collapse tooltip overlaps group status: ${JSON.stringify(collapseTooltipGeometry)}`).toBe(false);
           expect(collapseTooltipGeometry.intersectsHeader, `${theme}/${viewport.width}px collapse tooltip overlaps conversation header: ${JSON.stringify(collapseTooltipGeometry)}`).toBe(false);
@@ -2036,13 +2044,13 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
     expect(controlsTop.selectors).toHaveLength(3);
     expect(controlsTop.selectors[0].top).toBeGreaterThanOrEqual(controlsTop.bounds.top - 1);
     await page.screenshot({path: testInfo.outputPath(`group-call-${theme}-${viewport.width}-controls-top.png`), fullPage: false, timeout: 15_000});
-       for (const [label, target] of [['Leave call', page.getByRole('button', {name: 'Leave call'})], ['Minimize group call', page.getByRole('button', {name: 'Minimize group call'})]] as const) {
+       for (const [label, target] of [['Hangup', page.getByRole('button', {name: 'Leave or end group call', exact: true})], ['Minimize group call', page.getByRole('button', {name: 'Minimize group call'})]] as const) {
         await page.mouse.move(0, 0);
         await page.keyboard.press('Tab');
         await target.focus();
        const focusStyle = await target.evaluate(button => ({visible: button.matches(':focus-visible'), outline: getComputedStyle(button).outlineStyle, width: getComputedStyle(button).outlineWidth}));
        expect(focusStyle.visible && focusStyle.outline !== 'none' && Number.parseFloat(focusStyle.width) >= 2, `${theme}/${viewport.width} focus ${JSON.stringify(focusStyle)}`).toBeTruthy();
-        if (label === 'Leave call') {
+        if (label === 'Hangup') {
           await page.screenshot({path: testInfo.outputPath(`group-call-leave-focus-${theme}-${viewport.width}.png`), fullPage: false});
         }
         if (label === 'Minimize group call') {
@@ -2078,7 +2086,7 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
          const rect = button.getBoundingClientRect();
          return {left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height};
        }));
-       expect(activeButtons).toHaveLength(4);
+       expect(activeButtons).toHaveLength(3);
        for (const [index, button] of activeButtons.entries()) {
          if (index > 0) expect(activeButtons[index - 1].right).toBeLessThanOrEqual(button.left + 1);
          expect(button.width).toBeGreaterThanOrEqual(44);
@@ -2098,9 +2106,9 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
      expect(metrics.select.background).toBe('rgb(255, 255, 255)');
      expect(metrics.select.color).toBe('rgb(23, 32, 51)');
       expect(metrics.select.text).toBe('rgb(23, 32, 51)');
-      expect(metrics.action.background).toBe('rgb(250, 249, 253)');
-      expect(metrics.action.color).toBe('rgb(23, 32, 51)');
-       expect(metrics.action.border).toBe('rgb(109, 137, 167)');
+      expect(metrics.action.background).toBe('rgb(244, 246, 239)');
+      expect(metrics.action.color).not.toBe(metrics.action.background);
+      await expect(page.locator('.stage-messages-toggle')).toHaveCSS('border-top-width', '0px');
    }
   await page.screenshot({path: testInfo.outputPath(`group-call-${theme}-${viewport.width}.png`), fullPage: false, timeout: 15_000});
   await expect(page.locator('app-header .topbar')).toHaveCount(0);
@@ -2142,8 +2150,8 @@ async function assertGroupPresentationLayout(page: Page, testInfo: import('@play
     const selectors = Array.from(panel.querySelectorAll<HTMLElement>('.group-call-devices [role="combobox"]')).map(rect);
     return {
       document: {scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth},
-      sharedSurface: sharedHost ? (() => { const hostStyle = getComputedStyle(sharedHost); const cardStyle = getComputedStyle(panel); const hostRect = sharedHost.getBoundingClientRect(); const cardRect = panel.getBoundingClientRect(); const probe = document.createElement('div'); probe.style.backgroundColor = 'var(--chat-canvas)'; document.body.append(probe); const canvas = getComputedStyle(probe).backgroundColor; probe.remove(); const cardProbe = document.createElement('div'); cardProbe.style.backgroundColor = 'var(--chat-surface)'; document.body.append(cardProbe); const surface = getComputedStyle(cardProbe).backgroundColor; cardProbe.remove(); return {backgroundColor: hostStyle.backgroundColor, backgroundImage: hostStyle.backgroundImage, cardBackground: cardStyle.backgroundColor, canvas, surface, contained: cardRect.left >= hostRect.left - 1 && cardRect.right <= hostRect.right + 1 && cardRect.top >= hostRect.top - 1 && cardRect.bottom <= hostRect.bottom + 1, scrollWidth: sharedHost.scrollWidth, clientWidth: sharedHost.clientWidth}; })() : undefined,
-      card: rect(card), cardStyle: card ? {width: getComputedStyle(card).width, radius: getComputedStyle(card).borderTopLeftRadius, padding: getComputedStyle(card).padding, sharedWidth: getComputedStyle(document.documentElement).getPropertyValue('--zwei-call-card-max-width').trim(), sharedHeight: getComputedStyle(document.documentElement).getPropertyValue('--zwei-call-card-height').trim(), sharedPadding: getComputedStyle(document.documentElement).getPropertyValue('--zwei-call-card-padding').trim(), sharedRadius: getComputedStyle(document.documentElement).getPropertyValue('--zwei-call-card-radius').trim()} : undefined, content: rect(content), actions: rect(panel.querySelector<HTMLElement>('.group-call-actions')), stage: rect(stage), stageVideoMaxHeight: video ? getComputedStyle(video).maxHeight : '', video: rect(video), firstSelector: rect(firstSelector), selectors, audioToggle: rect(audioToggle), deviceLabels,
+      sharedSurface: sharedHost ? (() => { const hostStyle = getComputedStyle(sharedHost); const cardStyle = getComputedStyle(panel); const hostRect = sharedHost.getBoundingClientRect(); const cardRect = panel.getBoundingClientRect(); const probe = document.createElement('div'); probe.style.backgroundColor = 'var(--chat-canvas)'; document.body.append(probe); const canvas = getComputedStyle(probe).backgroundColor; probe.remove(); const cardProbe = document.createElement('div'); cardProbe.style.backgroundColor = 'var(--chat-surface)'; panel.append(cardProbe); const surface = getComputedStyle(cardProbe).backgroundColor; cardProbe.remove(); return {backgroundColor: hostStyle.backgroundColor, backgroundImage: hostStyle.backgroundImage, cardBackground: cardStyle.backgroundColor, canvas, surface, contained: cardRect.left >= hostRect.left - 1 && cardRect.right <= hostRect.right + 1 && cardRect.top >= hostRect.top - 1 && cardRect.bottom <= hostRect.bottom + 1, scrollWidth: sharedHost.scrollWidth, clientWidth: sharedHost.clientWidth}; })() : undefined,
+      card: rect(card), cardStyle: card ? {width: getComputedStyle(card).width, radius: getComputedStyle(card).borderTopLeftRadius, padding: getComputedStyle(card).padding, sharedWidth: getComputedStyle(card).getPropertyValue('--zwei-call-card-max-width').trim(), sharedHeight: getComputedStyle(card).getPropertyValue('--zwei-call-card-height').trim(), sharedPadding: getComputedStyle(card).getPropertyValue('--zwei-call-card-padding').trim(), sharedRadius: getComputedStyle(card).getPropertyValue('--zwei-call-card-radius').trim()} : undefined, content: rect(content), actions: rect(panel.querySelector<HTMLElement>('.group-call-actions')), stage: rect(stage), stageVideoMaxHeight: video ? getComputedStyle(video).maxHeight : '', video: rect(video), firstSelector: rect(firstSelector), selectors, audioToggle: rect(audioToggle), deviceLabels,
       scroll: content ? {scrollTop: content.scrollTop, scrollHeight: content.scrollHeight, clientHeight: content.clientHeight, scrollWidth: content.scrollWidth, clientWidth: content.clientWidth} : undefined,
        stageInContent: !!content && stageContent?.classList.contains('group-call-content-inner') === true && stageContent?.parentElement === content,
       stageWithinScrollContent: !!content && !!stage && stage.getBoundingClientRect().top - content.getBoundingClientRect().top + content.scrollTop + stage.getBoundingClientRect().height <= content.scrollHeight + 1,
@@ -2177,14 +2185,12 @@ async function assertGroupPresentationLayout(page: Page, testInfo: import('@play
   }
   expect(metrics.actions?.bottom).toBeLessThanOrEqual(viewport.height + 1);
   expect(metrics.videoObjectFit).toBe('contain');
-  expect(metrics.cardStyle?.sharedWidth).toBe('720px');
-  expect(metrics.cardStyle?.sharedHeight).toBe('clamp(620px, 78vh, 760px)');
-  expect(metrics.cardStyle?.sharedPadding).toBe('clamp(22px, 4vw, 42px)');
-  expect(metrics.cardStyle?.sharedRadius).toBe('28px');
-  expect(metrics.cardStyle?.radius).toBe('28px');
-  expect(Number.parseFloat(metrics.cardStyle?.width ?? '0')).toBeLessThanOrEqual(720);
-  expect(metrics.sharedSurface?.backgroundImage).toContain('radial-gradient');
-  expect(metrics.sharedSurface?.backgroundColor).toBe(metrics.sharedSurface?.canvas);
+  expect(metrics.cardStyle?.sharedWidth).toBe('100%');
+  expect(metrics.cardStyle?.sharedHeight).toBe('100%');
+  expect(metrics.cardStyle?.radius).toBe('0px');
+  expect(Number.parseFloat(metrics.cardStyle?.width ?? '0')).toBeLessThanOrEqual(viewport.width);
+  expect(metrics.sharedSurface?.backgroundImage).toBe('none');
+  expect(metrics.sharedSurface?.backgroundColor).toBe(metrics.sharedSurface?.cardBackground);
   expect(metrics.sharedSurface?.cardBackground).toBe(metrics.sharedSurface?.surface);
   expect(metrics.sharedSurface?.contained).toBe(true);
   expect(metrics.sharedSurface?.scrollWidth).toBeLessThanOrEqual((metrics.sharedSurface?.clientWidth ?? 0) + 1);
@@ -2265,6 +2271,21 @@ test('four group call participants can turn their cameras on independently', asy
       return preview.top >= body.top && preview.bottom <= body.bottom;
     });
     expect(previewFits, 'The entire camera tile should fit above the group call controls').toBe(true);
+    for (const theme of ['light', 'dark'] as const) {
+      await owner.setViewportSize({width: 699, height: 828});
+      await setTheme(owner, theme);
+      await expect.poll(() => owner.locator('.group-call-content').evaluate(body => {
+        const video = body.querySelector('video');
+        const frame = video?.getBoundingClientRect();
+        const bar = document.querySelector('.group-call-actions')?.getBoundingClientRect();
+        const box = body.getBoundingClientRect();
+        return !!video && !!frame && !!bar && getComputedStyle(video).objectFit === 'contain' &&
+          frame.height > box.height * .8 && frame.top >= box.top && frame.bottom <= bar.top &&
+          bar.bottom <= innerHeight && body.scrollWidth <= body.clientWidth;
+      })).toBe(true);
+      await owner.screenshot({path: testInfo.outputPath(`single-camera-${theme}-699.png`)});
+    }
+    await owner.setViewportSize({width: 1440, height: 900});
     // The owner's first remote frame only proves one direction of one peer
     // connection. Require the current mesh to stream both ways before adding
     // the next set of negotiations.
@@ -2278,6 +2299,54 @@ test('four group call participants can turn their cameras on independently', asy
         await expect(viewer.locator('.group-presentation')).toHaveCount(0);
       }));
     }
+    for (const theme of ['light', 'dark'] as const) {
+      await setTheme(owner, theme);
+      for (const [width, height, gridWidth, gridHeight] of [[1090, 826, 396, 674], [1440, 826, 614, 660],
+        [699, 826, 682, 679], [390, 844, 373, 698]]) {
+        await owner.setViewportSize({width, height});
+        const grid = owner.locator('.group-call-camera-focused .camera-tiles');
+        await expect(owner.locator('.stage-messages-toggle')).toHaveAttribute('aria-expanded', String(width > 760));
+        if (width > 760) {
+          await expect(owner.getByRole('textbox', {name: 'Message', exact: true})).toHaveAttribute('placeholder', 'Message…');
+          const more = owner.getByRole('button', {name: 'More group call actions'});
+          await more.click();
+          const menu = owner.getByRole('dialog', {name: 'Group call actions'});
+          await expect(menu.getByRole('button', {name: 'Hide chats'})).toBeVisible();
+          await expect(menu.getByRole('button', {name: 'Focus call'})).toBeVisible();
+          await owner.keyboard.press('Escape');
+          await expect(more).toBeFocused();
+          await owner.mouse.move(0, 0);
+        }
+        await expect(grid.locator('figure')).toHaveCount(4);
+        await expect.poll(() => grid.evaluate((el, size) => {
+          const box = el.getBoundingClientRect();
+          const bar = document.querySelector('.group-call-actions')!.getBoundingClientRect();
+          const rail = document.querySelector('.conversation-rail')!.getBoundingClientRect();
+          const thread = document.querySelector('.call-thread')!.getBoundingClientRect();
+          const toolbar = document.querySelector('.video-toolbar')!.getBoundingClientRect();
+          const fits = Math.abs(box.width - size.gridWidth) < 12 && Math.abs(box.height - size.gridHeight) < 18 &&
+            Math.abs(toolbar.height - (innerWidth > 760 ? 74 : 67)) <= 2 &&
+            (innerWidth <= 760 || (rail.width >= 280 && rail.right <= box.left && thread.left >= box.right)) &&
+            document.documentElement.scrollWidth <= innerWidth && box.bottom <= bar.top && bar.bottom <= innerHeight &&
+            [...el.querySelectorAll('figure')].every(tile => {
+              const rect = tile.getBoundingClientRect();
+              const name = tile.querySelector('figcaption')!.getBoundingClientRect();
+              return name.bottom <= rect.bottom && name.top >= rect.top && rect.bottom <= box.bottom + 1;
+            });
+          return fits ? 'fits' : JSON.stringify({box, bar, rail, thread, toolbar, width: document.documentElement.scrollWidth});
+        }, {gridWidth, gridHeight}), `${theme} ${width}×${height}`).toBe('fits');
+        await owner.screenshot({path: testInfo.outputPath(`grove-group-${theme}-${width}x${height}.png`)});
+        if (width <= 760) {
+          await owner.getByRole('button', {name: 'Show messages', exact: true}).click();
+          await expect.poll(() => grid.evaluate(el => el.getBoundingClientRect().height)).toBeCloseTo(width === 699 ? 226 : 234, -1);
+          await expect(owner.locator('.call-thread')).toBeInViewport({ratio: 1});
+          await owner.screenshot({path: testInfo.outputPath(`grove-split-${theme}-${width}x${height}.png`)});
+          await owner.getByRole('button', {name: 'Focus call', exact: true}).click();
+        }
+      }
+    }
+    await owner.setViewportSize({width: 1440, height: 900});
+    await expect(owner.locator('.stage-messages-toggle')).toHaveAttribute('aria-expanded', 'true');
     for (const [page, artifact] of [[owner, 'desktop-dark'], [lateJoiner, 'mobile-light']] as const) {
       const bounds = await page.locator('app-call-camera-tiles').evaluate(element => {
         const column = element.getBoundingClientRect();
@@ -2322,7 +2391,7 @@ test('four group call participants can turn their cameras on independently', asy
       await focus.click();
       await expect(page.locator('.camera-tiles figure:visible')).toHaveCount(4);
       const toolbar = page.locator('.video-toolbar');
-      if (page === lateJoiner) await toolbar.getByText('Messages').click();
+      if (page === lateJoiner) await page.getByRole('button', {name: 'Show messages', exact: true}).click();
       const draft = page.locator('.composer textarea');
       await draft.fill('During the call');
       const camera = page.locator('.camera-tiles video').first();
@@ -2339,9 +2408,9 @@ test('four group call participants can turn their cameras on independently', asy
           return rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1;
         });
       })).toBe(true);
-      await toolbar.getByText('Focus video').click();
+      await page.getByRole('button', {name: 'Focus call', exact: true}).click();
       await expect(draft).toBeHidden();
-      await toolbar.getByText('Messages').click();
+      await page.getByRole('button', {name: 'Show messages', exact: true}).click();
       await expect(draft).toHaveValue('During the call');
       expect(await camera.evaluate((node: HTMLVideoElement, original) => node.srcObject === original, stream)).toBe(true);
       await stream.dispose();
@@ -2368,9 +2437,9 @@ test('four group call participants can turn their cameras on independently', asy
         await restore.click();
         await setKeyboardViewport(page, null);
         await expectCameraFrame(page, 'You');
-        await toolbar.getByText('Messages').click();
+        await page.getByRole('button', {name: 'Show messages', exact: true}).click();
         await expect(draft).toHaveValue('During the call');
-        await toolbar.getByText('Focus video').click();
+        await page.getByRole('button', {name: 'Focus call', exact: true}).click();
       }
     }
     const focused = owner.getByRole('button', {name: 'Focus Camera D', exact: true});
@@ -2458,7 +2527,7 @@ test('four group call participants can turn their cameras on independently', asy
     for (const page of pages) await page.getByRole('button', {name: 'Turn camera on'}).click();
     await expectCameraFrame(owner, 'Camera D');
     await departing.setViewportSize({width: 390, height: 844});
-    await departing.locator('.video-toolbar').getByText('Messages').click();
+    await departing.getByRole('button', {name: 'Show messages', exact: true}).click();
     await departing.locator('.composer textarea').click();
     await expect(departing.locator('.composer textarea')).toBeFocused();
     await setKeyboardViewport(departing, 448);
@@ -2475,21 +2544,50 @@ test('four group call participants can turn their cameras on independently', asy
       await expect(page.locator('app-call-camera-tiles video')).toHaveCount(3);
       const content = page.locator('.group-call-content');
       await content.evaluate(element => { element.scrollTop = 0; });
-      const layout = await content.evaluate(element => {
+      const measurePresentation = () => content.evaluate(element => {
         const viewport = element.getBoundingClientRect();
         const footer = element.closest('.group-call-card')?.querySelector('.zwei-call-frame-footer')?.getBoundingClientRect();
         const media = Array.from(element.querySelectorAll('.group-call-presentation, app-call-camera-tiles figure'));
+        const screen = element.querySelector('video.group-presentation')!;
+        const video = screen.getBoundingClientRect();
+        const strip = element.querySelector('.camera-tiles')!.getBoundingClientRect();
+        const actions = document.querySelector('.group-call-actions')!.getBoundingClientRect();
         return {
+          filled: video.height > 44 && getComputedStyle(screen).objectFit === 'contain' &&
+            media[0].getBoundingClientRect().top <= viewport.top + 1 &&
+            strip.top >= video.bottom && strip.top - video.bottom <= 12 &&
+            strip.bottom <= actions.top && actions.top - strip.bottom <= 12,
           mediaFits: media.length === 4 && media.every(tile => {
             const rect = tile.getBoundingClientRect();
             return rect.top >= viewport.top - 1 && rect.bottom <= viewport.bottom + 1 &&
               rect.left >= viewport.left - 1 && rect.right <= viewport.right + 1;
           }),
-          footerFits: !!footer && footer.top >= viewport.bottom - 1 && footer.bottom <= window.innerHeight,
+          footerFits: !!footer && footer.top >= viewport.bottom - 1 && footer.bottom <= window.innerHeight &&
+            actions.bottom <= footer.bottom + 1 && actions.top >= footer.top - 1 &&
+            [...document.querySelectorAll('.group-call-actions button')].filter(button => button.checkVisibility()).every(button => {
+              const rect = button.getBoundingClientRect();
+              return rect.width >= 44 && rect.height >= 44 && rect.left >= 0 && rect.right <= innerWidth &&
+                rect.top >= actions.top - 1 && rect.bottom <= actions.bottom + 1;
+            }),
         };
       });
-      expect(layout, artifact).toEqual({mediaFits: true, footerFits: true});
-      await page.screenshot({path: testInfo.outputPath(`three-group-cameras-and-presentation-${artifact}.png`)});
+      const capturePresentation = async (label: string) => {
+        await expect.poll(measurePresentation, {message: label}).toEqual({filled: true, mediaFits: true, footerFits: true});
+        await page.screenshot({path: testInfo.outputPath(`three-group-cameras-and-presentation-${label}.png`)});
+      };
+      await capturePresentation(artifact);
+      if (page === lateJoiner) {
+        const original = page.viewportSize()!;
+        await page.getByRole('button', {name: 'Show messages', exact: true}).click();
+        await capturePresentation('mobile-split');
+        await page.getByRole('button', {name: 'Focus call', exact: true}).click();
+        await page.setViewportSize({width: 699, height: 390});
+        await capturePresentation('short');
+        await page.getByRole('button', {name: 'Show messages', exact: true}).click();
+        await capturePresentation('short-split');
+        await page.getByRole('button', {name: 'Focus call', exact: true}).click();
+        await page.setViewportSize(original);
+      }
       const more = page.getByRole('button', {name: 'More call options'});
       await more.click();
       const quality = page.locator('.group-call-devices .call-quality-trigger');
@@ -2510,8 +2608,10 @@ test('four group call participants can turn their cameras on independently', asy
     await assertGroupCallAudioConnected(lateJoiner);
     await owner.getByRole('button', {name: 'Stop presenting'}).click();
     await expect(focused).toHaveAttribute('aria-pressed', 'true');
-    owner.once('dialog', dialog => dialog.accept());
-    await owner.getByRole('button', {name: 'End group call for everyone'}).click();
+    await owner.getByRole('button', {name: 'Leave or end group call'}).click();
+    await owner.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+    await expect(owner.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await owner.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await expect(lateJoiner.locator('app-call-camera-tiles video')).toHaveCount(0);
     const terminalNotice = owner.locator('.chat-terminal-notice');
     await expect(terminalNotice).toContainText('Group call ended.');
@@ -7456,6 +7556,17 @@ test('measures visible Home rail and composer text contrast in light and dark th
       await setTheme(page, theme);
       await expect(searchLabel).toHaveText('Search chats and people');
       await expect(searchLabel).toBeVisible();
+      for (const width of [1024, 320, 390]) {
+        await page.setViewportSize({width, height: 844});
+        await expect.poll(() => searchLabel.evaluate(label => {
+          const field = label.closest('.search-field')!.getBoundingClientRect();
+          const compose = document.querySelector('.rail-heading .new-group-button')!.getBoundingClientRect();
+          const refresh = document.querySelector('.rail-heading .pull-refresh-control')!.getBoundingClientRect();
+          return label.scrollWidth <= label.clientWidth + 1 && field.right - label.getBoundingClientRect().right >= 12 &&
+            Math.abs(compose.top - refresh.top) < 2 && compose.left >= refresh.right && compose.bottom <= field.top + 1;
+        })).toBe(true);
+        await page.screenshot({path: testInfo.outputPath(`rail-${theme}-${width}.png`)});
+      }
       const unfocusedLabel = await measureRenderedTextContrastAtSurface(searchLabel);
       expect(unfocusedLabel.ratio, `${theme} unfocused search label contrast: ${JSON.stringify(unfocusedLabel)}`).toBeGreaterThanOrEqual(4.5);
       await searchInput.focus();
@@ -7822,13 +7933,16 @@ test('a departed member quarantines private group UI after a newer revision and 
     await member.getByRole('button', {name: 'Join call'}).click();
     await Promise.all([owner, member].map(async page => {
       await expect(page.locator('.group-call-panel')).toContainText('2 participants in the group call.', {timeout: 10_000});
-      await expect(page.getByRole('button', {name: 'Leave call'})).toBeVisible();
-      await expect(page.getByRole('button', {name: 'End group call for everyone'})).toBeVisible();
+      await expect(page.getByRole('button', {name: 'Show messages', exact: true})).toBeVisible();
+      await expect(page.getByRole('button', {name: 'Leave or end group call'})).toBeVisible();
+    await page.getByRole('button', {name: 'More call options'}).click();
       await expect(page.locator('.group-call-support').getByRole('button', {name: 'Copy support reference'})).toBeVisible();
     }));
     await owner.waitForTimeout(2_000);
-    owner.once('dialog', dialog => dialog.accept());
-    await owner.getByRole('button', {name: 'End group call for everyone'}).click({force: true});
+    await owner.getByRole('button', {name: 'Leave or end group call'}).click({force: true});
+    await owner.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+    await expect(owner.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await owner.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await expect(owner.locator('.group-call-terminal .call-terminal-message')).toHaveText('Group call ended.');
     await expect(member.locator('.group-call-terminal .call-terminal-message')).toHaveText('Group call ended.');
     await expect(owner.locator('.group-call-terminal').getByRole('button', {name: 'Copy support reference'})).toBeVisible();
@@ -7844,6 +7958,7 @@ test('a departed member quarantines private group UI after a newer revision and 
     await Promise.all([owner, member].map(page => expect(page.locator('.group-call-panel')).toContainText('2 participants in the group call.', {timeout: 10_000})));
 
     // Demote while the member's own leave HTTP is held.
+    await member.getByRole('button', {name: 'Minimize group call'}).click();
     await member.getByRole('button', {name: 'Manage group'}).click();
     await expect(member.getByRole('button', {name: 'Leave group'})).toBeVisible();
     await member.route(`**/api/chat/groups/${groupID}/leave`, async route => {
@@ -7859,11 +7974,9 @@ test('a departed member quarantines private group UI after a newer revision and 
       } else await route.continue();
     });
     const leaveResponse = member.waitForResponse(response => response.url().endsWith(`/api/chat/groups/${groupID}/leave`) && response.request().method() === 'POST');
-    member.once('dialog', async dialog => {
-      expect(dialog.message()).toBe('Leave this group?');
-      await dialog.accept();
-    });
     await member.getByRole('button', {name: 'Leave group'}).click();
+    await expect(member.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await member.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await leavePending;
     const revisionResponse = member.waitForResponse(response => response.url().endsWith(`/api/chat/groups/${groupID}`) && response.request().method() === 'GET' && response.status() === 200);
     const demoted = await ownerContext.request.patch(memberURL, {headers: authHeaders, data: {role: 'member'}});
@@ -8512,21 +8625,17 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
     await member.screenshot({path: testInfo.outputPath('group-settings-admin-dark-owner-target-hidden.png'), fullPage: false});
 
     const removedMemberRow = owner.locator('.group-members > li').filter({has: owner.locator('strong').filter({hasText: /^Removed$/})});
-    await owner.once('dialog', async dialog => {
-      expect(dialog.message()).toBe('Remove this member?');
-      await dialog.accept();
-    });
     const removeResponse = owner.waitForResponse(response => response.url().endsWith(`/api/chat/groups/${groupID}/members/${memberIDs.get(removedEmail)}`) && response.request().method() === 'DELETE');
     await removedMemberRow.getByRole('button', {name: 'Remove Removed'}).click();
+    await expect(owner.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await owner.locator('dialog.grove-confirm').locator('.confirm-action').click();
     expect((await removeResponse).status()).toBe(200);
     await expect(removedMemberRow).toHaveCount(0);
 
-    await owner.once('dialog', async dialog => {
-      expect(dialog.message()).toBe('Transfer ownership?');
-      await dialog.accept();
-    });
     const transferResponse = owner.waitForResponse(response => response.url().endsWith(`/api/chat/groups/${groupID}/ownership`) && response.request().method() === 'POST');
     await ownerMemberRow.getByRole('button', {name: 'Transfer ownership to Member'}).click();
+    await expect(owner.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await owner.locator('dialog.grove-confirm').locator('.confirm-action').click();
     expect((await transferResponse).status()).toBe(200);
     await expect(ownerMemberRow.locator('.member-identity small')).toHaveText('owner');
     await expect(owner.locator('.group-members > li').filter({has: owner.locator('strong').filter({hasText: /^Owner$/})}).locator('.member-identity small')).toHaveText('admin');
@@ -8646,8 +8755,9 @@ test('attributes group messages and system actions to their members', async ({br
     await member.locator('.member-title').press('Enter');
     await expect(ordinaryMembers).toBeVisible();
     await expect(member.getByRole('button', {name: 'Manage group'})).toHaveCount(0);
-    member.once('dialog', dialog => dialog.dismiss());
     await ordinaryMembers.getByRole('button', {name: 'Leave group'}).click();
+    await expect(member.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await member.keyboard.press('Escape');
     await member.keyboard.press('Escape');
     await expect(member.locator('.member-title')).toBeFocused();
     await expect(member.locator('.chat-presence')).toHaveText('2 members online', {timeout: 10_000});
@@ -8667,7 +8777,7 @@ test('attributes group messages and system actions to their members', async ({br
         await expect(notice.locator('.message-sender')).toHaveCount(0);
         const colors = await notice.evaluate(element => ({surface: getComputedStyle(element).backgroundColor, text: getComputedStyle(element.querySelector('p')!).color, time: getComputedStyle(element.querySelector('time')!).color, left: element.getBoundingClientRect().left, right: element.getBoundingClientRect().right}));
         await expect(notice).toHaveCSS('align-self', 'center');
-        expect(colors.surface, `${theme}/${viewport.width} ${copy} theme surface`).toBe(theme === 'light' ? 'rgb(232, 241, 251)' : 'rgb(38, 57, 79)');
+        expect(colors.surface, `${theme}/${viewport.width} ${copy} flat system entry`).toBe('rgba(0, 0, 0, 0)');
         const textContrast = await measureRenderedTextContrast(notice.locator('p'));
         const timeContrast = await measureRenderedTextContrast(notice.locator('time'));
         expect(textContrast.ratio, `${theme}/${viewport.width} ${copy} contrast ${JSON.stringify({colors, textContrast})}`).toBeGreaterThanOrEqual(4.5);
@@ -8805,8 +8915,9 @@ test('attributes group messages and system actions to their members', async ({br
     await expect(memberPanel).toBeVisible();
     await expect(memberPanel.getByRole('button', {name: 'Manage group'})).toBeVisible();
     await expect(memberPanel.locator('li > app-avatar')).toHaveCount(2);
-    member.once('dialog', dialog => dialog.dismiss());
     await memberPanel.getByRole('button', {name: 'Leave group'}).click();
+    await expect(member.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await member.keyboard.press('Escape');
     await member.keyboard.press('Escape');
     await expect(title).toBeFocused();
     await expect(memberPanel).toBeHidden();
@@ -8865,16 +8976,12 @@ test('discovery separates scoped chat names from global People and launches call
       await setTheme(owner, theme);
       for (const [width, height] of [[1440, 900], [390, 844], [320, 640], [844, 390]]) {
         await owner.setViewportSize({width, height});
-        // Wait for Angular to move Compose across the search input before
-        // testing tab order; viewport resize completes before that render.
-        const compose = owner.locator(width <= 760 ? '.discovery-row .new-group-button' : '.rail-heading .new-group-button');
+        const compose = owner.locator('.rail-heading .new-group-button');
         await expect(compose).toBeVisible();
         await expect(message).toBeVisible();
-        await search.focus();
-        if (width <= 760) {
-          await owner.keyboard.press('Tab');
-          await expect(owner.getByRole('button', {name: 'Start a conversation', exact: true})).toBeFocused();
-        }
+        await compose.focus();
+        await owner.keyboard.press('Tab');
+        await expect(search).toBeFocused();
         for (const button of [message, audio, video]) {
           await owner.keyboard.press('Tab');
           await expect(button).toBeFocused();
@@ -9270,9 +9377,10 @@ test('contains group member, message, and rail lists across the required viewpor
     await expect(owner.locator('.group-manager')).toBeVisible();
     await expect(deleteButton).toBeVisible();
     await expect(deleteButton).toBeInViewport();
-    await owner.once('dialog', dialog => dialog.accept());
     const deleteResponse = owner.waitForResponse(response => response.url().endsWith(`/api/chat/groups/${groupID}`) && response.request().method() === 'DELETE');
     await deleteButton.click();
+    await expect(owner.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await owner.locator('dialog.grove-confirm').locator('.confirm-action').click();
     expect((await deleteResponse).status()).toBe(204);
     await expect(owner.locator('.person-option').filter({hasText: 'Browser acceptance group renamed'})).toHaveCount(0);
     const deletedProjection = await ownerContext.request.get(`${chatBase}/api/chat/groups/${groupID}`, {headers: {Authorization: `${ownerToken.token_type} ${ownerToken.access_token}`}});
@@ -9449,8 +9557,10 @@ test('hands a three-person group call from A to B to C and lets C leave and rejo
     await setTheme(c, 'light');
     await Promise.all([a, b, c].map(assertGroupCallAudioConnected));
     await a.waitForTimeout(2_000);
-    a.once('dialog', dialog => dialog.accept());
-    await a.getByRole('button', {name: 'End group call for everyone'}).click();
+    await a.getByRole('button', {name: 'Leave or end group call'}).click();
+    await a.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+    await expect(a.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await a.locator('dialog.grove-confirm').locator('.confirm-action').click();
      await Promise.all([a, b, c].map(page => expect(page.locator('.group-call-terminal .call-terminal-message')).toHaveText('Group call ended.', {timeout: 10_000})));
     const firstEndPresentation = await Promise.all([a, b, c].map(page => page.evaluate(() => {
       const host = document.querySelector('app-home');
@@ -9476,6 +9586,7 @@ test('hands a three-person group call from A to B to C and lets C leave and rejo
     await a.getByRole('button', {name: 'Join call'}).click();
     await c.getByRole('button', {name: 'Join call'}).click();
     await Promise.all([a, b, c].map(page => expect(page.locator('.group-call-panel')).toContainText('3 participants in the group call.', {timeout: 10_000})));
+    await c.getByRole('button', {name: 'Leave or end group call'}).click();
     await c.getByRole('button', {name: 'Leave call'}).click();
     await expect(c.locator('.group-call-panel')).toHaveCount(0);
     await expect(c.locator('.group-call-terminal')).toContainText('You left the group call.');
@@ -9518,10 +9629,13 @@ test('hands a three-person group call from A to B to C and lets C leave and rejo
     await Promise.all([a, b, c].map(page => expect(page.locator('.group-call-panel')).toContainText('3 participants in the group call.', {timeout: 10_000})));
     await assertGroupCallAudioConnected(c);
     await c.screenshot({path: testInfo.outputPath('handoff-b-c-rejoined-dark-390.png'), fullPage: false});
+    await c.getByRole('button', {name: 'Minimize group call'}).click();
     await c.getByRole('button', {name: 'Back to chats'}).click();
     await c.locator('.person-option').filter({hasText: 'Person A'}).click();
-    b.once('dialog', dialog => dialog.accept());
-    await b.getByRole('button', {name: 'End group call for everyone'}).click();
+    await b.getByRole('button', {name: 'Leave or end group call'}).click();
+    await b.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+    await expect(b.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await b.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await Promise.all([a, b].map(page => expect(page.locator('.group-call-terminal')).toContainText('Group call ended.', {timeout: 10_000})));
     await expect(c.locator('.group-call-terminal')).toHaveCount(0);
     await c.getByRole('button', {name: 'Back to chats'}).click();
@@ -9543,8 +9657,10 @@ test('hands a three-person group call from A to B to C and lets C leave and rejo
     await Promise.all([a, b, c].map(page => expect(page.locator('.group-call-panel')).toContainText('3 participants in the group call.', {timeout: 10_000})));
     await Promise.all([a, b, c].map(assertGroupCallAudioConnected));
     await c.screenshot({path: testInfo.outputPath('handoff-c-active-dark-390.png'), fullPage: false});
-    c.once('dialog', dialog => dialog.accept());
-    await c.getByRole('button', {name: 'End group call for everyone'}).click();
+    await c.getByRole('button', {name: 'Leave or end group call'}).click();
+    await c.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+    await expect(c.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await c.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await Promise.all([a, b, c].map(page => expect(page.locator('.group-call-terminal')).toContainText('Group call ended.', {timeout: 10_000})));
     for (const page of [a, b, c]) await expect(page.getByText('Group call unavailable: user is already in a call')).toHaveCount(0);
   } finally {
@@ -9574,6 +9690,7 @@ test('ringing group call keeps quality accessible during manual support copy', a
       configurable: true, value: {writeText: async () => { throw new Error('clipboard denied'); }},
     }));
     await owner.getByRole('button', {name: 'Join or start group audio call'}).click();
+    await owner.getByRole('button', {name: 'More call options'}).click();
     const quality = owner.locator('.group-call-devices .call-quality-trigger');
     const manual = owner.getByLabel('Support reference, select and copy manually', {exact: true});
     for (const theme of ['dark', 'light'] as const) {
@@ -9599,7 +9716,7 @@ test('ringing group call keeps quality accessible during manual support copy', a
         expect(bounds.top, JSON.stringify(bounds)).toBeGreaterThanOrEqual(bounds.start - 1);
         expect(bounds.bottom, JSON.stringify(bounds)).toBeLessThanOrEqual(bounds.end + 1);
         await expect(manual).toBeInViewport({ratio: 1});
-        await expect(owner.getByRole('button', {name: 'Leave call'})).toBeInViewport({ratio: 1});
+        await expect(owner.getByRole('button', {name: 'Leave or end group call'})).toBeInViewport({ratio: 1});
         await quality.press('Enter');
         await expect(quality).toHaveAttribute('aria-expanded', 'true');
         await expect(owner.locator('.call-quality-listbox')).toBeInViewport({ratio: 1});
@@ -9682,7 +9799,7 @@ test('group invitation expires without ending and solo starter can stay or end',
     await expect(member.locator('.group-invitation-status')).toBeVisible({timeout: 10_000});
     await expect(member.getByRole('button', {name: 'Join call'})).toBeVisible();
     await owner.getByRole('button', {name: 'Minimize group call'}).click();
-    const prompt = owner.locator('.group-solo-prompt');
+    const prompt = owner.locator('.group-solo-prompt, .solo-strip');
     await expect(prompt).toBeVisible({timeout: 40_000});
     await expect(owner.locator('.group-invitation-status')).toHaveCount(0);
     await expect(member.locator('.group-invitation-status')).toHaveCount(0, {timeout: 5_000});
@@ -9700,7 +9817,7 @@ test('group invitation expires without ending and solo starter can stay or end',
         await expect(prompt.getByRole('button', {name: 'Stay in call'})).toBeFocused();
         const geometry = await prompt.evaluate(element => {
           const rect = (node: Element) => { const r = node.getBoundingClientRect(); return {left: r.left, right: r.right, top: r.top, bottom: r.bottom}; };
-          const buttons = Array.from(element.querySelectorAll('button')).map(rect);
+          const buttons = Array.from(element.querySelectorAll('button')).filter(button => button.checkVisibility()).map(rect);
           const banner = document.querySelector('app-minimized-call-banner');
           const focus = element.querySelector('button:focus-visible');
           return {prompt: rect(element), buttons, banner: banner && rect(banner), focusOutline: focus && getComputedStyle(focus).outlineStyle, scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth};
@@ -9711,7 +9828,10 @@ test('group invitation expires without ending and solo starter can stay or end',
         expect(geometry.prompt.right, context).toBeLessThanOrEqual(viewport.width + 1);
         expect(geometry.prompt.top, context).toBeGreaterThanOrEqual(0);
         expect(geometry.prompt.bottom, context).toBeLessThanOrEqual(viewport.height + 1);
-        expect(geometry.buttons).toHaveLength(2);
+        await expect(owner.locator('app-minimized-call-banner')).toHaveCount(1);
+        await expect(owner.locator('.group-solo-prompt')).toHaveCount(0);
+        await expect(prompt.getByRole('button', {name: 'Leave or end group call'})).toHaveCount(1);
+        expect(geometry.buttons).toHaveLength(viewport.width > 760 ? 6 : 4);
         for (const button of geometry.buttons) {
           expect(button.left, context).toBeGreaterThanOrEqual(geometry.prompt.left - 1);
           expect(button.right, context).toBeLessThanOrEqual(geometry.prompt.right + 1);
@@ -9720,12 +9840,12 @@ test('group invitation expires without ending and solo starter can stay or end',
         }
         const [a, b] = geometry.buttons;
         expect(a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top, context).toBe(false);
-        if (geometry.banner) expect(geometry.banner.bottom, context).toBeLessThanOrEqual(geometry.prompt.top + 1);
+        if (geometry.banner) expect(geometry.banner.bottom, context).toBeGreaterThanOrEqual(geometry.prompt.bottom - 1);
         expect(geometry.focusOutline, context).toBeTruthy();
         expect(geometry.focusOutline, context).not.toBe('none');
-        expect((await measureRenderedTextContrast(prompt.locator('p'))).ratio, context).toBeGreaterThanOrEqual(4.5);
+        expect((await measureRenderedTextContrastAtSurface(prompt.locator('small'))).ratio, context).toBeGreaterThanOrEqual(4.5);
         await owner.screenshot({path: testInfo.outputPath(`group-invitation-prompt-minimized-${theme}-${viewport.width}.png`)});
-        for (const name of ['Stay in call', 'End call']) {
+        for (const name of ['Stay in call', 'Leave or end group call']) {
           const contrast = await measureRenderedTextContrast(prompt.getByRole('button', {name}));
           expect(contrast.ratio, `${context} ${name} contrast: ${JSON.stringify(contrast)}`).toBeGreaterThanOrEqual(4.5);
         }
@@ -9756,24 +9876,81 @@ test('group invitation expires without ending and solo starter can stay or end',
     await member.getByRole('button', {name: 'Join call'}).click();
     await expect(prompt).toHaveCount(0, {timeout: 10_000});
     await expect(owner.locator('.group-call-panel')).toContainText('2 participants in the group call.', {timeout: 10_000});
-    owner.once('dialog', dialog => dialog.accept());
-    await owner.getByRole('button', {name: 'End group call for everyone'}).click();
+    await owner.getByRole('button', {name: 'Leave or end group call'}).click();
+    await owner.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+    await expect(owner.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await owner.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await expect(member.locator('.group-call-terminal')).toContainText('Group call ended.', {timeout: 10_000});
     await expect(owner.getByRole('button', {name: 'Join or start group audio call'})).toBeEnabled({timeout: 10_000});
 
     // A second room exercises Stay once, then a third exercises explicit End.
+    for (const theme of ['light', 'dark'] as const) {
+      await setTheme(owner, theme);
+      for (const width of [1440, 390]) {
+        await owner.setViewportSize({width, height: 844});
+        const more = owner.getByRole('button', {name: 'More chat actions'});
+        await more.click();
+        const sheet = owner.getByRole('dialog', {name: 'Chat actions'});
+        await expect(sheet).toBeInViewport({ratio: 1});
+        await expect(sheet.getByRole('button', {name: 'Manage group'})).toBeVisible();
+        expect(await sheet.evaluate(el => el.scrollWidth <= el.clientWidth &&
+          [...el.querySelectorAll(':scope > button')].every(row => row.querySelector('zwei-icon') &&
+            row.getBoundingClientRect().height >= 44 && getComputedStyle(row).borderTopWidth === '0px'))).toBe(true);
+        await owner.screenshot({path: testInfo.outputPath(`chat-actions-${theme}-${width}.png`)});
+        await owner.keyboard.press('Escape');
+        await expect(more).toBeFocused();
+      }
+    }
     await owner.getByRole('button', {name: 'Join or start group audio call'}).click();
     await expect(prompt).toBeVisible({timeout: 40_000});
+    for (const theme of ['light', 'dark'] as const) {
+      await setTheme(owner, theme);
+      for (const width of [1090, 1440, 390]) {
+        await owner.setViewportSize({width, height: 826});
+        await expect(owner.locator('.chat-header')).toBeHidden();
+        await expect(owner.locator('.group-call-participants app-avatar')).toBeVisible();
+        await expect(owner.locator('.group-call-devices')).toBeHidden();
+        await expect(owner.locator('.group-call-actions')).toBeInViewport({ratio: 1});
+        await owner.screenshot({path: testInfo.outputPath(`solo-audio-${theme}-${width}.png`)});
+      }
+    }
     await prompt.getByRole('button', {name: 'Stay in call'}).click();
     await expect(prompt).toHaveCount(0);
-    await expect(owner.getByRole('button', {name: 'End group call for everyone'})).toBeVisible();
-    owner.once('dialog', dialog => dialog.accept());
-    await owner.getByRole('button', {name: 'End group call for everyone'}).click();
+    await expect(owner.getByRole('button', {name: 'Leave or end group call'})).toBeVisible();
+    await owner.getByRole('button', {name: 'Leave or end group call'}).click();
+    await owner.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+    await expect(owner.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await owner.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await expect(owner.getByRole('button', {name: 'Join or start group audio call'})).toBeEnabled({timeout: 10_000});
-    await owner.getByRole('button', {name: 'Join or start group audio call'}).click();
+    await owner.setViewportSize({width: 1090, height: 826});
+    await owner.getByRole('button', {name: 'Start group video call'}).click();
     await expect(prompt).toBeVisible({timeout: 40_000});
-    owner.once('dialog', dialog => dialog.accept());
+    for (const theme of ['light', 'dark'] as const) {
+      await setTheme(owner, theme);
+      for (const width of [1090, 1440, 390]) {
+        await owner.setViewportSize({width, height: 826});
+        await expect(owner.locator('.group-call-card .zwei-call-frame-header')).toBeHidden();
+        await expect(owner.locator('.video-toolbar')).toBeVisible();
+        if (width > 760) await expect(owner.locator('.workspace')).toHaveClass(/stage-messages/);
+        await expect.poll(() => owner.locator('.group-call-content').evaluate(body => {
+          const video = body.querySelector('video');
+          const rect = video?.getBoundingClientRect();
+          const bar = document.querySelector('.group-call-actions')?.getBoundingClientRect();
+          return !!rect && !!bar && rect.height > body.clientHeight * .8 && rect.bottom <= bar.top &&
+            bar.bottom <= innerHeight && body.scrollWidth <= body.clientWidth;
+        })).toBe(true);
+        await owner.screenshot({path: testInfo.outputPath(`solo-video-${theme}-${width}.png`)});
+      }
+    }
     await prompt.getByRole('button', {name: 'End call'}).click();
+    const confirmation = owner.getByRole('dialog', {name: 'End this call for everyone?'});
+    await expect(confirmation).toBeVisible();
+    await owner.screenshot({path: testInfo.outputPath('solo-end-confirm.png')});
+    await owner.keyboard.press('Escape');
+    await expect(prompt.getByRole('button', {name: 'End call'})).toBeFocused();
+    await prompt.getByRole('button', {name: 'End call'}).click();
+    await expect(owner.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await owner.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await expect(prompt).toHaveCount(0);
     await expect(owner.locator('.group-call-terminal')).toContainText('Group call ended.');
   } finally {
@@ -9857,6 +10034,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     await expect(owner.locator('.group-call-participants')).toContainText('Group owner');
     await expect(owner.locator('.group-call-participants')).toContainText('Group member');
     await expect(owner.locator('app-call-profile')).toContainText('Deterministic media group');
+    await owner.getByRole('button', {name: 'More call options'}).click();
     await expect(owner.locator('app-call-participants')).toContainText('Group owner');
     for (const theme of ['light', 'dark'] as const) {
       for (const viewport of [{width: 2560, height: 1440}, {width: 1440, height: 900}, {width: 1024, height: 900}, {width: 390, height: 844}]) {
@@ -9964,8 +10142,15 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
 
     await member.getByRole('button', {name: 'Present screen'}).click();
     await expect(member.getByRole('button', {name: 'Stop presenting'})).toBeVisible();
+    await member.getByRole('button', {name: 'More call options'}).click();
     await expect(member.getByRole('checkbox', {name: 'Share audio'})).toBeDisabled();
+    await member.getByRole('button', {name: 'More call options'}).click();
     await expect(owner.locator('.group-presentation')).toBeVisible({timeout: 10_000});
+    const replace = owner.getByRole('button', {name: 'Present screen'});
+    await replace.click();
+    await owner.getByRole('dialog', {name: 'Replace the current presenter?'}).getByRole('button', {name: 'Cancel'}).click();
+    await expect(replace).toBeFocused();
+    await expect(owner.locator('.group-presentation')).toBeVisible();
     await expect.poll(async () => owner.locator('.group-presentation').evaluate(video => {
       const presentation = video as HTMLVideoElement;
       const track = presentation.srcObject?.getVideoTracks()[0];
@@ -9994,7 +10179,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     }));
     expect(groupSharingFrame.sharing).toBe(true);
     expect(groupSharingFrame.borderColor).not.toBe('');
-    expect(groupSharingFrame.shadow).toContain('24px 70px');
+    expect(groupSharingFrame.shadow).toBe('none');
     expect(groupSharingFrame.footerSurface).toBe(groupSharingFrame.frameSurface);
     expect(groupSharingFrame.actionSurface).toBe(groupSharingFrame.frameSurface);
     for (const theme of ['light', 'dark'] as const) {
@@ -10107,7 +10292,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
           const banner = element.getBoundingClientRect();
           const status = Array.from(element.querySelectorAll<HTMLElement>('.call-minimized-summary strong, .call-minimized-summary small'))
             .map(node => ({text: node.innerText, scrollWidth: node.scrollWidth, clientWidth: node.clientWidth, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight, rect: node.getBoundingClientRect()}));
-          const controls = Array.from(element.querySelectorAll<HTMLElement>('.call-minimized-summary, .support-reference-compact-button, .call-minimized-end'))
+          const controls = Array.from(element.querySelectorAll<HTMLElement>('.call-minimized-summary, .quick-call, .call-minimized-end'))
             .map(control => { const rect = control.getBoundingClientRect(); return {left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height}; });
           return {height: banner.height, left: banner.left, right: banner.right, scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth, controls, status, viewportHeight: innerHeight};
         });
@@ -10175,6 +10360,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     // Acceptance matrix: late join with a live share at 1440x900/dark, plus the
     // existing 2560/1440/1024/390 call-card layout checks in both themes and
     // light/dark presence contrast checks above.
+    await owner.getByRole('button', {name: 'More call options', expanded: true}).click();
     await member.getByRole('button', {name: 'Turn camera on'}).click();
     await expectCameraFrame(owner, 'Group member');
     await expect(owner.locator('.group-presentation')).toBeVisible();
@@ -10239,7 +10425,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
             lastSelector: bounds('.group-call-devices .call-quality-trigger'),
             footer: bounds('.zwei-call-frame-footer'),
             actions: bounds('.group-call-active-controls'),
-            leave: bounds('.group-call-leave'),
+            leave: bounds('.stage-messages-toggle'),
           };
         });
         // A responsive stage resize can change the scroll range between frames.
@@ -10260,9 +10446,9 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
           expect(scrollGeometry.actions?.bottom).toBeLessThanOrEqual((scrollGeometry.footer?.bottom ?? 0) + 1);
           expect(scrollGeometry.leave?.bottom).toBeLessThanOrEqual((scrollGeometry.footer?.bottom ?? 0) + 1);
         }
-        const endCall = observer.getByRole('button', {name: 'End group call for everyone'});
+        const endCall = observer.getByRole('button', {name: 'Leave or end group call'});
         await endCall.hover();
-        const endCallTooltip = observer.locator('.mat-mdc-tooltip-panel .mat-mdc-tooltip-surface').filter({hasText: 'End group call for everyone'}).last();
+        const endCallTooltip = observer.locator('.mat-mdc-tooltip-panel .mat-mdc-tooltip-surface').filter({hasText: 'Leave or end group call'}).last();
         await expect(endCallTooltip).toBeVisible();
          await waitForReadableTooltip(endCallTooltip);
         const tooltipGeometry = await observer.evaluate(() => {
@@ -10275,7 +10461,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
           const intersects = (first: NonNullable<typeof tooltipRect>, second: {left: number; right: number; top: number; bottom: number} | undefined) => Boolean(second && first.left < second.right && first.right > second.left && first.top < second.bottom && first.bottom > second.top);
           const quality = bounds('.group-call-devices .call-quality-control');
           const actions = bounds('.group-call-active-controls');
-          const leave = bounds('.group-call-leave');
+          const leave = bounds('.stage-messages-toggle');
           return {
             tooltip: tooltipRect && {left: tooltipRect.left, right: tooltipRect.right, top: tooltipRect.top, bottom: tooltipRect.bottom},
             quality,
@@ -10300,6 +10486,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
       }
     }
 
+    await member.getByRole('button', {name: 'Leave or end group call'}).click();
     await member.getByRole('button', {name: 'Leave call'}).click();
     await expect(owner.locator('.group-call-panel')).toContainText('2 participants in the group call.', {timeout: 10_000});
     await expect(observer.locator('.group-call-panel')).toContainText('2 participants in the group call.', {timeout: 10_000});
@@ -10311,10 +10498,11 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     expect(remoteAudio).not.toBeNull();
     await owner.getByRole('button', {name: 'Minimize group call'}).click();
     const minimizedGroupCall = owner.locator('.call-minimized-banner:not(.call-minimized-banner-rail):not(.call-minimized-banner-chat)');
-        const minimizedEndCall = owner.getByRole('button', {name: 'End group call for everyone'});
+        const minimizedEndCall = owner.getByRole('button', {name: 'Leave or end group call'});
         await expect(minimizedGroupCall).toBeVisible();
-        await expect(minimizedEndCall).toHaveText('End group call');
-        await expect(minimizedEndCall).toHaveAttribute('title', 'End group call for everyone');
+        await expect(minimizedEndCall.locator('zwei-icon')).toBeVisible();
+        await expect(minimizedEndCall).toHaveAttribute('aria-haspopup', 'dialog');
+        await expect(minimizedEndCall).not.toHaveAttribute('title');
     await expect(owner.locator('audio[groupRemoteAudio]')).toHaveCount(1);
     await expect.poll(async () => remoteAudio?.evaluate(audio => audio.isConnected && !audio.paused), {timeout: 10_000}).toBe(true);
     const otherGroupOption = owner.locator('.person-option').filter({hasText: 'Another group conversation'});
@@ -10327,7 +10515,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
         await owner.setViewportSize(viewport);
         await setTheme(owner, theme);
         await expect(otherGroupOption).toHaveClass(/selected/);
-        await expect(minimizedGroupCall).toContainText('Group call in progress');
+        await expect(minimizedGroupCall).toContainText('Deterministic media group');
         const height = await minimizedGroupCall.evaluate(element => ({height: element.getBoundingClientRect().height, scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth}));
         expect(height.height, `${theme}/${viewport.width}px minimized other-conversation banner height`).toBeLessThanOrEqual(80);
         expect(height.scrollWidth).toBeLessThanOrEqual(height.clientWidth + 1);
@@ -10342,39 +10530,39 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
       for (const viewport of [{width: 2560, height: 1440}, {width: 1440, height: 900}, {width: 1024, height: 900}, {width: 390, height: 844}, {width: 320, height: 844}]) {
         await owner.setViewportSize(viewport);
         await setTheme(owner, theme);
-        const minimizedCopy = minimizedGroupCall.getByRole('button', {name: 'Copy support reference'});
-        await expect(minimizedCopy).toBeVisible();
+        const minimizedOptions = minimizedGroupCall.getByRole('button', {name: 'Call controls'});
+        await expect(minimizedOptions).toBeVisible();
          const bounds = await minimizedGroupCall.evaluate(element => {
            const rect = element.getBoundingClientRect();
            const restore = element.querySelector<HTMLElement>('.call-minimized-summary')?.getBoundingClientRect();
            const end = element.querySelector<HTMLElement>('.call-minimized-end')?.getBoundingClientRect();
-           const copy = element.querySelector<HTMLElement>('app-copy-support-reference button')?.getBoundingClientRect();
+           const options = element.querySelector<HTMLElement>('.quick-call')?.getBoundingClientRect();
            const status = Array.from(element.querySelectorAll<HTMLElement>('.call-minimized-summary strong, .call-minimized-summary small')).map(node => ({text: node.innerText, scrollWidth: node.scrollWidth, clientWidth: node.clientWidth, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight, rect: node.getBoundingClientRect().toJSON()}));
-             const copyButton = element.querySelector<HTMLElement>('app-copy-support-reference button');
+             const copyButton = element.querySelector<HTMLElement>('.quick-call');
              const header = element.closest('.chat-panel')?.querySelector<HTMLElement>('.chat-header')?.getBoundingClientRect();
              const panel = element.closest('.chat-panel')?.getBoundingClientRect();
-             return {rect: {left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom}, panelLeft: panel?.left, panelRight: panel?.right, headerBottom: header?.bottom, restore: restore && {left: restore.left, right: restore.right, top: restore.top, bottom: restore.bottom}, end: end && {left: end.left, right: end.right, top: end.top, bottom: end.bottom}, copy: copy && {left: copy.left, right: copy.right, top: copy.top, bottom: copy.bottom, width: copy.width, height: copy.height}, copyRadius: copyButton && getComputedStyle(copyButton).borderRadius, compactCopy: !!element.querySelector('.support-reference-compact'), status, scrollWidth: element.scrollWidth, clientWidth: element.clientWidth, documentScrollWidth: document.documentElement.scrollWidth, documentClientWidth: document.documentElement.clientWidth, viewportHeight: window.innerHeight};
+             return {rect: {left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom}, panelLeft: panel?.left, panelRight: panel?.right, headerBottom: header?.bottom, restore: restore && {left: restore.left, right: restore.right, top: restore.top, bottom: restore.bottom}, end: end && {left: end.left, right: end.right, top: end.top, bottom: end.bottom}, options: options && {left: options.left, right: options.right, top: options.top, bottom: options.bottom, width: options.width, height: options.height}, optionsRadius: copyButton && getComputedStyle(copyButton).borderRadius, compactOptions: !!element.querySelector('.quick-call'), status, scrollWidth: element.scrollWidth, clientWidth: element.clientWidth, documentScrollWidth: document.documentElement.scrollWidth, documentClientWidth: document.documentElement.clientWidth, viewportHeight: window.innerHeight};
          });
         expect(bounds.documentScrollWidth).toBeLessThanOrEqual(bounds.documentClientWidth + 1);
          expect(bounds.scrollWidth).toBeLessThanOrEqual(bounds.clientWidth + 1);
-         expect(bounds.status.map(item => item.text).join(' ')).toContain('Group call in progress');
+         expect(bounds.status.map(item => item.text).join(' ')).toContain('Deterministic media group');
          expect(bounds.status.map(item => item.text).join(' ')).toContain('2 participants in the group call.');
-         expect(bounds.compactCopy, 'Group-call copy control should use the compact presentation').toBeTruthy();
+         expect(bounds.compactOptions, 'Group-call options control should use the compact presentation').toBeTruthy();
            expect(bounds.rect.bottom - bounds.rect.top, `${theme}/${viewport.width}px minimized group-call banner should stay compact: ${JSON.stringify(bounds)}`).toBeLessThanOrEqual(80);
-          if (!bounds.restore || !bounds.copy || !bounds.end) throw new Error(`Minimized group call controls are missing: ${JSON.stringify(bounds)}`);
-          expect(bounds.copy.width).toBe(44);
-          expect(bounds.copy.height).toBe(44);
-          expect(bounds.copyRadius).toBe('50%');
+          if (!bounds.restore || !bounds.options || !bounds.end) throw new Error(`Minimized group call controls are missing: ${JSON.stringify(bounds)}`);
+          expect(bounds.options.width).toBe(44);
+          expect(bounds.options.height).toBe(44);
+          expect(bounds.optionsRadius).toBe('22px');
          expect(bounds.end.right - bounds.end.left).toBeGreaterThanOrEqual(44);
           expect(bounds.end.bottom - bounds.end.top).toBeGreaterThanOrEqual(44);
-           expect(Math.abs((bounds.restore.top + bounds.restore.bottom) / 2 - (bounds.copy.top + bounds.copy.bottom) / 2), `${theme}/${viewport.width}px group summary/copy row alignment: ${JSON.stringify(bounds)}`).toBeLessThanOrEqual(2);
-           expect(Math.abs((bounds.copy.top + bounds.copy.bottom) / 2 - (bounds.end.top + bounds.end.bottom) / 2), `${theme}/${viewport.width}px group copy/End row alignment: ${JSON.stringify(bounds)}`).toBeLessThanOrEqual(2);
+           expect(Math.abs((bounds.restore.top + bounds.restore.bottom) / 2 - (bounds.options.top + bounds.options.bottom) / 2), `${theme}/${viewport.width}px group summary/copy row alignment: ${JSON.stringify(bounds)}`).toBeLessThanOrEqual(2);
+           expect(Math.abs((bounds.options.top + bounds.options.bottom) / 2 - (bounds.end.top + bounds.end.bottom) / 2), `${theme}/${viewport.width}px group copy/End row alignment: ${JSON.stringify(bounds)}`).toBeLessThanOrEqual(2);
          for (const item of bounds.status) {
            expect(item.scrollWidth, `${theme}/${viewport.width}px clipped group-call status: ${JSON.stringify(item)}`).toBeLessThanOrEqual(item.clientWidth + 1);
            expect(item.scrollHeight, `${theme}/${viewport.width}px vertically clipped group-call status: ${JSON.stringify(item)}`).toBeLessThanOrEqual(item.clientHeight + 1);
            expect(item.rect.left).toBeGreaterThanOrEqual(bounds.rect.left - 1);
            expect(item.rect.right).toBeLessThanOrEqual(bounds.rect.right + 1);
-           for (const control of [bounds.copy, bounds.end]) {
+           for (const control of [bounds.options, bounds.end]) {
              expect(control).toBeDefined();
              const overlaps = item.rect.left < (control?.right ?? 0) && item.rect.right > (control?.left ?? 0) && item.rect.top < (control?.bottom ?? 0) && item.rect.bottom > (control?.top ?? 0);
              expect(overlaps, `${theme}/${viewport.width}px group-call status overlaps an action: ${JSON.stringify({item, control})}`).toBeFalsy();
@@ -10388,7 +10576,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
         expect(bounds.rect.left - (bounds.panelLeft ?? bounds.rect.left), `${theme}/${viewport.width}px group minimized banner should leave at least 12px at the chat panel's left edge: ${JSON.stringify(bounds)}`).toBeGreaterThanOrEqual(12);
         expect((bounds.panelRight ?? bounds.rect.right) - bounds.rect.right, `${theme}/${viewport.width}px group minimized banner should leave at least 12px at the chat panel's right edge: ${JSON.stringify(bounds)}`).toBeGreaterThanOrEqual(12);
         expect(bounds.rect.bottom).toBeLessThanOrEqual(bounds.viewportHeight);
-        for (const control of [bounds.restore, bounds.copy, bounds.end]) {
+        for (const control of [bounds.restore, bounds.options, bounds.end]) {
           expect(control).toBeDefined();
           expect(control?.left).toBeGreaterThanOrEqual(bounds.rect.left - 1);
           expect(control?.right).toBeLessThanOrEqual(bounds.rect.right + 1);
@@ -10398,27 +10586,11 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
         const endContrast = await measureRenderedTextContrast(minimizedEndCall);
         expect(endContrast.ratio, `${theme}/${viewport.width}px minimized end label contrast: ${JSON.stringify(endContrast)}`).toBeGreaterThanOrEqual(4.5);
         await minimizedEndCall.hover();
-        const minimizedEndTooltip = owner.locator('.mat-mdc-tooltip-panel .mat-mdc-tooltip-surface').filter({hasText: 'End group call for everyone'}).last();
-        await expect(minimizedEndTooltip).toBeVisible();
-         const minimizedEndTooltipContrast = await waitForReadableTooltip(minimizedEndTooltip);
-        expect(minimizedEndTooltipContrast.ratio, `${theme}/${viewport.width}px minimized End tooltip contrast: ${JSON.stringify(minimizedEndTooltipContrast)}`).toBeGreaterThanOrEqual(4.5);
-        await expect(minimizedEndTooltip).toHaveCSS('background-color', 'rgb(241, 245, 249)');
-        await expect(minimizedEndTooltip).toHaveCSS('color', 'rgb(23, 32, 51)');
-        const minimizedTooltipBounds = await minimizedEndTooltip.boundingBox();
-        expect(minimizedTooltipBounds?.x).toBeGreaterThanOrEqual(0);
-        expect(minimizedTooltipBounds?.y).toBeGreaterThanOrEqual(0);
-        expect((minimizedTooltipBounds?.x ?? viewport.width) + (minimizedTooltipBounds?.width ?? viewport.width)).toBeLessThanOrEqual(viewport.width);
-        expect((minimizedTooltipBounds?.y ?? viewport.height) + (minimizedTooltipBounds?.height ?? viewport.height)).toBeLessThanOrEqual(viewport.height);
-        expect(minimizedTooltipBounds?.y).toBeGreaterThanOrEqual((bounds.end.bottom) - 1);
-        const tooltipOverlapsControl = (control: {left: number; right: number; top: number; bottom: number} | undefined) => !!minimizedTooltipBounds && !!control && minimizedTooltipBounds.x < control.right && minimizedTooltipBounds.x + minimizedTooltipBounds.width > control.left && minimizedTooltipBounds.y < control.bottom && minimizedTooltipBounds.y + minimizedTooltipBounds.height > control.top;
-        expect(tooltipOverlapsControl(bounds.restore), `${theme}/${viewport.width}px minimized tooltip overlaps restore control: ${JSON.stringify({minimizedTooltipBounds, bounds})}`).toBeFalsy();
-        expect(tooltipOverlapsControl(bounds.copy), `${theme}/${viewport.width}px minimized tooltip overlaps copy control: ${JSON.stringify({minimizedTooltipBounds, bounds})}`).toBeFalsy();
-        expect(tooltipOverlapsControl(bounds.end), `${theme}/${viewport.width}px minimized tooltip overlaps End control: ${JSON.stringify({minimizedTooltipBounds, bounds})}`).toBeFalsy();
-         await owner.screenshot({path: testInfo.outputPath(`group-call-minimized-end-tooltip-${theme}-${viewport.width}.png`), fullPage: false, timeout: 15_000});
-         await owner.mouse.move(0, 0);
-         await expect(minimizedEndTooltip, `${theme}/${viewport.width}px minimized End tooltip should dismiss when the pointer leaves`).not.toBeVisible();
+        const minimizedEndTooltip = owner.locator('.mat-mdc-tooltip-panel .mat-mdc-tooltip-surface').filter({hasText: 'Leave or end group call'}).last();
+        await expect(minimizedEndTooltip).toBeHidden();
+        await owner.mouse.move(0, 0);
         if (viewport.width === 390) {
-          for (const control of [owner.getByRole('button', {name: 'Return to group call'}), minimizedCopy, minimizedEndCall]) {
+          for (const control of [owner.getByRole('button', {name: 'Return to group call'}), minimizedOptions, minimizedEndCall]) {
             await control.focus();
             await owner.keyboard.press('Tab');
             await owner.keyboard.press('Shift+Tab');
@@ -10439,8 +10611,10 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     await owner.setViewportSize({width: 390, height: 844});
     await setTheme(owner, 'light');
     const minimizedNormalHeight = await minimizedGroupCall.evaluate(element => element.getBoundingClientRect().height);
-    await minimizedGroupCall.getByRole('button', {name: 'Copy support reference'}).click();
-    await expect(minimizedGroupCall.locator('.support-reference-feedback')).toContainText('Could not copy support reference');
+    await minimizedGroupCall.getByRole('button', {name: 'Call controls'}).click();
+    const quickControls = owner.getByRole('dialog', {name: 'Call controls'});
+    await quickControls.getByRole('button', {name: 'Copy support reference'}).click();
+    await expect(quickControls.locator('.support-reference-feedback')).toContainText('Could not copy support reference');
     const minimizedManualCopy = owner.getByLabel('Support reference, select and copy manually', {exact: true});
     await expect(minimizedManualCopy).toBeVisible();
     await expect(minimizedManualCopy).toHaveAttribute('tabindex', '0');
@@ -10448,27 +10622,14 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
       await setTheme(owner, theme);
       for (const viewport of [{width: 1440, height: 900}, {width: 390, height: 844}, {width: 320, height: 844}]) {
         await owner.setViewportSize(viewport);
-        const minimizedFailureGeometry = await minimizedGroupCall.evaluate(element => {
-          const rect = (selector: string) => element.querySelector<HTMLElement>(selector)?.getBoundingClientRect();
-          const banner = element.getBoundingClientRect();
-          const end = rect('.call-minimized-end');
-          const details = rect('.support-reference-details');
-          const manual = rect('.support-reference-manual');
-          return {banner: {left: banner.left, right: banner.right, top: banner.top, bottom: banner.bottom, height: banner.height}, end: end && {left: end.left, right: end.right, top: end.top, bottom: end.bottom}, details: details && {left: details.left, right: details.right, top: details.top, bottom: details.bottom}, manual: manual && {left: manual.left, right: manual.right, top: manual.top, bottom: manual.bottom}, scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth};
-        });
-         expect(minimizedFailureGeometry.banner.height, `${theme}/${viewport.width}px clipboard fallback must not expand the minimized banner`).toBeLessThanOrEqual(80);
-        if (theme === 'light' && viewport.width === 390) expect(minimizedFailureGeometry.banner.height, 'Clipboard fallback must not increase the mobile banner height').toBeLessThanOrEqual(minimizedNormalHeight + 1);
-        expect(minimizedFailureGeometry.scrollWidth).toBeLessThanOrEqual(minimizedFailureGeometry.clientWidth + 1);
-        expect(minimizedFailureGeometry.details?.left).toBeGreaterThanOrEqual(minimizedFailureGeometry.banner.left - 1);
-        expect(minimizedFailureGeometry.details?.right).toBeLessThanOrEqual(minimizedFailureGeometry.banner.right + 1);
-        expect(minimizedFailureGeometry.end).toBeDefined();
-        expect(minimizedFailureGeometry.details?.bottom).toBeLessThanOrEqual(viewport.height);
-        const failureOverlapsEnd = !!minimizedFailureGeometry.details && !!minimizedFailureGeometry.end && minimizedFailureGeometry.details.left < minimizedFailureGeometry.end.right && minimizedFailureGeometry.details.right > minimizedFailureGeometry.end.left && minimizedFailureGeometry.details.top < minimizedFailureGeometry.end.bottom && minimizedFailureGeometry.details.bottom > minimizedFailureGeometry.end.top;
-        expect(failureOverlapsEnd, `${theme}/${viewport.width}px clipboard fallback popover must not overlap End: ${JSON.stringify(minimizedFailureGeometry)}`).toBeFalsy();
-        expect(minimizedFailureGeometry.manual?.right).toBeLessThanOrEqual(minimizedFailureGeometry.banner.right + 1);
+        await expect(quickControls).toBeInViewport({ratio: 1});
+        await expect(minimizedManualCopy).toBeInViewport({ratio: 1});
+        expect(await quickControls.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth)).toBe(true);
+        if (viewport.width === 390) expect(await minimizedGroupCall.evaluate(el => el.getBoundingClientRect().height)).toBe(minimizedNormalHeight);
         await owner.screenshot({path: testInfo.outputPath(`group-call-minimized-copy-failure-${theme}-${viewport.width}.png`), fullPage: false, timeout: 15_000});
       }
     }
+    await quickControls.getByRole('button', {name: 'Close'}).click();
     await owner.setViewportSize({width: 1440, height: 900});
     await setTheme(owner, 'dark');
     await owner.getByRole('button', {name: 'Return to group call'}).click();
@@ -10497,7 +10658,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
         const railGeometry = await railGroupCall.evaluate(banner => {
           const bounds = banner.getBoundingClientRect();
           const rail = banner.closest('.conversation-rail')?.getBoundingClientRect();
-          const controls = Array.from(banner.querySelectorAll<HTMLElement>('button')).map(control => control.getBoundingClientRect());
+          const controls = Array.from(banner.querySelectorAll<HTMLElement>('button')).filter(button => button.checkVisibility()).map(control => control.getBoundingClientRect());
           return {bounds: bounds.toJSON(), rail: rail?.toJSON(), scrollWidth: banner.scrollWidth, clientWidth: banner.clientWidth,
             documentWidth: document.documentElement.scrollWidth, viewportWidth: document.documentElement.clientWidth,
             controls: controls.map(control => control.toJSON())};
@@ -10571,8 +10732,10 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
 
     // Keep the original audio-only card, restore and navigation contracts on
     // a fresh room. Only a call boundary should clear the video stage.
-    owner.once('dialog', dialog => dialog.accept());
-    await owner.getByRole('button', {name: 'End group call for everyone'}).click();
+    await owner.getByRole('button', {name: 'Leave or end group call'}).click();
+    await owner.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+    await expect(owner.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await owner.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await Promise.all([owner, observer].map(page => expect(page.locator('.group-call-terminal')).toContainText('Group call ended.')));
     await owner.getByRole('button', {name: 'Join or start group audio call'}).click();
     await observer.getByRole('button', {name: 'Join call', exact: true}).click();
@@ -10623,6 +10786,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
       }
     }
 
+    for (const theme of ['light', 'dark'] as const) await assertGroupCallLayout(owner, testInfo, theme, {width: 1090, height: 826});
     const dark = await assertGroupCallLayout(owner, testInfo, 'dark', {width: 1440, height: 900});
     const light = await assertGroupCallLayout(owner, testInfo, 'light', {width: 1440, height: 900});
     await assertGroupCallLayout(owner, testInfo, 'dark', {width: 2560, height: 1440});
@@ -10768,7 +10932,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     await owner.getByRole('button', {name: 'Back to chats'}).click();
     const mobileCallBanner = owner.locator('.call-minimized-banner-rail');
     const restoreGroupCall = owner.getByRole('button', {name: 'Return to group call'});
-    const endMinimizedGroupCall = owner.getByRole('button', {name: 'End group call for everyone'});
+    const endMinimizedGroupCall = owner.getByRole('button', {name: 'Leave or end group call'});
     await expect(mobileCallBanner).toBeVisible();
     await expect(restoreGroupCall).toBeVisible();
     await expect(endMinimizedGroupCall).toBeEnabled();
@@ -10777,12 +10941,14 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     await expect(owner.locator('.group-call-panel')).toBeVisible();
     await expect(mobileCallBanner).toHaveCount(0);
     await owner.screenshot({path: testInfo.outputPath('group-call-mobile-restored.png'), fullPage: false, timeout: 15_000});
-    await expect(owner.getByRole('button', {name: 'Back to chats'})).toBeVisible();
+    await owner.getByRole('button', {name: 'Minimize group call'}).click();
     await owner.getByRole('button', {name: 'Back to chats'}).click();
     await expect(mobileCallBanner).toBeVisible();
     await expect(owner.getByRole('button', {name: 'Return to group call'})).toBeVisible();
-    owner.once('dialog', dialog => dialog.accept());
-    await owner.getByRole('button', {name: 'End group call for everyone'}).click();
+    await owner.getByRole('button', {name: 'Leave or end group call'}).click();
+    await owner.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+    await expect(owner.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await owner.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await expect(owner.getByRole('button', {name: 'Return to group call'})).toHaveCount(0);
     await expect(owner.locator('.call-minimized-banner-rail')).toHaveCount(0);
     await owner.setViewportSize({width: 1440, height: 900});
@@ -10911,8 +11077,10 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     await expect(owner.locator('.group-call-panel')).toContainText('2 participants in the group call.', {timeout: 10_000});
     await Promise.all([member, owner].map(page => assertGroupCallAudioConnected(page)));
     await member.screenshot({path: testInfo.outputPath('group-call-second-room-active-dark-1440.png'), fullPage: false});
-    member.once('dialog', dialog => dialog.accept());
-    await member.getByRole('button', {name: 'End group call for everyone'}).click();
+    await member.getByRole('button', {name: 'Leave or end group call'}).click();
+    await member.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+    await expect(member.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await member.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await expect(owner.locator('.group-call-terminal')).toContainText('Group call ended.', {timeout: 10_000});
     await expect(member.locator('.group-call-terminal')).toContainText('Group call ended.', {timeout: 10_000});
 
@@ -10920,8 +11088,10 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     await expect(member.getByRole('button', {name: 'Join call'})).toBeVisible({timeout: 10_000});
     await member.getByRole('button', {name: 'Join call'}).click();
     await expect(owner.locator('.group-call-panel')).toContainText('2 participants in the group call.', {timeout: 10_000});
-    owner.once('dialog', dialog => dialog.accept());
-    await owner.getByRole('button', {name: 'End group call for everyone'}).click();
+    await owner.getByRole('button', {name: 'Leave or end group call'}).click();
+    await owner.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+    await expect(owner.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await owner.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await expect(member.locator('.group-call-terminal')).toContainText('Group call ended.', {timeout: 10_000});
     await expect(owner.getByText('Group call unavailable: user is already in a call')).toHaveCount(0);
     await owner.setViewportSize({width: 390, height: 844});

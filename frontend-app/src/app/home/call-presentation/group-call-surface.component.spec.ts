@@ -75,8 +75,8 @@ describe('GroupCallSurfaceComponent', () => {
         const activeControls = surface.querySelector('.group-call-active-controls');
         expect(activeControls).not.toBeNull();
         expect(activeControls?.querySelectorAll('app-call-icon-actions')).toHaveLength(2);
-        expect(surface.querySelector('.group-call-end-button')?.getAttribute('aria-label')).toBe('End group call for everyone');
-        expect(surface.querySelector('.group-call-leave')?.textContent.trim()).toBe('Leave call');
+        expect(surface.querySelector('.group-call-end-button')?.getAttribute('aria-label')).toBe('Leave or end group call');
+        expect(surface.querySelector('.stage-messages-toggle')?.getAttribute('aria-label')).toBe('Show messages');
         expect(surface.querySelector('.group-call-supplemental-actions')?.getAttribute('aria-label')).toBe('Additional group call actions');
         expect(surface.querySelector('.group-call-active-controls')?.contains(surface.querySelector('.group-call-leave'))).toBe(false);
         expect(surface.querySelector('.group-call-enable-sound')?.textContent.trim()).toBe('Enable sound');
@@ -91,15 +91,15 @@ describe('GroupCallSurfaceComponent', () => {
         }
         surface.querySelector<HTMLButtonElement>('.group-call-enable-sound')?.click();
         surface.querySelector<HTMLButtonElement>('.group-call-end-button')?.click();
-        surface.querySelector<HTMLButtonElement>('.group-call-leave')?.click();
+        surface.querySelector<HTMLButtonElement>('.stage-messages-toggle')?.click();
         surface.querySelector<HTMLButtonElement>('.zwei-call-frame-collapse')?.click();
         expect(intents).toEqual([
             { type: 'action', actionID: 'mute' },
             { type: 'action', actionID: 'screen-share' },
             { type: 'screen-share-audio-change', enabled: true },
             { type: 'enable-sound' },
-            { type: 'end' },
-            { type: 'leave' },
+            { type: 'hangup' },
+            { type: 'messages' },
             { type: 'collapse' },
         ]);
     });
@@ -112,7 +112,7 @@ describe('GroupCallSurfaceComponent', () => {
         fixture.detectChanges();
         const surface = fixture.nativeElement as HTMLElement;
         expect(surface.querySelector('[role="alert"]')?.textContent).toContain(warning);
-        expect(surface.querySelector('.group-call-leave')).not.toBeNull();
+        expect(surface.querySelector('.group-call-end-button')).not.toBeNull();
         expect(surface.querySelector('.group-call-roster')).not.toBeNull();
     });
 
@@ -129,11 +129,14 @@ describe('GroupCallSurfaceComponent', () => {
         expect(fixture.nativeElement.querySelector('.group-call-roster')).not.toBeNull();
     });
 
-    it('offers accessible Stay and End choices even when minimized', () => {
+    it('only owns Stay and End choices while expanded', () => {
         component.state = {...activeState(), soloPrompt: true};
         component.minimized = true;
         const intents: unknown[] = [];
         component.intent.subscribe(intent => intents.push(intent));
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('.group-solo-prompt')).toBeNull();
+        fixture.componentRef.setInput('minimized', false);
         fixture.detectChanges();
         const prompt = (fixture.nativeElement as HTMLElement).querySelector('.group-solo-prompt');
         expect(prompt?.getAttribute('aria-labelledby')).toBe('group-solo-prompt-title');
@@ -149,6 +152,9 @@ describe('GroupCallSurfaceComponent', () => {
         fixture.componentRef.setInput('state', {...activeState(), supportRef: 'group-ref-1'});
         fixture.componentRef.setInput('ongoing', true);
         fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('.group-call-support')).toBeNull();
+        fixture.nativeElement.querySelector('.devices-toggle').click();
+        fixture.detectChanges();
         const copy = fixture.nativeElement.querySelector('.group-call-support app-copy-support-reference button') as HTMLButtonElement | null;
         expect(copy?.getAttribute('aria-label')).toBe('Copy support reference');
         expect(copy?.querySelector('zwei-icon svg path')?.getAttribute('d')).toBeTruthy();
@@ -160,11 +166,14 @@ describe('GroupCallSurfaceComponent', () => {
         expect(fixture.nativeElement.querySelector('.group-call-support app-copy-support-reference')).toBeNull();
     });
 
-    it('keeps the compact support-reference control in the shared footer', () => {
+    it('keeps the compact support-reference control in the shared footer only while options are open', () => {
         fixture.componentRef.setInput('state', {...activeState(), supportRef: 'group-ref-1'});
         fixture.componentRef.setInput('ongoing', true);
         fixture.detectChanges();
         const footer = fixture.nativeElement.querySelector('.zwei-call-frame-footer') as HTMLElement | null;
+        expect(footer?.querySelector('.group-call-support')).toBeNull();
+        fixture.nativeElement.querySelector('.devices-toggle').click();
+        fixture.detectChanges();
         const support = footer?.querySelector('.group-call-support app-copy-support-reference');
         expect(support).not.toBeNull();
     });
@@ -187,7 +196,7 @@ describe('GroupCallSurfaceComponent', () => {
         expect(tile.height).toBeGreaterThan(30);
         expect(tile.top).toBeGreaterThanOrEqual(scrollport.top);
         expect(tile.bottom).toBeLessThanOrEqual(footer.top);
-        const leave = host.querySelector('.group-call-leave')?.getBoundingClientRect();
+        const leave = host.querySelector('.group-call-end-button')?.getBoundingClientRect();
         const more = host.querySelector<HTMLButtonElement>('.devices-toggle')!;
         expect(host.querySelector('.group-call-support')).toBeNull();
         expect(leave).toBeDefined();
@@ -344,11 +353,16 @@ describe('GroupCallSurfaceComponent', () => {
         expect(surface.querySelector('.group-presentation-fullscreen')?.getAttribute('aria-label')).toBe('Expand shared presentation');
 
         exitFullscreen.mockClear();
+        const devices = surface.querySelector<HTMLButtonElement>('.devices-toggle')!;
+        devices.click();
+        fixture.detectChanges();
+        expect(devices.getAttribute('aria-expanded')).toBe('true');
         Object.defineProperty(document, 'fullscreenElement', {configurable: true, value: stage});
         document.dispatchEvent(new Event('fullscreenchange'));
-        document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}));
+        button!.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
         await fixture.whenStable();
         fixture.detectChanges();
+        expect(devices.getAttribute('aria-expanded')).toBe('true');
         expect(exitFullscreen).toHaveBeenCalledOnce();
         expect(component.presentationFullscreen).toBe(false);
         Object.defineProperty(document, 'fullscreenElement', {configurable: true, value: null});

@@ -3,6 +3,8 @@ import {GroupCallPeer, GroupCallState} from '../group-call-facade.service';
 import {CallCameraTile, CallPresentationAction, CallPresentationActionID, CallPresentationControl, CallPresentationControlChange, CallPresentationParticipants, CallPresentationProfile} from '../call-presentation.model';
 
 export type GroupCallSurfaceIntent =
+    | {readonly type: 'hangup' | 'messages'}
+    | {readonly type: 'members'; readonly opener: HTMLButtonElement}
     | {readonly type: 'collapse'}
     | {readonly type: 'join'; readonly video?: boolean}
     | {readonly type: 'stay'}
@@ -36,7 +38,7 @@ export class GroupCallSurfaceComponent implements OnDestroy {
 
     @HostListener('keydown.escape', ['$event'])
     protected closeDevices(event: Event): void {
-        if (!this.devicesExpanded || event.defaultPrevented) return;
+        if (!this.devicesExpanded || event.defaultPrevented || document.fullscreenElement) return;
         event.stopPropagation();
         this.devicesExpanded = false;
         this.devicesToggle?.nativeElement.focus();
@@ -44,7 +46,7 @@ export class GroupCallSurfaceComponent implements OnDestroy {
     @Input({required: true})
     public set state(value: GroupCallState | undefined) {
         const previous = this.currentState?.room;
-        if (!value?.localStream || previous?.room_id !== value.room?.room_id) this.devicesExpanded = false;
+        if (!value?.localStream || previous?.room_id !== value.room?.room_id || previous?.generation !== value.room?.generation) this.devicesExpanded = false;
         if (value?.phase !== 'active' || !previous || previous.room_id !== value.room?.room_id ||
             previous.generation !== value.room.generation ||
             (this.cameraFocusID !== 'local' && !value.peers.some(peer => peer.userID === this.cameraFocusID))) {
@@ -54,6 +56,7 @@ export class GroupCallSurfaceComponent implements OnDestroy {
     }
     public get state(): GroupCallState | undefined { return this.currentState; }
     @Input() public minimized = false;
+    @Input() public messages = false;
     @Input() public ongoing = false;
     @Input() public profile?: CallPresentationProfile;
     @Input() public participants: readonly CallPresentationParticipants[] = [];

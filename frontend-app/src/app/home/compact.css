@@ -392,12 +392,27 @@ app-home .workspace .conversation-rail .contact-row button[aria-pressed=true] { 
 html.dark-theme app-home .workspace .chat-panel:has(.chat-empty) form.composer:has(textarea:disabled) {
     background: var(--grove-panel);
 }
-app-home .workspace .conversation-rail .rail-heading button.new-group-button {
-    background: var(--grove-panel); color: var(--chat-text-strong); border-radius: 50%;
+app-home .workspace .conversation-rail .rail-heading button:is(.new-group-button,.pull-refresh-control) {
+    background: var(--grove-paper); color: var(--chat-text-strong); border-radius: 50%; cursor: pointer;
 }
-app-home .workspace .conversation-rail .discovery-row button.new-group-button {
-    flex: none; width: 48px; height: 48px; margin: 4px 0; padding: 0; border: 0; cursor: pointer;
-    background: var(--zwei-mint); color: var(--zwei-mint-ink); border-radius: 14px;
+app-home .conversation-rail .discovery-row .search-field .mdc-floating-label {
+    font: 500 14px/1.4 var(--zwei-font); letter-spacing: normal;
+}
+app-home .grove-confirm {
+    box-sizing: border-box; width: min(390px, 100% - 24px); padding: 20px;
+    color: var(--zwei-brand-text); background: var(--grove-panel);
+    border: 0; border-radius: 20px; overflow-wrap: anywhere; font: 500 15px/1.5 var(--zwei-font);
+}
+.grove-confirm::backdrop { background: rgb(0 0 0 / 48%); }
+.grove-confirm h2 { margin: 0; font: 700 19px/1.35 var(--zwei-font); }
+.grove-confirm footer { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.grove-confirm button {
+    border: 0; border-radius: 22px; padding: 0 16px; min-height: 44px;
+    font: 700 14px var(--zwei-font); cursor: pointer; color: inherit; background: var(--grove-paper);
+}
+.grove-confirm button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.grove-confirm button.confirm-action {
+    background: var(--zwei-danger); color: var(--auth-submit-text);
 }
 .workspace-tabs { display: flex; gap: 4px; flex: none; }
 .workspace-tabs button {

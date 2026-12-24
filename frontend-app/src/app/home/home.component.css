@@ -81,7 +81,7 @@
 .message-sender { color: var(--chat-message-sender); }
 .message-read, .message-own .message-sender { color: var(--chat-message-read); }
 .message-own { background-color: var(--chat-message-own); }
-.message-bubble.message-system { align-self: center; width: min(100%, 520px); min-width: 0; border: 1px solid var(--chat-system-border); border-radius: 12px; background: var(--chat-system-surface); color: var(--chat-system-text); }
+.message-bubble.message-system { --chat-system-border: transparent; --chat-system-surface: transparent; --chat-system-text: var(--chat-muted); align-self: center; width: fit-content; max-width: min(100%, 520px); min-width: 0; padding: 4px 10px; border: 0; box-shadow: none; background: transparent; color: var(--chat-system-text); }
 .message-history .message-bubble.message-system p { color: var(--chat-system-text) !important; font-size: 13px; text-align: center; }
 .message-history .message-bubble.message-system time { color: var(--chat-system-text) !important; }
 :host-context(.light-theme) .message-history .message-bubble.message-system { border-color: var(--chat-system-border) !important; background-color: var(--chat-system-surface) !important; color: var(--chat-system-text) !important; }

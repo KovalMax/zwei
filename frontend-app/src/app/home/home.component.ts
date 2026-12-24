@@ -280,6 +280,36 @@ export class HomeComponent implements OnInit, OnDestroy {
     public groupLoading = false;
     public isCreatingGroup = false;
     public readonly initialMembers = new Set<string>();
+    @ViewChild('confirmationDialog') private confirmationDialog?: ElementRef<HTMLDialogElement>;
+    public confirmation?: {title: string; detail: string; action: string; accept: () => void; leave?: () => void};
+
+    private ask(title: string, detail: string, action: string, accept: () => void): void {
+        if (this.confirmation) return;
+        this.confirmation = {title, detail, action, accept};
+        this.confirmationDialog?.nativeElement.showModal();
+    }
+
+    public resolveConfirmation(accepted: boolean): void {
+        const pending = this.confirmation;
+        if (accepted && pending?.leave) {
+            this.confirmation = {
+                title: 'End this call for everyone?', detail: 'Everyone will be disconnected.',
+                action: 'End for everyone', accept: pending.accept,
+            };
+            this.confirmationDialog?.nativeElement.querySelector<HTMLButtonElement>('[autofocus]')?.focus();
+            return;
+        }
+        this.confirmation = undefined;
+        this.confirmationDialog?.nativeElement.close();
+        if (accepted) pending?.accept();
+    }
+
+    public leaveConfirmedCall(): void {
+        const leave = this.confirmation?.leave;
+        this.resolveConfirmation(false);
+        leave?.();
+    }
+
     @ViewChild('startSheet') private startSheet?: ElementRef<HTMLDialogElement>;
 
     public get availableContacts(): readonly Pick<UserSearchResult, 'id' | 'display_name'>[] {
@@ -361,7 +391,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (chat.kind === 'group') {
             const state = this.groupCall?.state;
             return !chat.accessNeedsVerification && !this.groupCallMinimized && state?.phase === 'active' &&
-                state.room?.conversation_id === chat.id && !!this.groupVideoRoom;
+                state.room?.conversation_id === chat.id && (!!this.groupVideoRoom || this.stageMessages === true);
         }
         const state = this.call.state;
         return !this.callMinimized && state?.phase === 'active' && state.conversationID === chat.id &&
@@ -588,6 +618,15 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.callStateSubscription = this.call.state$.subscribe(state => this.handleCallState(state));
         this.groupCallStateSubscription = this.groupCall?.state$.subscribe(state => {
             const room = state.phase === 'active' ? state.room : undefined;
+            if (room && !this.callStartedAt) {
+                this.callStartedAt = Date.now();
+                this.callElapsedSeconds = 0;
+                this.startCallTimer();
+            } else if (!room && !this.isOngoingCall()) {
+                this.callStartedAt = undefined;
+                this.callElapsedSeconds = 0;
+                this.stopCallTimer();
+            }
             if (!room || this.groupVideoRoom?.room_id !== room.room_id || this.groupVideoRoom.generation !== room.generation) {
                 this.groupVideoRoom = undefined;
             }
@@ -608,6 +647,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public ngOnDestroy(): void {
+        if (this.confirmation) this.resolveConfirmation(false);
         this.clearSessionDrafts();
         this.historyLoadID++;
         this.cancelPushNavigation();
@@ -702,7 +742,21 @@ export class HomeComponent implements OnInit, OnDestroy {
         const room = this.groupCall?.state.room;
         if (!this.groupCall || !room) return;
         const presenter = room.presenter;
-        if (presenter && presenter.user_id !== this.profile?.id && !window.confirm('Replace the current presenter? Their presentation will stop.')) return;
+        if (presenter && presenter.user_id !== this.profile?.id) {
+            const call = this.groupCall;
+            const session = call.sessionGeneration;
+            const presentation = call.presenterGeneration;
+            const {room_id, generation} = room;
+            const {user_id, device_id} = presenter;
+            this.ask('Replace the current presenter?', 'Their presentation will stop.', 'Replace presenter', () => {
+                const current = call.state.room;
+                if (call.sessionGeneration !== session || call.state.phase !== 'active' || call.state.shareTransitioning ||
+                    current?.room_id !== room_id || current.generation !== generation || call.presenterGeneration !== presentation ||
+                    current.presenter?.user_id !== user_id || current.presenter.device_id !== device_id) return;
+                void call.startPresentation(this.groupScreenQuality);
+            });
+            return;
+        }
         void this.groupCall.startPresentation(this.groupScreenQuality);
     }
 
@@ -732,8 +786,8 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (!state?.localStream) return [];
         return [
             {id: 'mute', label: state.muted ? 'Unmute microphone' : 'Mute microphone', active: state.muted, disabled: false},
-            {id: 'screen-share', label: state.presentation ? 'Stop presenting' : 'Present screen', active: Boolean(state.presentation), disabled: state.shareTransitioning},
             {id: 'camera', label: state.cameraStream ? 'Turn camera off' : 'Turn camera on', active: Boolean(state.cameraStream), disabled: state.phase !== 'active' || !!state.cameraPending},
+            {id: 'screen-share', label: state.presentation ? 'Stop presenting' : 'Present screen', active: Boolean(state.presentation), disabled: state.shareTransitioning},
         ];
     }
 
@@ -755,6 +809,8 @@ export class HomeComponent implements OnInit, OnDestroy {
     public onGroupCallSurfaceIntent(intent: GroupCallSurfaceIntent): void {
         switch (intent.type) {
             case 'collapse': this.minimizeGroupCall(); break;
+            case 'messages': this.toggleStageMessages(); break;
+            case 'members': this.toggleGroupPresence(intent.opener); break;
             case 'join': this.joinGroupCall(intent.video); break;
             case 'stay': this.groupCall?.stayInSoloCall(); break;
             case 'enable-sound': this.groupCall?.enableRemoteAudio(); break;
@@ -762,11 +818,29 @@ export class HomeComponent implements OnInit, OnDestroy {
             case 'control-change': this.onGroupCallControlChange(intent.change); break;
             case 'screen-share-audio-change': this.groupCall?.setScreenShareAudioEnabled(intent.enabled); break;
             case 'leave': this.groupCall?.leave(); break;
-            case 'end':
-                if (this.groupCall?.state.phase !== 'active' || window.confirm('End this call for everyone? All participants will be disconnected.')) {
-                    this.groupCall?.end();
+            case 'hangup':
+            case 'end': {
+                const call = this.groupCall;
+                if (!call) return;
+                if (call.state.phase !== 'active') return call.end();
+                if (!call.state.room) return;
+                const {room_id, generation} = call.state.room;
+                const session = call.sessionGeneration;
+                if (this.confirmation) return;
+                const current = () => call.sessionGeneration === session && call.state.phase === 'active' &&
+                    call.state.room?.room_id === room_id && call.state.room.generation === generation;
+                const accept = () => { if (current()) call.end(); };
+                if (intent.type === 'end') {
+                    this.ask('End this call for everyone?', 'Everyone will be disconnected.', 'End for everyone', accept);
+                } else {
+                    this.confirmation = {
+                        title: 'Leave or end group call?', detail: 'Leave to disconnect only yourself.',
+                        action: 'End for everyone', accept, leave: () => { if (current()) call.leave(); },
+                    };
+                    this.confirmationDialog?.nativeElement.showModal();
                 }
                 break;
+            }
             case 'presentation-ready': this.playGroupPresentation(intent.event); break;
         }
     }
@@ -818,6 +892,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         return {
             name: this.conversationName(this.groupCallConversation()) || 'Group audio call',
             status: state?.statusLabel || 'Group call',
+            duration: state?.phase === 'active' ? this.callDurationLabel() : undefined,
             isGroup: true,
             error: Boolean(state?.errorLabel),
         };
@@ -978,7 +1053,7 @@ export class HomeComponent implements OnInit, OnDestroy {
             return;
         }
         if (state.phase !== 'connecting') this.callMinimized = false;
-        if (state.phase !== 'connecting') {
+        if (state.phase !== 'connecting' && this.groupCall?.state.phase !== 'active') {
             if (!this.groupCall?.isOngoing) this.resetStage();
             this.callStartedAt = undefined;
             this.callElapsedSeconds = 0;
@@ -1367,6 +1442,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     public dismissTransientPanelsOnOutsideClick(event: MouseEvent | FocusEvent): void {
         const path = event.composedPath();
         const includes = (ref?: ElementRef<HTMLElement>) => !!ref && path.includes(ref.nativeElement);
+        if (includes(this.confirmationDialog)) return;
         if (event.type === 'click' && !includes(this.contactTrigger) && !includes(this.contactDetails)) this.contactOpen = false;
         if (event.type === 'click' && includes(this.messageDraft)) this.mentionSuggestions = [];
         if (!includes(this.messageDraft) && !path.some(element => element instanceof HTMLElement && element.matches('#mention-picker, .mention-trigger'))) {
@@ -1983,10 +2059,29 @@ export class HomeComponent implements OnInit, OnDestroy {
         const name = this.groupName.trim();
         if (group?.kind === 'group' && name) this.mutateGroup(this.conversationService.renameGroup(group.id, name));
     }
+    private confirmGroupChange(title: string, label: string, run: (id: string) => void,
+        target: 'leave' | 'delete' | {id: string; action: GroupMemberActionID}): void {
+        const group = this.groupSelected;
+        const actor = this.profile?.id;
+        const revision = group?.membershipRevision;
+        const permitted = () => {
+            const current = this.groupSelected;
+            if (!actor || this.profile?.id !== actor || !current || current.id !== group?.id ||
+                current.membershipRevision !== revision || current.accessNeedsVerification || this.groupLoading || !this.currentRole()) return false;
+            if (typeof target === 'string') return target === 'leave' || this.canDeleteGroup();
+            const member = current.members.find(item => item.userId === target.id);
+            return !!member && this.groupMemberActions(member).some(item => item.id === target.action);
+        };
+        if (!group || !permitted()) return;
+        const member = typeof target === 'string' ? undefined : group.members.find(item => item.userId === target.id);
+        this.ask(title, member ? `${member.displayName} · ${group.name}` : group.name, label, () => {
+            if (permitted()) run(group.id);
+        });
+    }
+
     public removeGroupMember(userID: string): void {
-        if (this.groupLoading) return;
-        const group = this.selectedConversation;
-        if (group?.kind === 'group' && window.confirm('Remove this member?')) this.mutateGroup(this.conversationService.removeGroupMember(group.id, userID));
+        this.confirmGroupChange('Remove this member?', 'Remove member', id =>
+            this.mutateGroup(this.conversationService.removeGroupMember(id, userID)), {id: userID, action: 'remove-member'});
     }
     public changeMemberRole(userID: string, role: GroupRole): void {
         if (this.groupLoading) return;
@@ -1994,23 +2089,14 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (group?.kind === 'group') this.mutateGroup(this.conversationService.changeGroupRole(group.id, userID, role));
     }
     public transferOwnership(userID: string): void {
-        if (this.groupLoading) return;
-        const group = this.selectedConversation;
-        if (group?.kind === 'group' && window.confirm('Transfer ownership?')) this.mutateGroup(this.conversationService.transferGroupOwnership(group.id, userID));
+        this.confirmGroupChange('Transfer ownership?', 'Transfer ownership', id =>
+            this.mutateGroup(this.conversationService.transferGroupOwnership(id, userID)), {id: userID, action: 'transfer-owner'});
     }
     public leaveGroup(): void {
-        if (this.groupLoading) return;
-        const group = this.selectedConversation;
-        if (group?.kind === 'group' && window.confirm('Leave this group?')) {
-            this.runGroupDeparture(group.id, this.conversationService.leaveGroup(group.id));
-        }
+        this.confirmGroupChange('Leave this group?', 'Leave group', id => this.runGroupDeparture(id, this.conversationService.leaveGroup(id)), 'leave');
     }
     public deleteGroup(): void {
-        if (this.groupLoading) return;
-        const group = this.selectedConversation;
-        if (group?.kind === 'group' && window.confirm('Delete this group for all members?')) {
-            this.runGroupDeparture(group.id, this.conversationService.deleteGroup(group.id));
-        }
+        this.confirmGroupChange('Delete this group for all members?', 'Delete group', id => this.runGroupDeparture(id, this.conversationService.deleteGroup(id)), 'delete');
     }
 
     public selectConversation(conversation: Conversation, preserveCallSurface = false): void {

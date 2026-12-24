@@ -13,6 +13,7 @@ import {CallCameraTile} from '../call-presentation.model';
                            [srcObject]="tile.stream" [attr.aria-label]="tile.name + ' camera'"></video>
                     <ng-template #cameraOff><div class="camera-off"><app-avatar [id]="tile.userID" [initials]="tile.name.slice(0,1)"></app-avatar>Camera off</div></ng-template>
                     <figcaption>
+                        <span class="overlay-name" *ngIf="!compact && tiles.length > 1" aria-hidden="true">{{ tile.name }}</span>
                         <button *ngIf="!compact && tiles.length > 1; else name" type="button"
                             [attr.aria-pressed]="focused === tile.id" [attr.aria-label]="'Focus ' + tile.name"
                             (click)="focusID.set(focused === tile.id ? undefined : tile.id)">
@@ -25,6 +26,7 @@ import {CallCameraTile} from '../call-presentation.model';
         </section>`,
     styles: `
         .camera-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+        .overlay-name { display: none; }
         .camera-tiles.compact { grid-template-columns: repeat(auto-fit, minmax(min(100%, 68px), 1fr)); }
         .camera-tiles:not(.compact) figure:only-child, .primary { grid-column: 1 / -1; }
         .focused figure:not(.primary) { display: none; }
