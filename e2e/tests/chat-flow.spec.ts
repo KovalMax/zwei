@@ -2113,11 +2113,12 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
   await page.screenshot({path: testInfo.outputPath(`group-call-${theme}-${viewport.width}.png`), fullPage: false, timeout: 15_000});
   await expect(page.locator('app-header .topbar')).toHaveCount(0);
   if (viewport.width === 1440) {
-    const active = await page.locator('.group-call-panel').elementHandle();
     await showAccount(page);
     await checkAccountLayout(page, testInfo, `group-call-profile-${theme}-${viewport.width}`);
-    await page.getByRole('navigation', {name: 'Workspace'}).getByRole('button', {name: 'Chats'}).click();
-    expect(await active!.evaluate(panel => panel.isConnected)).toBe(true);
+    const restore = page.getByRole('button', {name: /Return to group call/});
+    await expect(restore).toHaveCount(1);
+    await expect(page.locator('.group-call-panel')).toBeHidden();
+    await restore.click();
     await expect(page.locator('.group-call-panel')).toBeVisible();
   }
   return {surface: metrics.surface, text: metrics.text};
