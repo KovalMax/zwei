@@ -162,9 +162,9 @@ func (s *SMTP) send(ctx context.Context, recipient string, message accountMessag
 	if err := writer.Close(); err != nil {
 		return smtpError(ctx, "submit message")
 	}
-	if err := client.Quit(); err != nil {
-		return smtpError(ctx, "quit")
-	}
+	// The relay took over the message with that reply. A failed QUIT cannot
+	// undo it, and reporting one would make callers treat the mail as unsent.
+	_ = client.Quit()
 	return nil
 }
 

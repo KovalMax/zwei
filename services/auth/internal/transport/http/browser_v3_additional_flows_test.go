@@ -1,14 +1,17 @@
 package httptransport
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -49,6 +52,118 @@ func TestBrowserV3PendingRegistrationDoesNotRevealExistingEmail(t *testing.T) {
 	if other := run(errors.New("other unique constraint"), http.StatusServiceUnavailable); other.status != http.StatusServiceUnavailable {
 		t.Fatalf("other unique violation mapped to %d", other.status)
 	}
+}
+
+// Whatever a valid registration runs into, the answer must equal the one for a
+// new account, and the private cause must not reach the log.
+func TestBrowserV3PendingRegistrationAnswersAlikeForEveryOutcome(t *testing.T) {
+	type response struct {
+		status  int
+		body    string
+		headers http.Header
+		cookies []*http.Cookie
+	}
+	type outcome struct {
+		accounts pendingAccounts
+		mailer   application.EmailSender
+	}
+	const valid = `{"email":"person@example.test","display_name":"Person","device_id":"test-device"}`
+	const chat = "https://chat.localhost"
+	register := func(t *testing.T, o *outcome, enrollmentOrigin, body string, status int) (response, string) {
+		t.Helper()
+		var logs bytes.Buffer
+		previousLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+			if a.Key == slog.TimeKey {
+				return slog.Attr{}
+			}
+			return a
+		}})))
+		defer slog.SetDefault(previousLogger)
+		registration := application.NewBrowserRegistration(application.NewService(&o.accounts, nil, nil, time.Minute, time.Hour), nil, nil)
+		registration.SetPasswordSetupEmail(o.mailer, chat+"/activate")
+		h := newTestBrowserV3Handler(&testNamedScopeLedger{confirmed: map[uuid.UUID]bool{}}, &testBrowserV3AdditionalFlows{})
+		h.enrollmentOrigin, h.registration = enrollmentOrigin, registration
+		w := browserV3TestHTTP(t, h, "register", body, status)
+		return response{w.Code, w.Body.String(), w.Header().Clone(), w.Result().Cookies()}, logs.String()
+	}
+
+	pending, logged := register(t, &outcome{mailer: setupMailer{}}, chat, valid, http.StatusAccepted)
+	if pending.body != "{\"status\":\"pending\"}\n" || len(pending.cookies) != 0 || pending.headers.Get("Retry-After") != "" || logged != "" {
+		t.Fatalf("new account: %#v, logged %q", pending, logged)
+	}
+	duplicate := errors.Join(application.ErrEmailAlreadyRegistered, errors.New("person@example.test exists"))
+	private := errors.New("private detail about person@example.test")
+	const undelivered = "level=WARN msg=\"password setup delivery failed\"\n"
+	for _, test := range []struct {
+		name string
+		outcome
+		log string
+	}{
+		{"first handoff fails", outcome{pendingAccounts{}, setupMailer{private}}, undelivered},
+		{"refused retry", outcome{pendingAccounts{create: duplicate, claim: application.ErrEmailAlreadyRegistered}, setupMailer{}}, ""},
+		{"failed admission", outcome{pendingAccounts{create: duplicate, claim: private}, setupMailer{}}, undelivered},
+		{"accepted replacement", outcome{pendingAccounts{create: duplicate}, setupMailer{}}, ""},
+		{"replacement handoff fails", outcome{pendingAccounts{create: duplicate}, setupMailer{private}}, undelivered},
+		{"superseded replacement", outcome{pendingAccounts{create: duplicate, install: application.ErrEmailAlreadyRegistered}, setupMailer{}}, ""},
+		{"failed installation", outcome{pendingAccounts{create: duplicate, install: private}, setupMailer{}}, undelivered},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, logged := register(t, &test.outcome, chat, valid, http.StatusAccepted)
+			if !reflect.DeepEqual(got, pending) {
+				t.Fatalf("answer reveals the outcome:\ngot  %#v\nwant %#v", got, pending)
+			}
+			if logged != test.log {
+				t.Fatalf("logged %q, want %q", logged, test.log)
+			}
+		})
+	}
+	for _, test := range []struct {
+		name string
+		outcome
+		enrollmentOrigin, body string
+		status, created        int
+	}{
+		{"failed account creation", outcome{pendingAccounts{create: private}, setupMailer{}}, chat, valid, http.StatusServiceUnavailable, 1},
+		{"missing mail sender", outcome{}, chat, valid, http.StatusServiceUnavailable, 0},
+		{"foreign origin", outcome{mailer: setupMailer{}}, "https://admin.localhost", valid, http.StatusForbidden, 0},
+		{"invalid address", outcome{mailer: setupMailer{}}, chat, strings.Replace(valid, "@", " at ", 1), http.StatusBadRequest, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, logged := register(t, &test.outcome, test.enrollmentOrigin, test.body, test.status)
+			if test.accounts.created != test.created || logged != "" {
+				t.Fatalf("%d attempts to create an account, want %d, logged %q", test.accounts.created, test.created, logged)
+			}
+		})
+	}
+}
+
+// pendingAccounts answers the storage calls of a pending registration.
+type pendingAccounts struct {
+	application.Repository
+	create, claim, install error
+	created                int // attempts to create an account
+}
+
+func (a *pendingAccounts) CreateUserWithDevice(context.Context, application.CreateUserParams) (uuid.UUID, uuid.UUID, error) {
+	a.created++
+	return uuid.New(), uuid.New(), a.create
+}
+func (a *pendingAccounts) ClaimPasswordSetupReissue(context.Context, string, application.PasswordSetupReissuePolicy) (application.PasswordSetupReissueClaim, error) {
+	return application.PasswordSetupReissueClaim{}, a.claim
+}
+func (a *pendingAccounts) InstallPasswordSetupReissue(context.Context, application.PasswordSetupReissueClaim, []byte, time.Time) error {
+	return a.install
+}
+
+type setupMailer struct{ err error }
+
+func (m setupMailer) SendPasswordSetup(context.Context, string, string, string) error { return m.err }
+func (setupMailer) SendActivation(context.Context, string, string, string) error {
+	return errors.New("unexpected activation mail")
+}
+func (setupMailer) SendInvitation(context.Context, string, string) error {
+	return errors.New("unexpected invitation mail")
 }
 
 type browserV3PendingRegistrationFake struct {
