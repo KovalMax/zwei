@@ -1,5 +1,6 @@
 import {ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, HostListener, Inject, OnDestroy, OnInit, Optional, QueryList, ViewChild, ViewChildren} from '@angular/core';
 import {MatTooltip} from '@angular/material/tooltip';
+import {ActivatedRoute} from '@angular/router';
 import {audioDeviceLabel} from './audio-devices';
 import {WorkspaceSection} from './workspace-navigation.component';
 import {IdentityService} from '../shared/identity.service';
@@ -79,10 +80,10 @@ export const COMPOSER_EMOJIS = [
     {label: 'Waving hand', glyph: '👋'}, {label: 'Party popper', glyph: '🎉'},
     {label: 'Thinking face', glyph: '🤔'}, {label: 'Crying face', glyph: '😢'},
     {label: 'Fire', glyph: '🔥'}, {label: 'Clapping hands', glyph: '👏'}, {label: 'Folded hands', glyph: '🙏'}, {label: 'Sparkles', glyph: '✨'},
-    {label: 'Red heart', glyph: '❤️'}, {label: 'Heart eyes', glyph: '😍'}, {label: 'Kissing face', glyph: '😘'}, {label: 'Winking face', glyph: '😉'},
+    {label: 'Green heart', glyph: '💚'}, {label: 'Heart eyes', glyph: '😍'}, {label: 'Kissing face', glyph: '😘'}, {label: 'Winking face', glyph: '😉'},
     {label: 'Confetti ball', glyph: '🎊'}, {label: 'Rocket', glyph: '🚀'}, {label: 'Star', glyph: '⭐'}, {label: 'Hundred points', glyph: '💯'},
     {label: 'Raised hands', glyph: '🙌'}, {label: 'Thinking', glyph: '🧐'}, {label: 'Grinning face', glyph: '😁'}, {label: 'Rolling on floor laughing', glyph: '🤣'},
-    {label: 'Blue heart', glyph: '💙'}, {label: 'Smiling face with hearts', glyph: '🥰'}, {label: 'Wave', glyph: '👋'}, {label: 'Thumbs down', glyph: '👎'},
+    {label: 'Blue heart', glyph: '💙'}, {label: 'Smiling face with hearts', glyph: '🥰'}, {label: 'High five', glyph: '🖐️'}, {label: 'Thumbs down', glyph: '👎'},
 ] as const;
 
 @Component({
@@ -102,6 +103,20 @@ export class HomeComponent implements OnInit, OnDestroy {
     public archiveMode: 'active' | 'archived' = 'active';
     public chatFilter: ChatFilter = 'All';
     public readonly filters: ChatFilter[] = ['All', 'Unread', 'Groups'];
+    protected readonly callFilters = ['All', 'Missed', 'Groups'] as const;
+    protected callFilter: typeof this.callFilters[number] = 'All';
+
+    protected callerInitials(name: string): string {
+        const words = name.trim().split(/\s+/u);
+        const first = Array.from(words[0])[0] ?? '';
+        const last = words.length > 1 ? Array.from(words[words.length - 1])[0] : '';
+        return (first + last).toUpperCase();
+    }
+
+    protected filteredCalls(rows: CallRecord[]): CallRecord[] {
+        if (this.callFilter === 'All') return rows;
+        return rows.filter(row => this.callFilter === 'Missed' ? row.missed : row.group);
+    }
     public contactPending = false;
     public contactError = false;
     private contactRequest?: Subscription;
@@ -139,7 +154,27 @@ export class HomeComponent implements OnInit, OnDestroy {
     public groupPageLoaded = false;
     public groupSnapshotLoading = false;
     public groupNextCursor: string | null = null;
-    public selectedConversation?: Conversation;
+    private selectedProjection?: Conversation;
+    public get selectedConversation(): Conversation | undefined { return this.selectedProjection; }
+    public set selectedConversation(next: Conversation | undefined) {
+        const previous = this.selectedProjection;
+        // Recovery, activity and authorization updates also replace the selected
+        // projection without going through conversation navigation.
+        if (previous?.kind === 'group' && previous.id === next?.id) {
+            const before = previous.members.find(member => member.userId === this.profile?.id);
+            const after = next.kind === 'group' && next.members.find(member => member.userId === this.profile?.id);
+            if (!before || !after || next.kind !== 'group' || next.accessNeedsVerification ||
+                previous.accessNeedsVerification || before.joinedAt !== after.joinedAt ||
+                before.visibleFromSequence !== after.visibleFromSequence) {
+                this.parkedDrafts.delete(previous.id);
+                this.stopTyping();
+                this.discardComposer();
+            } else {
+                this.filterDraftMentions(next);
+            }
+        }
+        this.selectedProjection = next;
+    }
     public messages: Message[] = [];
     public historyCursor?: string;
     public isHistoryLoading = false;
@@ -150,6 +185,12 @@ export class HomeComponent implements OnInit, OnDestroy {
     public pullRefreshError = false;
     public draft = '';
     public draftFormatted = false;
+    // Only inactive, authorized conversations have a parked draft. Taking it
+    // out on selection prevents a successful send from reviving old text.
+    private readonly parkedDrafts = new Map<string, {
+        account: string; recipient: string; body: string; formatted: boolean; mentions: MessageMention[];
+    }>();
+    public composerGeneration = 0;
     public replyTarget?: Message;
     public replyQuotes = new Map<string, {state: 'loading' | 'available' | 'unavailable' | 'error'; message?: Message}>();
     private replyJumpID?: string;
@@ -170,6 +211,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         },
     );
     public emojiPickerOpen = false;
+    public formatPickerOpen = false;
     public giphyPickerOpen = false;
     public giphyQuery = '';
     public giphyResults: GiphySearchResult[] = [];
@@ -200,13 +242,24 @@ export class HomeComponent implements OnInit, OnDestroy {
     public section: WorkspaceSection = 'chats';
     public profileOpened = false;
 
+    public backdropClick(event: MouseEvent, dialog: HTMLDialogElement): boolean {
+        if (event.target !== dialog) return false;
+        const bounds = dialog.getBoundingClientRect();
+        return event.clientX < bounds.left || event.clientX > bounds.right ||
+            event.clientY < bounds.top || event.clientY > bounds.bottom;
+    }
+
     public changeSection(section: WorkspaceSection, preservePush = false): void {
         if (section === this.section) return;
+        const hidden = this.threadHidden;
         if (!preservePush) this.cancelPushNavigation();
         if (this.contactPending || this.section === 'calls' || this.section === 'people') this.navigationIntentVersion++;
         this.contactError = false;
         if (section === 'people') this.organization?.reload();
+        if (section === 'calls') this.callFilter = 'All';
         this.section = section;
+        if (section !== 'chats' && this.groupCall?.isOngoing && !this.groupCallMinimized) this.minimizeGroupCall();
+        if (hidden && !preservePush) this.resumeVisibleThread();
         if (this.callHistory) this.callHistory.open(this.callHistory.recent, section === 'calls' ? 'all' : undefined);
         if (section === 'me') this.profileOpened = true;
         if (this.searchQuery || this.searchComposing) {
@@ -227,6 +280,58 @@ export class HomeComponent implements OnInit, OnDestroy {
     public groupMembershipRefreshErrorConversationID?: string;
     public groupLoading = false;
     public isCreatingGroup = false;
+    public readonly initialMembers = new Set<string>();
+    @ViewChild('confirmationDialog') private confirmationDialog?: ElementRef<HTMLDialogElement>;
+    public confirmation?: {title: string; detail: string; action: string; accept: () => void; leave?: () => void};
+
+    private ask(title: string, detail: string, action: string, accept: () => void): void {
+        if (this.confirmation) return;
+        this.confirmation = {title, detail, action, accept};
+        this.confirmationDialog?.nativeElement.showModal();
+    }
+
+    public resolveConfirmation(accepted: boolean): void {
+        const pending = this.confirmation;
+        if (accepted && pending?.leave) {
+            this.confirmation = {
+                title: 'End this call for everyone?', detail: 'Everyone will be disconnected.',
+                action: 'End for everyone', accept: pending.accept,
+            };
+            this.confirmationDialog?.nativeElement.querySelector<HTMLButtonElement>('[autofocus]')?.focus();
+            return;
+        }
+        this.confirmation = undefined;
+        this.confirmationDialog?.nativeElement.close();
+        if (accepted) pending?.accept();
+    }
+
+    public leaveConfirmedCall(): void {
+        const leave = this.confirmation?.leave;
+        this.resolveConfirmation(false);
+        leave?.();
+    }
+
+    @ViewChild('startSheet') private startSheet?: ElementRef<HTMLDialogElement>;
+
+    public get availableContacts(): readonly Pick<UserSearchResult, 'id' | 'display_name'>[] {
+        if (!this.organization || this.organization.failed()) return [];
+        return this.organization.contacts().filter(person => person.id && person.id !== this.profile?.id);
+    }
+
+    public openStartSheet(): void {
+        if (this.groupLoading || this.contactPending) return;
+        this.contactError = false;
+        this.organization?.reload();
+        this.startSheet?.nativeElement.showModal();
+    }
+
+    public toggleInitialMember(id: string): void {
+        if (this.groupLoading) return;
+        if (this.initialMembers.delete(id)) return;
+        if (this.initialMembers.size < 15 && this.availableContacts.some(person => person.id === id)) {
+            this.initialMembers.add(id);
+        }
+    }
     public showGroupManager = false;
     public showGroupPresence = false;
     public socketError = false;
@@ -272,11 +377,13 @@ export class HomeComponent implements OnInit, OnDestroy {
     public updateStageWidth(): void {
         const narrow = window.innerWidth <= 760;
         if (narrow === this.narrowStage) return;
+        const hidden = this.threadHidden;
         this.narrowStage = narrow;
         this.beforeTypingHeight = 0;
         this.keyboardHeight = undefined;
         this.stageMessages = undefined;
         this.inboxCollapsed = false;
+        if (hidden) this.resumeVisibleThread();
     }
 
     public get videoStage(): boolean {
@@ -285,19 +392,34 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (chat.kind === 'group') {
             const state = this.groupCall?.state;
             return !chat.accessNeedsVerification && !this.groupCallMinimized && state?.phase === 'active' &&
-                state.room?.conversation_id === chat.id && !!this.groupVideoRoom;
+                state.room?.conversation_id === chat.id && (!!this.groupVideoRoom || this.stageMessages === true);
         }
         const state = this.call.state;
         return !this.callMinimized && state?.phase === 'active' && state.conversationID === chat.id &&
-            !!(state.cameraStream || state.remoteCameraStream);
+            !!(state.cameraStream || state.remoteCameraStream || state.screenShareStream || state.remoteScreenStream);
     }
 
     public get showingStageMessages(): boolean {
-        return this.videoStage && (this.stageMessages ?? !this.narrowStage);
+        const sharing = this.selectedConversation?.kind === 'direct' &&
+            (this.call.state?.screenShareStream || this.call.state?.remoteScreenStream);
+        return this.videoStage && (this.stageMessages ?? (!sharing && !this.narrowStage));
+    }
+
+    public get hubOpen(): boolean {
+        return this.section !== 'chats' && !this.isCreatingGroup &&
+            !this.shouldRenderDirectCallSurface(this.call.state?.phase ?? 'idle') &&
+            (!this.groupCall?.isOngoing || this.groupCallMinimized) && this.groupCall?.state?.phase !== 'requesting';
     }
 
     public get threadHidden(): boolean {
-        return !this.showingStageMessages && (this.isCallSurfaceVisible() || !!(this.groupCall?.isOngoing && !this.groupCallMinimized));
+        return this.hubOpen || this.isCreatingGroup ||
+            (!this.showingStageMessages && (this.isCallSurfaceVisible() || !!(this.groupCall?.isOngoing && !this.groupCallMinimized)));
+    }
+
+    private resumeVisibleThread(): void {
+        if (!this.selectedConversation || this.threadHidden) return;
+        if (this.markSelectedConversationRead()) this.clearSelectedConversationUnreadCount();
+        if (!this.awayFromLatest) this.scrollToLatest();
     }
 
     public toggleStageMessages(): void {
@@ -397,7 +519,8 @@ export class HomeComponent implements OnInit, OnDestroy {
     @ViewChildren('archiveActionTooltipRef') private archiveActionTooltips?: QueryList<MatTooltip>;
     @ViewChild(GroupMemberListComponent) private groupMemberList?: GroupMemberListComponent;
 
-    constructor(private conversationService: ConversationService, private authService: AuthService, private changeDetector: ChangeDetectorRef, private dataProvider: DataProviderService, public call: CallFacade, groupAccess: HomeGroupAccessFacade, @Optional() @Inject(HomeNotificationService) private readonly notifications?: HomeNotificationService, @Optional() @Inject(GroupCallFacade) public groupCall?: GroupCallFacade, @Optional() @Inject(PwaService) private readonly pwa?: PwaService, @Optional() private readonly giphySearch?: GiphySearchService, @Optional() @Inject(PushClickService) private readonly pushClicks?: PushClickService, @Optional() public readonly callHistory?: CallHistoryService, @Optional() public readonly identity?: IdentityService, @Optional() public readonly organization?: OrganizationService, @Optional() public readonly receipts?: MessageReceipts, @Optional() public readonly changes?: MessageChanges) {
+    constructor(private conversationService: ConversationService, private authService: AuthService, private changeDetector: ChangeDetectorRef, private dataProvider: DataProviderService, public call: CallFacade, groupAccess: HomeGroupAccessFacade, @Optional() @Inject(HomeNotificationService) private readonly notifications?: HomeNotificationService, @Optional() @Inject(GroupCallFacade) public groupCall?: GroupCallFacade, @Optional() @Inject(PwaService) private readonly pwa?: PwaService, @Optional() private readonly giphySearch?: GiphySearchService, @Optional() @Inject(PushClickService) private readonly pushClicks?: PushClickService, @Optional() public readonly callHistory?: CallHistoryService, @Optional() public readonly identity?: IdentityService, @Optional() public readonly organization?: OrganizationService, @Optional() public readonly receipts?: MessageReceipts, @Optional() public readonly changes?: MessageChanges,
+                @Optional() @Inject(ActivatedRoute) private readonly workspaceRoute?: ActivatedRoute) {
         this.groupAccess = groupAccess;
         this.groupAccessSubscription.add(this.groupAccess.outcomes$.subscribe(outcome => this.handleGroupAccessOutcome(outcome)));
         this.unreadBadgeSubscription.add(this.conversations.subscribe(conversations => this.pwa?.setUnreadCount(conversations.reduce((total, conversation) => total + conversation.unreadCount, 0))));
@@ -429,6 +552,8 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public ngOnInit(): void {
+        const section = this.workspaceRoute?.snapshot.fragment;
+        if (section === 'people' || section === 'calls') this.changeSection(section);
         if (this.changes) this.socketSubscriptions.add(this.changes.updates.subscribe(row => this.applyChange(row)));
         this.organization?.connect(() => this.conversations.value);
         if (this.identity) {
@@ -442,6 +567,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         }
         applyChatAppearance();
         this.socketSubscriptions.add(this.authService.sessionChanges?.subscribe(() => {
+            this.clearSessionDrafts();
             this.clearOutgoingMessages();
             this.changeDetector.markForCheck();
         }));
@@ -451,13 +577,14 @@ export class HomeComponent implements OnInit, OnDestroy {
                 .subscribe(() => this.updateTypingViewport()));
         }
         this.socketSubscriptions.add(this.authService.profile().subscribe({next: profile => {
+            if (this.profile && this.profile.id !== profile.id) this.clearSessionDrafts();
             this.profile = profile;
             this.receipts?.applied(this.messages, profile.id);
             this.resolveUnreadBoundary();
             this.notifications?.setUserID(profile.id);
             this.notifications?.setAlertMode(profile.alert_mode ?? 'off');
             this.changeDetector.markForCheck();
-        }, error: () => { this.profile = undefined; this.changeDetector.markForCheck(); }}));
+        }, error: () => { this.clearSessionDrafts(); this.profile = undefined; this.changeDetector.markForCheck(); }}));
         if (typeof this.authService.mediaPolicy === 'function') this.socketSubscriptions.add(this.authService.mediaPolicy().subscribe({next: policy => {
             this.giphyEnabled = policy.giphy_enabled === true;
             if (!this.giphyEnabled) { this.giphyPickerOpen = false; this.clearGiphyPicker(); }
@@ -492,6 +619,15 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.callStateSubscription = this.call.state$.subscribe(state => this.handleCallState(state));
         this.groupCallStateSubscription = this.groupCall?.state$.subscribe(state => {
             const room = state.phase === 'active' ? state.room : undefined;
+            if (room && !this.callStartedAt) {
+                this.callStartedAt = Date.now();
+                this.callElapsedSeconds = 0;
+                this.startCallTimer();
+            } else if (!room && !this.isOngoingCall()) {
+                this.callStartedAt = undefined;
+                this.callElapsedSeconds = 0;
+                this.stopCallTimer();
+            }
             if (!room || this.groupVideoRoom?.room_id !== room.room_id || this.groupVideoRoom.generation !== room.generation) {
                 this.groupVideoRoom = undefined;
             }
@@ -505,12 +641,15 @@ export class HomeComponent implements OnInit, OnDestroy {
             if (state.phase === 'idle' || state.phase === 'left' || state.phase === 'ended' || state.phase === 'error') {
                 this.groupCallMinimized = false;
                 if (!this.isOngoingCall()) this.resetStage();
+                if (state.phase !== 'idle') this.resumeVisibleThread();
             }
             this.changeDetector.markForCheck();
         });
     }
 
     public ngOnDestroy(): void {
+        if (this.confirmation) this.resolveConfirmation(false);
+        this.clearSessionDrafts();
         this.historyLoadID++;
         this.cancelPushNavigation();
         this.resetTimeline(0);
@@ -586,12 +725,14 @@ export class HomeComponent implements OnInit, OnDestroy {
     public minimizeGroupCall(): void {
         if (!this.groupCall?.isOngoing) return;
         this.groupCallMinimized = true;
+        this.resumeVisibleThread();
         this.changeDetector.markForCheck();
     }
 
     public restoreGroupCall(): void {
         if (!this.groupCall?.isOngoing) return;
         this.cancelPushNavigation();
+        this.changeSection('chats');
         this.groupCallMinimized = false;
         const conversationID = this.groupCall.state.room?.conversation_id;
         const conversation = this.conversations.getValue().find(item => item.id === conversationID);
@@ -603,7 +744,21 @@ export class HomeComponent implements OnInit, OnDestroy {
         const room = this.groupCall?.state.room;
         if (!this.groupCall || !room) return;
         const presenter = room.presenter;
-        if (presenter && presenter.user_id !== this.profile?.id && !window.confirm('Replace the current presenter? Their presentation will stop.')) return;
+        if (presenter && presenter.user_id !== this.profile?.id) {
+            const call = this.groupCall;
+            const session = call.sessionGeneration;
+            const presentation = call.presenterGeneration;
+            const {room_id, generation} = room;
+            const {user_id, device_id} = presenter;
+            this.ask('Replace the current presenter?', 'Their presentation will stop.', 'Replace presenter', () => {
+                const current = call.state.room;
+                if (call.sessionGeneration !== session || call.state.phase !== 'active' || call.state.shareTransitioning ||
+                    current?.room_id !== room_id || current.generation !== generation || call.presenterGeneration !== presentation ||
+                    current.presenter?.user_id !== user_id || current.presenter.device_id !== device_id) return;
+                void call.startPresentation(this.groupScreenQuality);
+            });
+            return;
+        }
         void this.groupCall.startPresentation(this.groupScreenQuality);
     }
 
@@ -633,8 +788,8 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (!state?.localStream) return [];
         return [
             {id: 'mute', label: state.muted ? 'Unmute microphone' : 'Mute microphone', active: state.muted, disabled: false},
-            {id: 'screen-share', label: state.presentation ? 'Stop presenting' : 'Present screen', active: Boolean(state.presentation), disabled: state.shareTransitioning},
             {id: 'camera', label: state.cameraStream ? 'Turn camera off' : 'Turn camera on', active: Boolean(state.cameraStream), disabled: state.phase !== 'active' || !!state.cameraPending},
+            {id: 'screen-share', label: state.presentation ? 'Stop presenting' : 'Present screen', active: Boolean(state.presentation), disabled: state.shareTransitioning},
         ];
     }
 
@@ -656,6 +811,8 @@ export class HomeComponent implements OnInit, OnDestroy {
     public onGroupCallSurfaceIntent(intent: GroupCallSurfaceIntent): void {
         switch (intent.type) {
             case 'collapse': this.minimizeGroupCall(); break;
+            case 'messages': this.toggleStageMessages(); break;
+            case 'members': this.toggleGroupPresence(intent.opener); break;
             case 'join': this.joinGroupCall(intent.video); break;
             case 'stay': this.groupCall?.stayInSoloCall(); break;
             case 'enable-sound': this.groupCall?.enableRemoteAudio(); break;
@@ -663,11 +820,29 @@ export class HomeComponent implements OnInit, OnDestroy {
             case 'control-change': this.onGroupCallControlChange(intent.change); break;
             case 'screen-share-audio-change': this.groupCall?.setScreenShareAudioEnabled(intent.enabled); break;
             case 'leave': this.groupCall?.leave(); break;
-            case 'end':
-                if (this.groupCall?.state.phase !== 'active' || window.confirm('End this call for everyone? All participants will be disconnected.')) {
-                    this.groupCall?.end();
+            case 'hangup':
+            case 'end': {
+                const call = this.groupCall;
+                if (!call) return;
+                if (call.state.phase !== 'active') return call.end();
+                if (!call.state.room) return;
+                const {room_id, generation} = call.state.room;
+                const session = call.sessionGeneration;
+                if (this.confirmation) return;
+                const current = () => call.sessionGeneration === session && call.state.phase === 'active' &&
+                    call.state.room?.room_id === room_id && call.state.room.generation === generation;
+                const accept = () => { if (current()) call.end(); };
+                if (intent.type === 'end') {
+                    this.ask('End this call for everyone?', 'Everyone will be disconnected.', 'End for everyone', accept);
+                } else {
+                    this.confirmation = {
+                        title: 'Leave or end group call?', detail: 'Leave to disconnect only yourself.',
+                        action: 'End for everyone', accept, leave: () => { if (current()) call.leave(); },
+                    };
+                    this.confirmationDialog?.nativeElement.showModal();
                 }
                 break;
+            }
             case 'presentation-ready': this.playGroupPresentation(intent.event); break;
         }
     }
@@ -719,6 +894,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         return {
             name: this.conversationName(this.groupCallConversation()) || 'Group audio call',
             status: state?.statusLabel || 'Group call',
+            duration: state?.phase === 'active' ? this.callDurationLabel() : undefined,
             isGroup: true,
             error: Boolean(state?.errorLabel),
         };
@@ -879,7 +1055,7 @@ export class HomeComponent implements OnInit, OnDestroy {
             return;
         }
         if (state.phase !== 'connecting') this.callMinimized = false;
-        if (state.phase !== 'connecting') {
+        if (state.phase !== 'connecting' && this.groupCall?.state.phase !== 'active') {
             if (!this.groupCall?.isOngoing) this.resetStage();
             this.callStartedAt = undefined;
             this.callElapsedSeconds = 0;
@@ -935,7 +1111,20 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     public conversationName(conversation?: Conversation): string { return conversation?.kind === 'group' ? conversation.name : conversation?.otherDisplayName || ''; }
     public conversationSubtitle(conversation: Conversation): string {
-        if (conversation.kind === 'group') return conversation.accessNeedsVerification ? 'Access verification required' : `${conversation.members.length} members`;
+        if (!this.searchQuery.trim() && conversation.id === this.selectedConversation?.id &&
+            !(conversation.kind === 'group' && conversation.accessNeedsVerification)) {
+            const last = this.messages.at(-1);
+            if (last?.conversationId === conversation.id && !last.deletedAt && last.kind !== 'system' &&
+                last.contentType !== 'sticker' && !last.pending && last.createdAt === conversation.lastMessageAt) {
+                if (this.isGiphyMessage(last)) return 'GIF';
+                return parseMessageFormat(last.body, last.bodyFormat).map(part => part.text).join('').slice(0, 100);
+            }
+        }
+        if (conversation.kind === 'group') {
+            if (conversation.accessNeedsVerification) return 'Access verification required';
+            const count = conversation.members.length;
+            return `${count} ${count === 1 ? 'member' : 'members'}`;
+        }
         return this.searchQuery.trim() ? 'Direct chat' : conversation.otherEmail;
     }
     public isGroup(conversation = this.selectedConversation): conversation is GroupConversation { return conversation?.kind === 'group'; }
@@ -1022,21 +1211,30 @@ export class HomeComponent implements OnInit, OnDestroy {
     public get visibleMessages(): Message[] { return this.messages.filter(message => message.contentType !== 'sticker'); }
     public get timeline() { return mergeTimeline(this.visibleMessages, this.callHistory?.thread.items() ?? []); }
 
-    public openPastCall(row: CallRecord, video?: boolean): void {
+    public openPastCall(row: CallRecord, video?: boolean, fromThread = false): void {
         const history = this.callHistory;
         if (!history || (video !== undefined && this.callEntryDisabled)) return;
+        const recipient = fromThread && this.selectedConversation && this.draftRecipient(this.selectedConversation);
+        const matchesThread = () => {
+            const chat = this.selectedConversation;
+            return this.section === 'chats' && chat?.id === row.conversationID && (chat.kind === 'group') === row.group &&
+                !!recipient && this.draftRecipient(chat) === recipient;
+        };
+        if (fromThread && (!matchesThread() || row.expiry <= Date.now())) return;
         this.cancelPushNavigation();
         const intent = ++this.navigationIntentVersion;
-        const current = () => intent === this.navigationIntentVersion && this.section === 'calls';
+        const current = () => intent === this.navigationIntentVersion && (fromThread ? matchesThread() : this.section === 'calls');
         history.unavailable.set(false);
         this.socketSubscriptions.add(this.conversationService.callTarget(row.conversationID, row.group).subscribe({
             next: conversation => {
                 if (!current()) return;
-                if (conversation.id !== row.conversationID || (conversation.kind === 'group') !== row.group || row.expiry <= Date.now()) {
+                if (conversation.id !== row.conversationID || (conversation.kind === 'group') !== row.group || row.expiry <= Date.now() ||
+                    (conversation.kind === 'group' && conversation.accessNeedsVerification) ||
+                    (fromThread && this.draftRecipient(conversation) !== recipient)) {
                     history.unavailable.set(true);
                     return;
                 }
-                this.selectConversation(conversation);
+                if (!fromThread) this.selectConversation(conversation);
                 if (video === undefined || this.callEntryDisabled) return;
                 if (row.group) this.startGroupCall(video);
                 else this.startCall(video);
@@ -1136,6 +1334,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     private copyGeneration = 0;
     private copyNoticeTimer?: number;
     public applyFormat(format: ComposerFormat, textarea = this.messageDraft?.nativeElement): void {
+        this.formatPickerOpen = false;
         if (!textarea || !this.selectedConversation || !this.socketReady) return;
         const result = applyComposerFormat(this.draft, this.draftMentions, textarea.selectionStart, textarea.selectionEnd, format, this.draftFormatted);
         if (!result || result.body.length > 4096) {
@@ -1216,20 +1415,48 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     @ViewChild('emojiPickerWrap') private emojiPickerWrap?: ElementRef<HTMLElement>;
+    @ViewChild('formatPickerWrap') private formatPickerWrap?: ElementRef<HTMLElement>;
     @ViewChild('giphyPickerWrap') private giphyPickerWrap?: ElementRef<HTMLElement>;
     @ViewChild('groupManagerTrigger') private groupManagerTrigger?: ElementRef<HTMLButtonElement>;
     @ViewChild('groupManagerPanel') private groupManagerPanel?: ElementRef<HTMLElement>;
     @ViewChild('groupPresenceTrigger') private groupPresenceTrigger?: ElementRef<HTMLButtonElement>;
     @ViewChild('groupPresencePanel') private groupPresencePanel?: ElementRef<HTMLElement>;
 
+    @HostListener('document:keydown.escape')
+    public dismissPickers(): void {
+        if (this.contactOpen) {
+            this.contactOpen = false;
+            this.contactTrigger?.nativeElement.focus();
+        }
+        if (this.formatPickerOpen || this.emojiPickerOpen) this.messageDraft?.nativeElement.focus();
+        if (this.showGroupPresence) this.toggleGroupPresence();
+        if (this.showGroupManager && this.groupSelected) this.toggleGroupManager();
+        this.formatPickerOpen = this.emojiPickerOpen = false;
+        this.mentionSuggestions = [];
+        if (this.giphyPickerOpen) this.closeGiphyPicker();
+    }
+
+    @ViewChild('contactTrigger') private contactTrigger?: ElementRef<HTMLButtonElement>;
+    @ViewChild('contactDetails') private contactDetails?: ElementRef<HTMLElement>;
+
+    @HostListener('document:focusin', ['$event'])
     @HostListener('document:click', ['$event'])
-    public dismissTransientPanelsOnOutsideClick(event: MouseEvent): void {
+    public dismissTransientPanelsOnOutsideClick(event: MouseEvent | FocusEvent): void {
         const path = event.composedPath();
         const includes = (ref?: ElementRef<HTMLElement>) => !!ref && path.includes(ref.nativeElement);
+        if (includes(this.confirmationDialog)) return;
+        if (event.type === 'click' && !includes(this.contactTrigger) && !includes(this.contactDetails)) this.contactOpen = false;
+        if (event.type === 'click' && includes(this.messageDraft)) this.mentionSuggestions = [];
+        if (!includes(this.messageDraft) && !path.some(element => element instanceof HTMLElement && element.matches('#mention-picker, .mention-trigger'))) {
+            this.mentionSuggestions = [];
+        }
         if (!includes(this.emojiPickerWrap)) this.emojiPickerOpen = false;
+        if (!includes(this.formatPickerWrap)) this.formatPickerOpen = false;
         if (this.giphyPickerOpen && !includes(this.giphyPickerWrap)) this.closeGiphyPicker(false);
-        if (this.showGroupManager && !includes(this.groupManagerPanel) && !includes(this.groupManagerTrigger)) this.showGroupManager = false;
-        if (this.showGroupPresence && !includes(this.groupPresencePanel) && !includes(this.groupPresenceTrigger)) this.showGroupPresence = false;
+        if (event.type === 'focusin') return;
+        if (this.showGroupManager && !includes(this.groupManagerPanel) && !includes(this.groupManagerTrigger) && !includes(this.groupPresencePanel)) this.showGroupManager = false;
+        if (this.showGroupPresence && !includes(this.groupPresencePanel) && !includes(this.groupPresenceTrigger) &&
+            !(this.membersOpener && path.includes(this.membersOpener))) this.showGroupPresence = false;
     }
 
     public closeGiphyPicker(restoreFocus = true): void {
@@ -1351,6 +1578,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public onDraftInput(event: Event): void {
+        if (this.messageDraft && event.target !== this.messageDraft.nativeElement) return;
         const pending = this.pendingDraftEdit;
         this.pendingDraftEdit = undefined;
         if (!(event.target instanceof HTMLTextAreaElement)) return;
@@ -1451,6 +1679,14 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public handleMentionKeydown(event: KeyboardEvent): void {
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && !event.isComposing && !this.draftComposing) {
+            const key = event.key.toLowerCase();
+            if (key === 'b' || key === 'i') {
+                event.preventDefault();
+                this.applyFormat(key === 'b' ? 'bold' : 'italic');
+                return;
+            }
+        }
         if (!this.mentionSuggestions.length) return;
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             event.preventDefault();
@@ -1498,17 +1734,26 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     public mentionOptionID(index: number): string { return `mention-option-${index}`; }
 
-    private updateMentionSuggestions(): void {
+    protected toggleMentions(): void {
+        if (this.mentionSuggestions.length) {
+            this.mentionSuggestions = [];
+            return;
+        }
+        this.messageDraft?.nativeElement.focus();
+        this.updateMentionSuggestions(true);
+    }
+
+    private updateMentionSuggestions(explicit = false): void {
         const textarea = this.messageDraft?.nativeElement;
         const cursor = textarea?.selectionStart ?? this.draft.length;
         const before = this.draft.slice(0, cursor);
         const match = /(?:^|\s)@([\p{L}\p{N}_-]{0,32})$/u.exec(before);
-        if (!match || !this.selectedConversation || !this.profile?.id || this.draftMentions.length >= 16) {
+        if ((!match && !explicit) || !this.selectedConversation || !this.profile?.id || this.draftMentions.length >= 16) {
             this.mentionSuggestions = []; this.mentionQueryStart = -1; return;
         }
-        const query = match[1].toLocaleLowerCase();
-        this.mentionQueryStart = cursor - query.length - 1;
-        this.mentionQueryEnd = cursor;
+        const query = match?.[1].toLocaleLowerCase() ?? '';
+        this.mentionQueryStart = match ? cursor - query.length - 1 : cursor;
+        this.mentionQueryEnd = explicit ? textarea?.selectionEnd ?? cursor : cursor;
         const members = this.selectedConversation.kind === 'group'
             ? this.selectedConversation.members.filter(member => member.userId !== this.profile?.id).map(member => ({userId: member.userId, displayName: member.displayName}))
             : [{userId: this.selectedConversation.otherUserId, displayName: this.selectedConversation.otherDisplayName}].filter(member => member.userId !== this.profile?.id);
@@ -1579,6 +1824,10 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.searchComposing = undefined;
         this.searchQuery = value;
         this.searchUsers();
+    }
+
+    public isContact(id: string): boolean {
+        return !!this.organization?.contacts().some(person => person.id === id);
     }
 
     public searchPersonLabel(user: UserSearchResult): string {
@@ -1673,8 +1922,14 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (this.groupLoading) return;
         const name = this.groupName.trim();
         if (!name) { this.groupError = 'Enter a group name.'; return; }
+        const eligible = new Set(this.availableContacts.map(person => person.id));
+        if (this.initialMembers.size > 15 || [...this.initialMembers].some(id => !eligible.has(id))) {
+            this.initialMembers.clear();
+            this.groupError = 'Contacts changed. Review your selection and try again.';
+            return;
+        }
         this.navigationIntentVersion++;
-        this.runGroupMutation(this.conversationService.createGroup(name, []), group => {
+        this.runGroupMutation(this.conversationService.createGroup(name, [...this.initialMembers]), group => {
             if (!this.upsertGroup(group)) return;
             this.groupName = '';
             this.isCreatingGroup = false;
@@ -1689,8 +1944,10 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     public openGroupCreation(): void {
         if (this.groupLoading) return;
-        this.changeSection('chats');
+        this.startSheet?.nativeElement.close();
+        this.initialMembers.clear();
         this.closeConversation();
+        this.changeSection('chats');
         this.navigationIntentVersion++;
         this.groupName = '';
         this.groupError = '';
@@ -1700,6 +1957,7 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     public cancelGroupCreation(): void {
         if (this.groupLoading) return;
+        this.initialMembers.clear();
         this.navigationIntentVersion++;
         this.groupName = '';
         this.groupError = '';
@@ -1709,19 +1967,32 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     public toggleGroupManager(): void {
         this.showGroupManager = !this.showGroupManager;
+        if (!this.showGroupManager) this.groupManagerTrigger?.nativeElement.focus();
         if (this.showGroupManager) {
             this.showGroupPresence = false;
             if (this.selectedConversation?.kind === 'group') this.groupName = this.selectedConversation.name;
         }
     }
 
-    public toggleGroupPresence(): void {
+    private membersOpener?: HTMLButtonElement;
+
+    public directForMember(member: GroupMember): Conversation | undefined {
+        if (!this.currentRole() || member.userId === this.profile?.id) return;
+        return this.conversations.getValue().find(chat => chat.kind === 'direct' && chat.otherUserId === member.userId);
+    }
+
+    public toggleGroupPresence(opener?: HTMLButtonElement): void {
         if (this.selectedConversation?.kind !== 'group' || this.selectedConversation.accessNeedsVerification) {
             this.showGroupPresence = false;
             return;
         }
         this.showGroupPresence = !this.showGroupPresence;
+        if (!this.showGroupPresence) this.membersOpener?.focus();
         if (this.showGroupPresence) {
+            this.membersOpener = opener;
+            queueMicrotask(() => {
+                if (this.showGroupPresence) this.groupPresencePanel?.nativeElement.querySelector('button')?.focus();
+            });
             this.showGroupManager = false;
             this.requestGroupPresenceRefresh();
         }
@@ -1790,10 +2061,29 @@ export class HomeComponent implements OnInit, OnDestroy {
         const name = this.groupName.trim();
         if (group?.kind === 'group' && name) this.mutateGroup(this.conversationService.renameGroup(group.id, name));
     }
+    private confirmGroupChange(title: string, label: string, run: (id: string) => void,
+        target: 'leave' | 'delete' | {id: string; action: GroupMemberActionID}): void {
+        const group = this.groupSelected;
+        const actor = this.profile?.id;
+        const revision = group?.membershipRevision;
+        const permitted = () => {
+            const current = this.groupSelected;
+            if (!actor || this.profile?.id !== actor || !current || current.id !== group?.id ||
+                current.membershipRevision !== revision || current.accessNeedsVerification || this.groupLoading || !this.currentRole()) return false;
+            if (typeof target === 'string') return target === 'leave' || this.canDeleteGroup();
+            const member = current.members.find(item => item.userId === target.id);
+            return !!member && this.groupMemberActions(member).some(item => item.id === target.action);
+        };
+        if (!group || !permitted()) return;
+        const member = typeof target === 'string' ? undefined : group.members.find(item => item.userId === target.id);
+        this.ask(title, member ? `${member.displayName} · ${group.name}` : group.name, label, () => {
+            if (permitted()) run(group.id);
+        });
+    }
+
     public removeGroupMember(userID: string): void {
-        if (this.groupLoading) return;
-        const group = this.selectedConversation;
-        if (group?.kind === 'group' && window.confirm('Remove this member?')) this.mutateGroup(this.conversationService.removeGroupMember(group.id, userID));
+        this.confirmGroupChange('Remove this member?', 'Remove member', id =>
+            this.mutateGroup(this.conversationService.removeGroupMember(id, userID)), {id: userID, action: 'remove-member'});
     }
     public changeMemberRole(userID: string, role: GroupRole): void {
         if (this.groupLoading) return;
@@ -1801,30 +2091,75 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (group?.kind === 'group') this.mutateGroup(this.conversationService.changeGroupRole(group.id, userID, role));
     }
     public transferOwnership(userID: string): void {
-        if (this.groupLoading) return;
-        const group = this.selectedConversation;
-        if (group?.kind === 'group' && window.confirm('Transfer ownership?')) this.mutateGroup(this.conversationService.transferGroupOwnership(group.id, userID));
+        this.confirmGroupChange('Transfer ownership?', 'Transfer ownership', id =>
+            this.mutateGroup(this.conversationService.transferGroupOwnership(id, userID)), {id: userID, action: 'transfer-owner'});
     }
     public leaveGroup(): void {
-        if (this.groupLoading) return;
-        const group = this.selectedConversation;
-        if (group?.kind === 'group' && window.confirm('Leave this group?')) {
-            this.runGroupDeparture(group.id, this.conversationService.leaveGroup(group.id));
-        }
+        this.confirmGroupChange('Leave this group?', 'Leave group', id => this.runGroupDeparture(id, this.conversationService.leaveGroup(id)), 'leave');
     }
     public deleteGroup(): void {
-        if (this.groupLoading) return;
-        const group = this.selectedConversation;
-        if (group?.kind === 'group' && window.confirm('Delete this group for all members?')) {
-            this.runGroupDeparture(group.id, this.conversationService.deleteGroup(group.id));
-        }
+        this.confirmGroupChange('Delete this group for all members?', 'Delete group', id => this.runGroupDeparture(id, this.conversationService.deleteGroup(id)), 'delete');
     }
 
     public selectConversation(conversation: Conversation, preserveCallSurface = false): void {
+        this.startSheet?.nativeElement.close();
+        this.initialMembers.clear();
         if (!preserveCallSurface) this.cancelPushNavigation();
         this.changeSection('chats', true);
         this.navigationIntentVersion++;
         this.selectConversationInternal(conversation, preserveCallSurface);
+    }
+
+    private draftRecipient(chat: Conversation): string | undefined {
+        if (chat.kind !== 'group') return `direct:${chat.otherUserId}`;
+        if (chat.accessNeedsVerification || this.outgoingGroupNeedsVerification(chat.id) || this.clearedGroupProjections.has(chat.id)) return;
+        const self = chat.members.find(member => member.userId === this.profile?.id);
+        return self ? `group:${self.joinedAt}:${self.visibleFromSequence}` : undefined;
+    }
+
+    private switchDraft(next?: Conversation, discard = false): void {
+        const previous = this.selectedConversation;
+        const account = this.profile?.id;
+        const recipient = previous && this.draftRecipient(previous);
+        const target = next && this.draftRecipient(next);
+        if (!discard && previous && next && previous.id === next.id && target && target === recipient) return;
+        this.cancelDraftComposition();
+        if (!discard && previous && account && recipient && this.draft) {
+            this.parkedDrafts.set(previous.id, {
+                account, recipient, body: this.draft, formatted: this.draftFormatted,
+                mentions: this.draftMentions.map(mention => ({...mention})),
+            });
+        }
+        const stored = next && this.parkedDrafts.get(next.id);
+        if (next) this.parkedDrafts.delete(next.id);
+        const restored = stored && stored.account === account && stored.recipient === target ? stored : undefined;
+        this.draft = this.draftSnapshot = restored?.body ?? '';
+        this.draftFormatted = restored?.formatted ?? false;
+        this.draftMentions.splice(0, this.draftMentions.length, ...restored?.mentions ?? []);
+        this.mentionQueryStart = -1;
+        this.mentionSuggestions = [];
+        this.formatPickerOpen = this.emojiPickerOpen = false;
+        this.composerGeneration++;
+        if (this.messageDraft) this.messageDraft.nativeElement.value = '';
+    }
+
+    private clearSessionDrafts(): void {
+        this.parkedDrafts.clear();
+        this.discardComposer();
+    }
+
+    private discardComposer(): void {
+        this.switchDraft(undefined, true);
+        this.clearReplies();
+        this.giphyPickerOpen = false;
+        this.clearGiphyPicker();
+    }
+
+    private filterDraftMentions(conversation: Conversation): void {
+        const eligible = new Set(conversation.kind === 'group'
+            ? conversation.members.map(member => member.userId) : [conversation.otherUserId]);
+        this.draftMentions.splice(0, this.draftMentions.length, ...this.draftMentions.filter(mention =>
+            mention.userId !== this.profile?.id && eligible.has(mention.userId)));
     }
 
     private selectConversationInternal(conversation: Conversation, preserveCallSurface: boolean, acknowledgeMisses = true): void {
@@ -1832,7 +2167,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.receipts?.select(authorized ? conversation.id : undefined, () => this.messages);
         this.changes?.select(authorized ? conversation.id : undefined, authorized);
         this.resetTimeline(conversation.unreadCount);
-        if (this.selectedConversation?.id !== conversation.id) this.cancelDraftComposition();
+        this.switchDraft(conversation);
         this.groupCall?.cancelDeferredIntentForConversation(conversation.id);
         this.stopTyping();
         this.clearRemoteTypingState();
@@ -1840,7 +2175,6 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (!preserveCallSurface && this.groupCall?.isOngoing) this.minimizeGroupCall();
         const selectedConversation = {...conversation};
         if (this.selectedConversation?.id !== selectedConversation.id) { this.giphyPickerOpen = false; this.clearGiphyPicker(); this.clearReplies(); this.showGroupPresence = false; }
-        if (this.selectedConversation?.id !== selectedConversation.id) this.draftMentions.splice(0);
         this.mentionSuggestions = [];
         this.isCreatingGroup = false;
         if (selectedConversation.kind === 'group') this.groupName = selectedConversation.name;
@@ -1854,10 +2188,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.historyLoadError = false;
         this.historyPullRefreshing = false;
         this.historyPullError = false;
-        const eligibleMentionIDs = new Set(selectedConversation.kind === 'group'
-            ? selectedConversation.members.filter(member => member.userId !== this.profile?.id).map(member => member.userId)
-            : [selectedConversation.otherUserId].filter(userID => userID !== this.profile?.id));
-        this.draftMentions.splice(0, this.draftMentions.length, ...this.draftMentions.filter(mention => eligibleMentionIDs.has(mention.userId)));
+        this.filterDraftMentions(selectedConversation);
         this.showDepartedGroupStatus = false;
         if (selectedConversation.kind === 'group' && selectedConversation.accessNeedsVerification) {
             this.clearReplies();
@@ -1880,11 +2211,11 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (this.connectionState === 'recovering' && !this.recoveryWaitingForConversationSnapshot) this.reconcileSelectedConversation();
     }
 
-    public closeConversation(trackNavigationIntent = true): void {
+    public closeConversation(trackNavigationIntent = true, discardDraft = false): void {
         this.receipts?.select();
         this.changes?.select();
         this.resetTimeline(0);
-        this.cancelDraftComposition();
+        this.switchDraft(undefined, discardDraft);
         if (this.groupCall?.isOngoing) this.minimizeGroupCall();
         if (this.isOngoingCall()) this.minimizeCall();
         this.clearReplies();
@@ -1945,6 +2276,7 @@ export class HomeComponent implements OnInit, OnDestroy {
             return;
         }
         const clientMessageId = createRandomID();
+        this.filterDraftMentions(conversation);
         const trimOffset = /^\s*/u.exec(originalDraft)?.[0].length || 0;
         const mentions = this.draftMentions.filter(mention => mention.start >= trimOffset && mention.end <= trimOffset + body.length).map(mention => ({...mention, start: mention.start - trimOffset, end: mention.end - trimOffset}));
         if (this.replyTarget && !this.canActOnMessage(this.replyTarget)) {
@@ -2177,10 +2509,11 @@ export class HomeComponent implements OnInit, OnDestroy {
             this.messages = [...this.messages, message];
         }
         this.loadReplyQuotes();
-        const incomingDuringCall = event.type === 'message.created' && !this.isOwnMessage(message) && this.threadHidden;
+        const incoming = event.type === 'message.created' && !this.isOwnMessage(message);
+        const unread = incoming && this.threadHidden && !alreadyDisplayed && message.sequence > (this.ownReadSequences.get(message.conversationId) ?? 0);
         this.receipts?.applied([message], this.profile?.id);
-        if (event.type === 'message.created' && !this.isOwnMessage(message) && !incomingDuringCall) this.markSelectedConversationRead();
-        this.updateConversationActivity(message.createdAt, incomingDuringCall);
+        if (incoming) this.markSelectedConversationRead();
+        this.updateConversationActivity(message.createdAt, unread);
         this.changeDetector.markForCheck();
         if (!this.awayFromLatest) this.scrollToLatest();
     }
@@ -2491,7 +2824,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                 if (this.selectedConversation) {
                     const selected = projectedConversations.find(item => item.id === this.selectedConversation?.id);
                     if (selected) this.selectedConversation = selected;
-                    else this.closeConversation();
+                    else this.closeConversation(true, true);
                 }
                 if (completesStartup) this.completeInitialConversationLoad(projectedConversations);
                 if (generation === this.conversationRefreshGeneration) this.completeRecoveryAfterConversationLoad();
@@ -2552,7 +2885,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         } else {
             this.peerReadSequences.set(request.conversationID, Math.max(this.peerReadSequences.get(request.conversationID) ?? 0, event.payload.peer_read_sequence));
         }
-        this.clearSelectedConversationUnreadCount();
+        if (!this.threadHidden) this.clearSelectedConversationUnreadCount();
         this.changeDetector.markForCheck();
         if (!this.awayFromLatest) this.scrollToLatest();
         if (event.payload.has_more) {
@@ -2613,7 +2946,6 @@ export class HomeComponent implements OnInit, OnDestroy {
                         refreshedSelected.membershipRevision !== selected.membershipRevision) this.recheckReceipts(refreshedSelected);
                     this.selectedConversation = refreshedSelected;
                     if (refreshedSelected.kind === 'group' && refreshedSelected.accessNeedsVerification) {
-                        this.clearReplies();
                         this.messages = [];
                         this.historyCursor = undefined;
                         this.showGroupManager = false;
@@ -2632,7 +2964,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                         this.typingConversationID = undefined;
                         window.clearTimeout(this.remoteTypingTimeout);
                     }
-                    this.closeConversation();
+                    this.closeConversation(true, true);
                 }
                 if (this.groupMembershipRefreshErrorConversationID && projectedConversations.some(conversation => conversation.id === this.groupMembershipRefreshErrorConversationID && !(conversation.kind === 'group' && conversation.accessNeedsVerification))) {
                     this.groupMembershipRefreshError = '';
@@ -2939,6 +3271,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     private clearGroupProjectionLocally(groupID: string): void {
+        this.parkedDrafts.delete(groupID);
         if (this.selectedConversation?.id === groupID) {
             this.receipts?.select();
             this.changes?.select();
@@ -2962,10 +3295,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (this.selectedConversation?.id === groupID) {
             this.showGroupManager = false;
             this.stopTyping();
-            this.draft = '';
-            this.draftSnapshot = '';
-            this.draftFormatted = false;
-            this.closeConversation(false);
+            this.closeConversation(false, true);
             this.groupError = '';
         }
         this.changeDetector.markForCheck();
@@ -2994,6 +3324,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     private handleGroupAccessOutcome(outcome: HomeGroupAccessOutcome): void {
         switch (outcome.type) {
             case 'quarantined':
+                this.parkedDrafts.delete(outcome.groupID);
                 if (!this.staleGroupIDs.has(outcome.groupID) && this.currentGroupProjection(outcome.groupID)) this.clearGroupProjectionLocally(outcome.groupID);
                 else this.organization?.invalidate();
                 if (outcome.selected) this.showDepartedGroupStatus = true;
@@ -3042,6 +3373,7 @@ export class HomeComponent implements OnInit, OnDestroy {
             case 'removed':
                 // A direct chat can become known while the speculative group lookup is in flight.
                 if (this.isKnownDirectConversation(outcome.groupID)) return;
+                this.parkedDrafts.delete(outcome.groupID);
                 this.discardOutgoingMessagesFor(outcome.groupID);
                 this.staleGroupIDs.delete(outcome.groupID);
                 const removedCallMatches = this.groupCall?.state.room?.conversation_id === outcome.groupID || this.groupCall?.canRejoin?.(outcome.groupID) === true;
@@ -3336,7 +3668,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     private markSelectedConversationRead(): boolean {
-        if (!this.socketReady || !this.selectedConversation || this.messages.length === 0) return false;
+        if (!this.socketReady || !this.selectedConversation || this.messages.length === 0 || this.threadHidden) return false;
         if (this.selectedConversation.kind === 'group' && this.selectedConversation.accessNeedsVerification) return false;
         const sequence = Math.max(...this.messages.map(message => message.sequence));
         if (sequence < 1) return false;

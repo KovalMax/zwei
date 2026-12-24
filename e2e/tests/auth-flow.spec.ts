@@ -1,3 +1,4 @@
+import {showAccount, checkAccountLayout, workspaceProfile, signOutWorkspace, visitProfileRoute} from './workspace-actions';
 import {expect, Page, test} from '@playwright/test';
 import {restoreSession, fixtureToken} from './session-helpers';
 
@@ -167,8 +168,7 @@ async function register(page: Page, email: string, nickname = 'Test User', baseU
 }
 
 async function openProfile(page: Page): Promise<void> {
-  await page.getByRole('button', {name: 'Account menu'}).click();
-  await page.getByRole('menuitem', {name: 'Profile', exact: true}).click();
+  await showAccount(page);
 }
 
 async function login(page: Page, email: string, value = password): Promise<void> {
@@ -197,6 +197,7 @@ test('push registration survives v3 tab restoration and account-scoped disable r
     const first = await context.newPage();
     await register(first, uniqueEmail('push-tabs'), 'Push tabs', base);
     await openProfile(first);
+    await first.getByRole('button', {name: 'Alerts', exact: true}).click();
     await first.getByRole('radio', {name: /Notifications and sounds/}).click();
     const checkbox = (page: Page) => page.getByRole('checkbox', {name: 'Enable push notifications on this browser'});
     await expect(checkbox(first)).toHaveJSProperty('indeterminate', true);
@@ -206,6 +207,7 @@ test('push registration survives v3 tab restoration and account-scoped disable r
     const secondVerification = second.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/push-subscription/verify' && response.request().method() === 'POST');
     await restoreSession(second, () => second.goto(`${base}/profile`), 'profile', await first.evaluate(() => localStorage.getItem('zwei.auth.v3.session:https://auth.localhost')));
     const verification = await secondVerification;
+    await second.getByRole('button', {name: 'Alerts', exact: true}).click();
     expect(verification.status()).toBe(200);
     expect((await verification.json() as {matches: boolean}).matches).toBe(true);
     await expect(checkbox(second)).toBeChecked();
@@ -233,6 +235,7 @@ test('profile push setup state stays contained across themes and target viewport
   });
   expect(preference.ok()).toBeTruthy();
   await restoreSession(page, () => page.goto('/profile'), 'profile');
+  await page.getByRole('button', {name: 'Alerts', exact: true}).click();
   await expect(page.getByRole('heading', {name: 'Profile'})).toBeVisible();
   await expect(page.getByRole('heading', {name: 'This browser'})).toBeVisible();
   await expect(page.getByRole('status').filter({hasText: /Web Push is not supported|Notifications are blocked|Enable browser notifications|not currently registered|could not be confirmed|Push notifications are enabled/})).toHaveCount(1);
@@ -355,6 +358,7 @@ test('profile push permission states preserve account preference and stay contai
         await page.route('**/api/auth/push-subscription/verify', route => route.fulfill({status: 200, json: {matches: state === 'enabled'}}));
       }
       await restoreSession(page, () => page.goto(`${chatBase}/profile`), 'profile');
+      await page.getByRole('button', {name: 'Alerts', exact: true}).click();
       await expect(page.getByRole('heading', {name: 'This browser'})).toBeVisible();
       const pushCheckbox = page.getByRole('checkbox', {name: 'Enable push notifications on this browser'});
 
@@ -413,7 +417,7 @@ test('profile push permission states preserve account preference and stay contai
           const layout = await page.evaluate(() => {
             const card = document.querySelector<HTMLElement>('.profile-card');
             const pushState = document.querySelector<HTMLElement>('[aria-labelledby="push-settings-title"]');
-            const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('.profile-card button'));
+            const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('.profile-card button')).filter(button => button.checkVisibility());
             const rects = buttons.map(button => button.getBoundingClientRect());
             const cardRect = card?.getBoundingClientRect();
             const cta = pushState?.querySelector<HTMLInputElement>('input[type="checkbox"]');
@@ -426,18 +430,10 @@ test('profile push permission states preserve account preference and stay contai
               const rect = element.getBoundingClientRect();
               return rect.width > 0 && rect.height > 0 && rect.left >= pushRect.left && rect.right <= pushRect.right && rect.top >= pushRect.top && rect.bottom <= pushRect.bottom && element.scrollWidth <= element.clientWidth;
             };
-            const mediaRow = document.querySelector<HTMLElement>('.media-disclosure-row');
-            const infoButton = document.querySelector<HTMLButtonElement>('.media-info-button');
-            const mediaCopy = mediaRow?.querySelector('p');
-            const infoRect = infoButton?.getBoundingClientRect();
-            const copyRect = mediaCopy?.getBoundingClientRect();
             return {
               noHorizontalOverflow: document.documentElement.scrollWidth <= window.innerWidth,
               cardContained: Boolean(cardRect && cardRect.left >= 0 && cardRect.right <= window.innerWidth),
               stateContained: Boolean(cardRect && pushState && pushState.getBoundingClientRect().left >= cardRect.left && pushState.getBoundingClientRect().right <= cardRect.right),
-              mediaRowContained: Boolean(cardRect && mediaRow && mediaRow.getBoundingClientRect().left >= cardRect.left && mediaRow.getBoundingClientRect().right <= cardRect.right),
-              mediaInfoContained: Boolean(cardRect && infoButton && infoButton.getBoundingClientRect().left >= cardRect.left && infoButton.getBoundingClientRect().right <= cardRect.right),
-              mediaCopyAndInfoDoNotOverlap: Boolean(infoRect && copyRect && (copyRect.right <= infoRect.left || infoRect.right <= copyRect.left || copyRect.bottom <= infoRect.top || infoRect.bottom <= copyRect.top)),
               pushLabelContained: containedInPush(pushLabel),
               pushStatusContained: containedInPush(pushStatus),
               buttonsContained: rects.every(rect => Boolean(cardRect && rect.left >= cardRect.left && rect.right <= cardRect.right)),
@@ -449,17 +445,12 @@ test('profile push permission states preserve account preference and stay contai
             noHorizontalOverflow: true,
             cardContained: true,
             stateContained: true,
-            mediaRowContained: true,
-            mediaInfoContained: true,
-            mediaCopyAndInfoDoNotOverlap: true,
             pushLabelContained: true,
             pushStatusContained: true,
             buttonsContained: true,
             buttonsDoNotOverlap: true,
             checkboxContained: true,
           });
-          expect(await renderedTextContrast(page, '[aria-labelledby="media-settings-title"] .media-preference'), `${state} ${theme} inline-media label contrast at ${viewport.width}x${viewport.height}`).toBeGreaterThanOrEqual(4.5);
-          expect(await renderedTextContrast(page, '.media-disclosure-row p'), `${state} ${theme} inline-media disclosure copy contrast at ${viewport.width}x${viewport.height}`).toBeGreaterThanOrEqual(4.5);
           expect(await renderedTextContrast(page, '[aria-labelledby="push-settings-title"] label'), `${state} ${theme} push checkbox label contrast at ${viewport.width}x${viewport.height}`).toBeGreaterThanOrEqual(4.5);
           expect(await renderedTextContrast(page, '[aria-labelledby="push-settings-title"] [role="status"]'), `${state} ${theme} push status contrast at ${viewport.width}x${viewport.height}`).toBeGreaterThanOrEqual(4.5);
           if (state === 'unverified') {
@@ -492,6 +483,8 @@ test('profile push permission states preserve account preference and stay contai
               const disable = page.getByRole('button', {name: 'Disable push for this account'});
               await page.keyboard.press('Tab');
               await expect(disable).toBeFocused();
+              await disable.evaluate(button => button.scrollIntoView({block: 'center', behavior: 'instant'}));
+              await expect(disable).toBeInViewport({ratio: 1});
               expect(await disable.evaluate(element => element.matches(':focus-visible'))).toBe(true);
               await expect(disable).toHaveCSS('outline-style', 'solid');
               await expect(disable).toHaveCSS('outline-width', '3px');
@@ -506,12 +499,26 @@ test('profile push permission states preserve account preference and stay contai
             }
           }
           await page.screenshot({path: testInfo.outputPath(`profile-push-${state}-${theme}-${viewport.width}x${viewport.height}-focus.png`), fullPage: true});
+          await page.getByRole('button', {name: 'Account', exact: true}).click();
+          await expect(pushCheckbox).toHaveCount(0);
+          const mediaLayout = await page.locator('.profile-card').evaluate(card => {
+            const bounds = card.getBoundingClientRect();
+            const row = card.querySelector('.media-disclosure-row')!.getBoundingClientRect();
+            const info = card.querySelector('.media-info-button')!.getBoundingClientRect();
+            const copy = card.querySelector('.media-disclosure-row p')!.getBoundingClientRect();
+            const buttons = Array.from(card.querySelectorAll('button')).filter(button => button.checkVisibility())
+              .map(button => button.getBoundingClientRect());
+            return row.left >= bounds.left && row.right <= bounds.right && copy.right <= info.left &&
+              buttons.every((rect, i) => rect.left >= bounds.left && rect.right <= bounds.right &&
+                buttons.slice(i + 1).every(other => rect.right <= other.left || rect.left >= other.right || rect.bottom <= other.top || rect.top >= other.bottom));
+          });
+          expect(mediaLayout, `${theme}/${viewport.width} Account controls fit without overlap`).toBe(true);
+          expect(await renderedTextContrast(page, '[aria-labelledby="media-settings-title"] .media-preference'), `${state} ${theme} inline-media label contrast at ${viewport.width}x${viewport.height}`).toBeGreaterThanOrEqual(4.5);
+          expect(await renderedTextContrast(page, '.media-disclosure-row p'), `${state} ${theme} inline-media disclosure copy contrast at ${viewport.width}x${viewport.height}`).toBeGreaterThanOrEqual(4.5);
           const infoButton = page.getByRole('button', {name: 'GIPHY loading privacy details'});
           const checkbox = page.getByRole('checkbox', {name: 'Automatically load approved GIPHY images and GIFs'});
           await expect(checkbox).not.toBeChecked();
-          await page.getByRole('radio', {name: /Notifications and sounds/}).focus();
-          if (state !== 'denied') await page.keyboard.press('Tab');
-          if (state === 'unverified') await page.keyboard.press('Tab');
+          await page.getByRole('button', {name: 'Mist', exact: true}).focus();
           await page.keyboard.press('Tab');
           await expect(infoButton).toBeFocused();
           await expect(infoButton).toHaveCSS('outline-style', 'solid');
@@ -532,20 +539,27 @@ test('profile push permission states preserve account preference and stay contai
           expect(tooltipRect.x + tooltipRect.width, `${theme} tooltip right at ${viewport.width}x${viewport.height}`).toBeLessThanOrEqual(viewport.width);
           expect(tooltipRect.y, `${theme} tooltip top at ${viewport.width}x${viewport.height}`).toBeGreaterThanOrEqual(0);
           expect(tooltipRect.y + tooltipRect.height, `${theme} tooltip bottom at ${viewport.width}x${viewport.height}`).toBeLessThanOrEqual(viewport.height);
-          const pushActionRect = await pushCheckbox.boundingBox();
+          await expect(pushCheckbox).toHaveCount(0);
           const mediaCheckboxRect = await checkbox.boundingBox();
-          if (pushActionRect && mediaCheckboxRect) {
+          expect(mediaCheckboxRect).not.toBeNull();
+          if (mediaCheckboxRect) {
             const overlaps = (rect: {x: number; y: number; width: number; height: number}) =>
               tooltipRect.x < rect.x + rect.width && tooltipRect.x + tooltipRect.width > rect.x &&
               tooltipRect.y < rect.y + rect.height && tooltipRect.y + tooltipRect.height > rect.y;
-            expect(overlaps(pushActionRect), `${theme} tooltip does not cover the browser push action at ${viewport.width}x${viewport.height}`).toBe(false);
             expect(overlaps(mediaCheckboxRect), `${theme} tooltip does not cover the media preference at ${viewport.width}x${viewport.height}`).toBe(false);
           }
           await infoButton.hover();
           await expect(tooltip).toBeVisible();
           await infoButton.click();
+          const privacyDialog = page.getByRole('dialog', {name: 'GIPHY loading privacy'});
+          await expect(privacyDialog).toContainText(disclosure);
+          await expect(privacyDialog.getByRole('button', {name: 'Close'})).toBeFocused();
+          await page.keyboard.press('Escape');
+          await expect(privacyDialog).toBeHidden();
           await expect(checkbox).not.toBeChecked();
           await page.screenshot({path: testInfo.outputPath(`profile-push-${state}-${theme}-${viewport.width}x${viewport.height}.png`), fullPage: true});
+          await page.getByRole('button', {name: 'Alerts', exact: true}).click();
+          await expect(pushCheckbox).toBeVisible();
         }
       }
       if (state === 'unverified') {
@@ -596,6 +610,7 @@ test('profile recovers from a browser push service that never responds', async (
       body: JSON.stringify({public_key: 'B'.repeat(87)}),
     }));
     await restoreSession(page, () => page.goto(`${chatBase}/profile`), 'profile');
+    await page.getByRole('button', {name: 'Alerts', exact: true}).click();
     await expect(page.getByRole('heading', {name: 'This browser'})).toBeVisible();
     await page.clock.install();
     const enabling = page.getByRole('checkbox', {name: 'Enable push notifications on this browser'});
@@ -616,98 +631,6 @@ test('profile recovers from a browser push service that never responds', async (
     await context.close();
   }
 });
-
-async function assertAccountMenuContrast(page: Page, theme: 'dark' | 'light'): Promise<void> {
-  const metrics = await page.getByRole('menu').evaluate(async menu => {
-    const panel = menu.closest<HTMLElement>('.mat-mdc-menu-panel') ?? menu;
-    const overlay = panel.closest<HTMLElement>('.cdk-overlay-pane') ?? panel;
-    await Promise.all(overlay.getAnimations({subtree: true}).map(animation => animation.finished.catch(() => undefined)));
-    const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-    const renderedOpacity = (): number => {
-      let opacity = 1;
-      for (let ancestor: HTMLElement | null = panel; ancestor; ancestor = ancestor.parentElement) opacity *= Number(getComputedStyle(ancestor).opacity);
-      return opacity;
-    };
-    const deadline = performance.now() + 2_000;
-    while (renderedOpacity() < .999 && performance.now() < deadline) await frame();
-    if (renderedOpacity() < .999) throw new Error(`Account menu did not settle at full opacity: ${renderedOpacity()}`);
-    await frame();
-    await frame();
-    const surface = panel;
-    const parse = (value: string): [number, number, number, number] => {
-      const channels = value.match(/[\d.]+/g)?.slice(0, 3).map(Number);
-      if (!channels || channels.length !== 3) throw new Error(`Unexpected computed color: ${value}`);
-      const alpha = value.startsWith('rgba(') ? Number(value.match(/[\d.]+/g)?.[3] ?? 1) : 1;
-      return [Number(channels[0]), Number(channels[1]), Number(channels[2]), alpha];
-    };
-    const luminance = (color: [number, number, number, number]) => color.slice(0, 3).map(value => {
-      const channel = value / 255;
-      return channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
-    }).reduce((sum, channel, index) => sum + channel * [.2126, .7152, .0722][index], 0);
-    const background = parse(getComputedStyle(surface).backgroundColor);
-    const items = Array.from(menu.querySelectorAll<HTMLElement>('.mat-mdc-menu-item')).filter(item => item.getBoundingClientRect().height > 0);
-    const identityRows = Array.from(menu.querySelectorAll<HTMLElement>('.account-menu-name, .account-menu-email')).filter(item => item.getBoundingClientRect().height > 0);
-    const composite = (foreground: [number, number, number, number], backdrop: [number, number, number, number]): [number, number, number, number] => {
-      const alpha = foreground[3] + backdrop[3] * (1 - foreground[3]);
-      return [0, 1, 2].map(index => alpha === 0 ? 0 : (foreground[index] * foreground[3] + backdrop[index] * backdrop[3] * (1 - foreground[3])) / alpha).concat(alpha) as [number, number, number, number];
-    };
-    const contrast = (foreground: [number, number, number, number], backdrop: [number, number, number, number]) => {
-      const rendered = composite(foreground, backdrop);
-      const foregroundLuminance = luminance(rendered);
-      const backgroundLuminance = luminance(backdrop);
-      return {renderedForeground: rendered, renderedBackground: backdrop, contrast: (Math.max(foregroundLuminance, backgroundLuminance) + .05) / (Math.min(foregroundLuminance, backgroundLuminance) + .05)};
-    };
-    return {
-      surface: getComputedStyle(surface).backgroundColor,
-      surfaceAlpha: background[3],
-      renderedOpacity: renderedOpacity(),
-      panelClasses: Array.from(surface.classList),
-      items: items.map(item => {
-        const text = item.querySelector<HTMLElement>('.mat-mdc-menu-item-text') ?? item;
-        const foreground = parse(getComputedStyle(text).color);
-        let effectiveOpacity = 1;
-        for (let ancestor: HTMLElement | null = text; ancestor && ancestor !== surface; ancestor = ancestor.parentElement) {
-          effectiveOpacity *= Number(getComputedStyle(ancestor).opacity);
-        }
-        effectiveOpacity *= foreground[3];
-        const effectiveForeground = foreground.slice(0, 3).map((channel, index) => channel * effectiveOpacity + background[index] * (1 - effectiveOpacity)) as [number, number, number];
-        const bgLuminance = luminance(background);
-        const fgLuminance = luminance(effectiveForeground);
-        return {label: item.innerText.trim(), disabled: item.hasAttribute('disabled') || item.getAttribute('aria-disabled') === 'true', color: getComputedStyle(text).color, opacity: effectiveOpacity, effectiveForeground, contrast: (Math.max(bgLuminance, fgLuminance) + .05) / (Math.min(bgLuminance, fgLuminance) + .05)};
-      }),
-      identities: identityRows.map(item => {
-        const text = item.querySelector<HTMLElement>('.mat-mdc-menu-item-text') ?? item;
-        const color = parse(getComputedStyle(text).color);
-        let opacity = 1;
-        for (let ancestor: HTMLElement | null = text; ancestor && ancestor !== surface; ancestor = ancestor.parentElement) opacity *= Number(getComputedStyle(ancestor).opacity);
-        color[3] *= opacity;
-        const itemBackground = parse(getComputedStyle(item).backgroundColor);
-        const renderedBackground = composite(itemBackground, background);
-        const metrics = contrast(color, renderedBackground);
-        return {label: item.innerText.trim(), disabled: item.hasAttribute('disabled') || item.getAttribute('aria-disabled') === 'true', color: getComputedStyle(text).color, opacity, ...metrics};
-      }),
-    };
-  });
-  expect(await page.locator('html').evaluate(element => element.classList.contains('dark-theme'))).toBe(theme === 'dark');
-  expect(metrics.panelClasses).toContain(theme === 'dark' ? 'account-menu-panel-dark' : 'account-menu-panel-light');
-  expect(metrics.surface, `${theme} account-menu surface ${JSON.stringify(metrics.panelClasses)}`).toBe(theme === 'dark' ? 'rgb(38, 53, 70)' : 'rgb(255, 255, 255)');
-  expect(metrics.surface).not.toBe('rgba(0, 0, 0, 0)');
-  expect(metrics.surfaceAlpha, `${theme} account menu surface alpha`).toBe(1);
-  expect(metrics.renderedOpacity, `${theme} account menu opacity after settling`).toBe(1);
-  expect(metrics.items.length).toBeGreaterThan(0);
-  expect(metrics.identities).toHaveLength(2);
-  for (const identity of metrics.identities) {
-    expect(identity.disabled, `${theme} account identity must be disabled: ${JSON.stringify(identity)}`).toBeTruthy();
-    expect(identity.opacity, `${theme} account identity rendered opacity ${JSON.stringify(identity)}`).toBe(1);
-    expect(identity.contrast, `${theme} composited account identity contrast ${JSON.stringify(identity)}`).toBeGreaterThanOrEqual(4.5);
-  }
-  const disabledItems = metrics.items.filter(item => item.disabled);
-  const normalItems = metrics.items.filter(item => !item.disabled);
-  expect(disabledItems.length, `${theme} account menu should expose disabled identity rows`).toBeGreaterThanOrEqual(2);
-  expect(normalItems.length, `${theme} account menu should expose normal actions`).toBeGreaterThan(0);
-  for (const item of metrics.items) expect(item.contrast, `${theme} effective contrast ${JSON.stringify(item)} on ${metrics.surface}`).toBeGreaterThanOrEqual(4.5);
-  for (const item of disabledItems) expect(item.opacity, `${theme} disabled account text must remain fully opaque: ${JSON.stringify(item)}`).toBe(1);
-}
 
 test('serves the browser security headers', async ({request}) => {
   const response = await request.get('/');
@@ -777,7 +700,7 @@ test('shows every registration and login validation state', async ({page}) => {
   await page.goto('/sign-up?invite=1&code=validation-case');
   await expect(page.getByRole('heading', {name: 'Create your account'})).toBeVisible();
   await expectNoVisibleNotchSeam(page, '.auth-form', 'registration fields before validation');
-  await expect(page.getByRole('button', {name: 'Account menu'})).toHaveCount(0);
+  await expect(workspaceProfile(page)).toHaveCount(0);
   await expect(page.locator('zwei-icon').first().locator('svg')).toBeVisible();
   expect(thirdPartyAssetRequests).toEqual([]);
   await expect(page.getByRole('button', {name: 'Create account'})).toBeDisabled();
@@ -1433,9 +1356,29 @@ test('registers, rejects duplicate and invalid login, then exposes profile and s
   const email = uniqueEmail('account');
   await register(page, email, 'Account User');
 
-  await page.getByRole('button', {name: 'Account menu'}).click();
-  await page.getByRole('menuitem', {name: 'Sign out'}).click();
+  let logoutRequests = 0;
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().endsWith('/logout')) logoutRequests++;
+  });
+  await showAccount(page);
+  const trigger = page.locator('.profile-sign-out');
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({width, height: 844});
+    await trigger.click();
+    const dialog = page.getByRole('dialog', {name: 'Sign out all sessions?'});
+    await expect(dialog).toBeInViewport({ratio: 1});
+    await expect(dialog).toContainText('all other devices');
+    await expect(dialog.getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await page.screenshot({path: testInfo.outputPath(`confirm-sign-out-${width}.png`)});
+    if (width === 390) await page.keyboard.press('Escape');
+    else await dialog.getByRole('button', {name: 'Cancel'}).click();
+    await expect(trigger).toBeFocused();
+    expect(logoutRequests).toBe(0);
+    await expect(page.locator('.identity small')).toHaveText(email);
+  }
+  await signOutWorkspace(page);
   await expect(page).toHaveURL(/\/login$/);
+  expect(logoutRequests).toBe(1);
   await page.goto('/sign-up');
   await input(page, 'email').fill(email);
   await input(page, 'firstName').fill('Test');
@@ -1455,10 +1398,11 @@ test('registers, rejects duplicate and invalid login, then exposes profile and s
   await expect(page).toHaveURL(/\/home$/);
   await restoreSession(page, () => page.reload(), 'home');
   await expect(page).toHaveURL(/\/home$/);
-  await expect(page.getByRole('button', {name: 'Account menu'})).toBeVisible();
+  await expect(workspaceProfile(page)).toBeVisible();
   await expect(page.getByRole('heading', {name: 'Choose a conversation'})).toBeVisible();
   await expect(page.getByPlaceholder('Name or email')).toBeVisible();
   await expect(page.getByLabel('Message composer disabled until a conversation is selected')).toBeVisible();
+  await showAccount(page);
   await page.evaluate(() => {
     const target = window as Window & {__installPromptCalls?: number};
     target.__installPromptCalls = 0;
@@ -1467,18 +1411,14 @@ test('registers, rejects duplicate and invalid login, then exposes profile and s
     window.dispatchEvent(event);
   });
 
-  await page.getByRole('button', {name: 'Account menu'}).click();
-  await expect(page.getByRole('menuitem', {name: 'Profile'})).toBeVisible();
-  await expect(page.getByRole('menuitem', {name: 'Refresh app'})).toBeVisible();
-  await expect(page.getByRole('menuitem', {name: 'Install Zwei'})).toBeVisible();
-  await page.getByRole('menuitem', {name: 'Install Zwei'}).click();
+  const install = page.getByRole('button', {name: 'Install Zwei'});
+  await expect(page.getByRole('button', {name: 'Refresh app'})).toBeVisible();
+  await expect(install).toBeVisible();
+  await install.click();
   await expect.poll(() => page.evaluate(() => (window as Window & {__installPromptCalls?: number}).__installPromptCalls)).toBe(1);
-  await page.getByRole('button', {name: 'Account menu'}).click();
-  await expect(page.getByRole('menuitem', {name: 'Install Zwei'})).toHaveCount(0);
-  await expect(page.getByRole('menuitem', {name: 'Sign out'})).toBeVisible();
-  await assertAccountMenuContrast(page, 'dark');
-  await page.screenshot({path: testInfo.outputPath('account-menu-dark.png'), fullPage: false});
-  await page.keyboard.press('Escape');
+  await expect(install).toHaveCount(0);
+  await expect(page.getByRole('button', {name: 'Sign out all sessions'})).toBeVisible();
+  await checkAccountLayout(page, testInfo, 'account-dark');
   await page.evaluate(() => window.dispatchEvent(new Event('offline')));
   const offlineStatus = page.getByText('You’re offline. Zwei will reconnect when your connection returns.');
   await expect(offlineStatus).toBeVisible();
@@ -1491,121 +1431,34 @@ test('registers, rejects duplicate and invalid login, then exposes profile and s
   await page.screenshot({path: testInfo.outputPath('offline-banner-desktop.png'), fullPage: false});
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await expect(offlineStatus).toHaveCount(0);
-  const accountMenuViewports = [
-    {width: 2560, height: 1440},
-    {width: 1440, height: 900},
-    {width: 1024, height: 900},
-    {width: 390, height: 844},
-  ];
-  let accountMenuTheme: 'light' | 'dark' = 'dark';
-  for (const viewport of accountMenuViewports) {
-    await page.setViewportSize(viewport);
-    for (const theme of ['light', 'dark'] as const) {
-      await page.keyboard.press('Escape');
-      await page.getByRole('button', {name: 'Account menu'}).click();
-      if (accountMenuTheme !== theme) {
-        await page.getByRole('menuitem', {name: `Switch to ${theme} theme`}).click();
-        await page.getByRole('button', {name: 'Account menu'}).click();
-        accountMenuTheme = theme;
-      }
-      await expect(page.getByRole('menuitem', {name: 'Profile'})).toBeVisible();
-      await expect(page.getByRole('menuitem', {name: 'Sign out'})).toBeVisible();
-      await assertAccountMenuContrast(page, theme);
-      const geometry = await page.evaluate(() => {
-        const menu = document.querySelector<HTMLElement>('.cdk-overlay-container .mat-mdc-menu-panel');
-        const trigger = document.querySelector<HTMLElement>('.account-button');
-        if (!menu || !trigger) throw new Error('Open account menu panel or trigger is missing');
-        const rect = menu.getBoundingClientRect();
-        const triggerRect = trigger.getBoundingClientRect();
-        const menuBox = {left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom};
-        return {menu: menuBox, trigger: {left: triggerRect.left, right: triggerRect.right, top: triggerRect.top, bottom: triggerRect.bottom}, viewport: {width: document.documentElement.clientWidth, height: document.documentElement.clientHeight}, positioning: getComputedStyle(menu).position};
-      });
-      expect(geometry.menu.left, `${theme} ${viewport.width} account menu left containment`).toBeGreaterThanOrEqual(0);
-      expect(geometry.menu.top, `${theme} ${viewport.width} account menu top containment`).toBeGreaterThanOrEqual(0);
-      expect(geometry.menu.right, `${theme} ${viewport.width} account menu right containment`).toBeLessThanOrEqual(geometry.viewport.width + 1);
-      expect(geometry.menu.bottom, `${theme} ${viewport.width} account menu bottom containment`).toBeLessThanOrEqual(geometry.viewport.height + 1);
-      expect(geometry.positioning, `${theme} ${viewport.width} Material account menu positioning`).not.toBe('fixed');
-      expect(geometry.menu.left).toBeLessThan(geometry.trigger.right);
-      expect(geometry.menu.right).toBeGreaterThan(geometry.trigger.left);
-      const triggerGap = Math.min(Math.abs(geometry.menu.bottom - geometry.trigger.top), Math.abs(geometry.menu.top - geometry.trigger.bottom));
-      expect(triggerGap, `${theme} ${viewport.width} account menu should remain trigger-anchored: ${JSON.stringify(geometry)}`).toBeLessThanOrEqual(24);
-      await page.screenshot({path: testInfo.outputPath(`account-menu-${theme}-${viewport.width}x${viewport.height}.png`), fullPage: false});
+  // Resize the same live Profile in both directions, without recreating
+  // the account, losing focus or leaving a floating control over the page.
+  const account = await page.locator('.profile-card').elementHandle();
+  for (const theme of ['light', 'dark'] as const) {
+    await page.locator('.theme-choice').filter({hasText: new RegExp(theme, 'i')}).click();
+    await expect(page.locator('html')).toHaveClass(new RegExp(`${theme}-theme`));
+    const refresh = page.getByRole('button', {name: 'Refresh app'});
+    await refresh.focus();
+    for (const width of [390, 1024, 1440, 2560, 761, 760, 390]) {
+      await page.setViewportSize({width, height: width <= 760 ? 844 : 900});
+      await expect(refresh).toBeFocused();
+      expect(await account!.evaluate(card => card.isConnected)).toBe(true);
+      await checkAccountLayout(page, testInfo, `profile-actions-${theme}-${width}`);
     }
-  }
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('button', {name: 'Account menu'})).toBeFocused();
-
-  // Keep the same menu open while resizing: Material remains responsible for
-  // positioning it relative to its trigger and keeping it within the viewport.
-  await page.setViewportSize({width: 390, height: 844});
-  for (const theme of ['dark', 'light'] as const) {
-    const isLight = await page.locator('html').evaluate(element => element.classList.contains('light-theme'));
-    if (isLight !== (theme === 'light')) {
-      await page.getByRole('button', {name: 'Account menu'}).click();
-      await page.getByRole('menuitem', {name: `Switch to ${theme} theme`}).click();
-    }
-    await page.getByRole('button', {name: 'Account menu'}).click();
-    await expect(page.getByRole('menuitem', {name: 'Profile'})).toBeVisible();
-    const mobileMenu = page.locator('.cdk-overlay-container .mat-mdc-menu-panel');
-    const mobileAnchoring = await mobileMenu.evaluate(panel => {
-      const trigger = document.querySelector<HTMLElement>('.account-button');
-      if (!trigger) throw new Error('Account trigger is missing');
-      const rect = panel.getBoundingClientRect();
-      const triggerRect = trigger.getBoundingClientRect();
-      return {position: getComputedStyle(panel).position, menu: {left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom}, trigger: {left: triggerRect.left, right: triggerRect.right, top: triggerRect.top, bottom: triggerRect.bottom}, viewport: {width: innerWidth, height: innerHeight}};
-    });
-    expect(mobileAnchoring.position, `${theme} mobile menu must use Material positioning`).not.toBe('fixed');
-    expect(mobileAnchoring.menu.left).toBeGreaterThanOrEqual(0);
-    expect(mobileAnchoring.menu.right).toBeLessThanOrEqual(mobileAnchoring.viewport.width + 1);
-    expect(mobileAnchoring.menu.top).toBeGreaterThanOrEqual(0);
-    expect(mobileAnchoring.menu.bottom).toBeLessThanOrEqual(mobileAnchoring.viewport.height + 1);
-    const mobileTriggerGap = Math.min(Math.abs(mobileAnchoring.menu.bottom - mobileAnchoring.trigger.top), Math.abs(mobileAnchoring.menu.top - mobileAnchoring.trigger.bottom));
-    expect(mobileTriggerGap, `${theme} mobile menu trigger geometry: ${JSON.stringify(mobileAnchoring)}`).toBeLessThanOrEqual(24);
-
-    await page.setViewportSize({width: 1440, height: 900});
-    await expect.poll(() => mobileMenu.evaluate(panel => getComputedStyle(panel).position)).not.toBe('fixed');
-    const desktopAnchoring = await page.evaluate(() => {
-      const panel = document.querySelector<HTMLElement>('.cdk-overlay-container .mat-mdc-menu-panel');
-      const trigger = document.querySelector<HTMLElement>('.account-button');
-      if (!panel || !trigger) throw new Error('Open menu or account trigger is missing after resize');
-      const menuRect = panel.getBoundingClientRect();
-      const triggerRect = trigger.getBoundingClientRect();
-      return {menu: {left: menuRect.left, right: menuRect.right, top: menuRect.top, bottom: menuRect.bottom}, trigger: {right: triggerRect.right, bottom: triggerRect.bottom}};
-    });
-    expect(desktopAnchoring.menu.right, `${theme} desktop menu should remain trigger-anchored: ${JSON.stringify(desktopAnchoring)}`).toBeGreaterThan(desktopAnchoring.trigger.right - 24);
-    expect(desktopAnchoring.menu.top, `${theme} desktop menu should open below its trigger: ${JSON.stringify(desktopAnchoring)}`).toBeGreaterThanOrEqual(desktopAnchoring.trigger.bottom - 4);
-
-    await page.setViewportSize({width: 390, height: 844});
-    await expect.poll(() => mobileMenu.evaluate(panel => getComputedStyle(panel).position)).not.toBe('fixed');
-    const resizedMobile = await page.evaluate(() => {
-      const panel = document.querySelector<HTMLElement>('.cdk-overlay-container .mat-mdc-menu-panel');
-      const trigger = document.querySelector<HTMLElement>('.account-button');
-      if (!panel || !trigger) throw new Error('Open menu or trigger disappeared while resizing back to mobile');
-      const rect = panel.getBoundingClientRect();
-      const triggerRect = trigger.getBoundingClientRect();
-      return {menu: {left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom}, trigger: {left: triggerRect.left, right: triggerRect.right, top: triggerRect.top, bottom: triggerRect.bottom}, viewport: {width: innerWidth, height: innerHeight}};
-    });
-    expect(resizedMobile.menu.left).toBeGreaterThanOrEqual(0);
-    expect(resizedMobile.menu.right).toBeLessThanOrEqual(resizedMobile.viewport.width + 1);
-    expect(resizedMobile.menu.top).toBeGreaterThanOrEqual(0);
-    expect(resizedMobile.menu.bottom).toBeLessThanOrEqual(resizedMobile.viewport.height + 1);
-    const resizedTriggerGap = Math.min(Math.abs(resizedMobile.menu.bottom - resizedMobile.trigger.top), Math.abs(resizedMobile.menu.top - resizedMobile.trigger.bottom));
-    expect(resizedTriggerGap, `${theme} resized mobile menu trigger geometry: ${JSON.stringify(resizedMobile)}`).toBeLessThanOrEqual(24);
-    await assertAccountMenuContrast(page, theme);
-    await page.screenshot({path: testInfo.outputPath(`account-menu-resized-mobile-${theme}-390x844.png`), fullPage: false});
-    await page.keyboard.press('Escape');
   }
   await page.setViewportSize({width: 1280, height: 720});
-  await page.getByRole('button', {name: 'Account menu'}).click();
-  await page.getByRole('menuitem', {name: 'Profile'}).click();
+  await visitProfileRoute(page);
   await expect(page).toHaveURL(/\/profile$/);
   await expect(page.getByRole('heading', {name: 'Profile'})).toBeVisible();
   await expect(page.locator('.profile-card').getByText(email)).toBeVisible();
+  await expect(page.getByRole('heading', {name: 'Profile & settings'})).toBeVisible();
+  await expect(page.locator('.identity app-avatar')).toHaveCSS('width', '64px');
+  await page.getByRole('button', {name: 'Alerts', exact: true}).click();
   await expect(page.getByRole('radio', {name: /Notifications and sounds/})).toBeVisible();
   await expect(page.getByRole('radio', {name: /Off/})).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByRole('link', {name: 'Back to chats'})).toBeVisible();
   const soundsOnly = page.getByRole('radio', {name: /Sounds only/});
-  await page.getByText('Chat appearance', {exact: true}).click();
+  await page.getByRole('button', {name: 'Account', exact: true}).click();
   for (const color of ['Mint', 'Sky', 'Lilac', 'Sand', 'Stone']) {
     const option = page.getByRole('button', {name: color, exact: true});
     await option.click();
@@ -1616,7 +1469,6 @@ test('registers, rejects duplicate and invalid login, then exposes profile and s
     await expect(page.locator('html')).toHaveAttribute('data-background', style);
     await expect(page.locator('html')).toHaveAttribute('data-bubble', 'Stone');
   }
-  await page.getByText('Chat appearance', {exact: true}).click();
   await page.evaluate(() => {
     const media = navigator.mediaDevices;
     Object.defineProperty(media, 'getUserMedia', {value: () => { throw new Error('Settings must not capture media'); }});
@@ -1624,7 +1476,9 @@ test('registers, rejects duplicate and invalid login, then exposes profile and s
       {kind: 'videoinput', deviceId: 'desk', label: 'Desk camera'},
     ]});
   });
-  await page.locator('app-browser-settings summary').filter({hasText: 'Calls'}).click();
+  await expect(page.getByRole('navigation', {name: 'Workspace'}).getByRole('button', {name: 'Profile'})).toHaveAttribute('aria-current', 'page');
+  await expect(page.locator('.profile-app-actions').getByRole('button', {name: 'Refresh app'})).toBeVisible();
+  await page.locator('.profile-tabs').getByRole('button', {name: 'Calls', exact: true}).click();
   const camera = page.getByRole('combobox', {name: 'Camera'});
   await camera.selectOption('desk');
   await page.evaluate(() => {
@@ -1635,13 +1489,14 @@ test('registers, rejects duplicate and invalid login, then exposes profile and s
   await camera.selectOption('');
   await expect(camera).toHaveValue('');
   await page.screenshot({path: testInfo.outputPath('profile-call-defaults.png')});
+  await page.getByRole('button', {name: 'Alerts', exact: true}).click();
   await soundsOnly.click();
   await expect(soundsOnly).toHaveAttribute('aria-checked', 'true');
   await restoreSession(page, () => page.reload(), 'profile');
-  await page.getByText('Chat appearance', {exact: true}).click();
+  await expect(page.getByRole('button', {name: 'Account', exact: true})).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('button', {name: 'Mist', exact: true})).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('button', {name: 'Stone', exact: true})).toHaveAttribute('aria-pressed', 'true');
-  await page.getByText('Chat appearance', {exact: true}).click();
+  await page.getByRole('button', {name: 'Alerts', exact: true}).click();
   await expect(page.getByRole('radio', {name: /Sounds only/})).toHaveAttribute('aria-checked', 'true');
   const separateBrowser = await browser.newContext();
   try {
@@ -1650,6 +1505,7 @@ test('registers, rejects duplicate and invalid login, then exposes profile and s
     await expect(otherPage).toHaveURL(/\/home$/);
     await restoreSession(otherPage, () => otherPage.goto('/profile'), 'profile');
     await expect(otherPage.getByRole('heading', {name: 'Profile'})).toBeVisible();
+    await otherPage.getByRole('button', {name: 'Alerts', exact: true}).click();
     await expect(otherPage.getByRole('radio', {name: /Sounds only/})).toHaveAttribute('aria-checked', 'true');
     expect(await otherPage.evaluate(() => window.localStorage.getItem('zwei_alert_mode'))).toBeNull();
   } finally {
@@ -1659,6 +1515,8 @@ test('registers, rejects duplicate and invalid login, then exposes profile and s
     await page.evaluate(value => window.localStorage.setItem('zwei_theme', value), theme);
     await restoreSession(page, () => page.reload(), 'profile');
     await expect(page.getByRole('heading', {name: 'Profile'})).toBeVisible();
+    await page.getByRole('button', {name: 'Alerts', exact: true}).click();
+    await expect(page.getByRole('radio', {name: /Sounds only/})).toHaveAttribute('aria-checked', 'true');
     for (const viewport of [
       {width: 2560, height: 1440},
       {width: 1440, height: 900},
@@ -1706,8 +1564,7 @@ test('registers, rejects duplicate and invalid login, then exposes profile and s
   }
   await page.setViewportSize({width: 1280, height: 720});
 
-  await page.getByRole('button', {name: 'Account menu'}).click();
-  await page.getByRole('menuitem', {name: 'Sign out'}).click();
+  await signOutWorkspace(page);
   await expect(page).toHaveURL(/\/login$/);
 });
 

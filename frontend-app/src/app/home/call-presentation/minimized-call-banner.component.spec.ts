@@ -43,6 +43,21 @@ describe('MinimizedCallBannerComponent', () => {
         expect(ends).toBe(1);
     });
 
+    it('combines the solo announcement, stay and one end action with support inside call controls', () => {
+        component.group = component.solo = true;
+        component.supportReference = 'support-123';
+        const stay = vi.fn();
+        component.stay.subscribe(stay);
+        fixture.detectChanges();
+        const strip = fixture.nativeElement.querySelector('.group-strip') as HTMLElement;
+        expect(strip.textContent).toContain('No one has joined yet.');
+        expect(strip.querySelectorAll('.call-minimized-end')).toHaveLength(1);
+        expect(strip.querySelector('app-copy-support-reference')).toBeNull();
+        expect(fixture.nativeElement.querySelector('dialog app-copy-support-reference')).not.toBeNull();
+        strip.querySelector<HTMLButtonElement>('.stay')?.click();
+        expect(stay).toHaveBeenCalledOnce();
+    });
+
     it('preserves variant-specific minimized End tooltip behavior', () => {
         const endAttributes = (variant: 'rail' | 'chat' | 'group') => {
             fixture.componentRef.setInput('variant', variant);

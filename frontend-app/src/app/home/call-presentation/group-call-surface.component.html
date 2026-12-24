@@ -1,6 +1,5 @@
 <ng-container *ngIf="state as callState">
-    <p class="group-invitation-status" *ngIf="invitationRinging" role="status">Group invitation ringing…</p>
-    <section class="group-solo-prompt" *ngIf="callState.soloPrompt" aria-labelledby="group-solo-prompt-title" role="region">
+    <section class="group-solo-prompt" *ngIf="callState.soloPrompt && !minimized" aria-labelledby="group-solo-prompt-title" role="region">
         <p id="group-solo-prompt-title" role="status" aria-live="polite">No one has joined yet. Stay in the call or end it for everyone?</p>
         <div class="group-solo-prompt-actions"><button mat-stroked-button type="button" (click)="emit({type: 'stay'})">Stay in call</button><button mat-flat-button color="warn" type="button" (click)="emit({type: 'end'})">End call</button></div>
     </section>
@@ -9,13 +8,22 @@
     </ng-container>
     <app-call-surface-frame *ngIf="callState.phase !== 'idle' && callState.phase !== 'left' && callState.phase !== 'ended' && callState.phase !== 'error' && !minimized" [collapsible]="ongoing" [screenSharing]="!!(callState.presentation || callState.remotePresentation)" collapseLabel="Minimize group call" frameClass="group-call-card group-call-panel group-call-panel-full" label="Group audio call" (collapse)="emit({type: 'collapse'})">
             <app-call-profile call-profile *ngIf="profile as groupProfile" [profile]="groupProfile"></app-call-profile>
-            <div call-body class="group-call-content"
+            <span call-profile class="group-invitation-status" *ngIf="invitationRinging" role="status">Ringing…</span>
+            <button call-profile type="button" class="stage-members" #members aria-label="Group members" (click)="emit({type: 'members', opener: members})"><zwei-icon name="people_outline"></zwei-icon></button>
+            <div call-body class="group-call-content" #content tabindex="-1" id="group-device-region"
+                 [class.devices-expanded]="devicesExpanded"
+                 [class.group-audio]="!cameras.length"
                  [class.group-call-camera-focused]="cameras.length && !callState.presentation && !callState.remotePresentation"
                  [class.group-call-mixed-media]="cameras.length && (callState.presentation || callState.remotePresentation)">
                 <div class="group-call-content-inner">
+                    @if (devicesExpanded && cameras.length && callState.supportRef) {
+                        <div class="group-call-support">
+                            <app-copy-support-reference [reference]="callState.supportRef" [compact]="true"></app-copy-support-reference>
+                        </div>
+                    }
                     <section class="group-call-roster" *ngIf="participants.length" aria-label="Participants">
                         <h3>Participants</h3>
-                        <app-call-participants [participants]="participants"></app-call-participants>
+                        <app-call-participants [participants]="participants" [avatars]="!devicesExpanded && !cameras.length"></app-call-participants>
                     </section>
                         <section #presentationStage class="group-call-presentation" *ngIf="callState.presentation || callState.remotePresentation" aria-label="Shared presentation">
                         <div class="group-call-presentation-heading"><span class="group-call-presentation-title"><zwei-icon name="screen_share"></zwei-icon><span>Shared presentation</span><span class="group-call-live-indicator">LIVE</span></span><button *ngIf="fullscreenSupported" class="group-presentation-fullscreen" mat-icon-button type="button" [attr.aria-label]="presentationFullscreen ? 'Exit fullscreen' : 'Expand shared presentation'" [title]="presentationFullscreen ? 'Exit fullscreen' : 'Expand shared presentation'" (click)="togglePresentationFullscreen()"><zwei-icon [name]="presentationFullscreen ? 'fullscreen_exit' : 'fullscreen'"></zwei-icon></button></div>
@@ -27,17 +35,29 @@
                     <app-call-device-controls class="group-call-devices" *ngIf="callState.localStream" [controls]="controls" [panelClass]="panelClass" [qualityPickerEnabled]="true" [qualityPickerOpenBelow]="true" [showShareAudioOption]="callState.phase === 'active'" [shareAudioChecked]="callState.screenShareAudioEnabled" [shareAudioDisabled]="callState.shareTransitioning || callState.sharing" [shareAudioTooltip]="callState.sharing ? 'Stop presenting before changing system audio.' : 'Include system audio when you share your screen'" (controlChange)="emit({type: 'control-change', change: $event})" (shareAudioChange)="emit({type: 'screen-share-audio-change', enabled: $event})"></app-call-device-controls>
                 </div>
             </div>
-             <div call-support *ngIf="ongoing && callState.supportRef" class="group-call-support"><app-copy-support-reference [reference]="callState.supportRef" [compact]="true"></app-copy-support-reference></div>
+            <div call-support *ngIf="ongoing && devicesExpanded && !cameras.length && callState.supportRef" class="group-call-support">
+                <app-copy-support-reference [reference]="callState.supportRef" [compact]="true"></app-copy-support-reference>
+            </div>
             <div call-actions class="group-call-actions">
                 <button class="group-call-join" mat-flat-button color="primary" type="button" *ngIf="callState.phase === 'ringing' && !callState.localStream" (click)="emit({type: 'join'})">Join call</button>
                 <button class="group-call-join" mat-flat-button type="button" *ngIf="callState.phase === 'ringing' && !callState.localStream" (click)="emit({type: 'join', video: true})">Join with video</button>
                 <button class="group-call-enable-sound" mat-stroked-button type="button" *ngIf="callState.audioPlaybackBlocked" (click)="emit({type: 'enable-sound'})">Enable sound</button>
                 <div class="group-call-active-controls" *ngIf="callState.localStream" role="group" aria-label="Active group call controls">
-                    <app-call-icon-actions class="group-call-action-mute" [actions]="actions | slice:0:1" (action)="emit({type: 'action', actionID: $event})"></app-call-icon-actions>
-                    <button class="group-call-end-button" mat-icon-button type="button" aria-label="End group call for everyone" title="End group call for everyone" matTooltip="End group call for everyone" matTooltipClass="group-call-end-tooltip" matTooltipPosition="above" (click)="emit({type: 'end'})"><zwei-icon name="call_end"></zwei-icon></button>
+                    <app-call-icon-actions class="group-call-action-mute" appearance="round" [actions]="actions | slice:0:1" (action)="emit({type: 'action', actionID: $event})"></app-call-icon-actions>
                     <app-call-icon-actions class="group-call-action-share" [actions]="actions | slice:1" (action)="emit({type: 'action', actionID: $event})"></app-call-icon-actions>
                 </div>
-                 <div class="group-call-supplemental-actions" *ngIf="callState.localStream" role="group" aria-label="Additional group call actions"><button class="group-call-leave" mat-stroked-button type="button" (click)="emit({type: 'leave'})">Leave call</button></div>
+                <div class="group-call-supplemental-actions" *ngIf="callState.localStream" role="group" aria-label="Additional group call actions">
+                    <button #devicesToggle class="devices-toggle" type="button"
+                            aria-label="More call options" title="Devices &amp; sharing" aria-controls="group-device-region"
+                            [attr.aria-expanded]="devicesExpanded" (click)="toggleDevices(content)"><zwei-icon name="sliders"></zwei-icon></button>
+                    <button class="stage-messages-toggle" type="button" [attr.aria-label]="messages ? 'Focus call' : 'Show messages'"
+                            [attr.title]="messages ? 'Focus call' : 'Show messages'" [attr.aria-expanded]="messages" (click)="emit({type: 'messages'})">
+                        <zwei-icon [name]="messages ? 'fullscreen' : 'chat_outline'"></zwei-icon>
+                    </button>
+                    <button class="group-call-end-button" mat-icon-button type="button" aria-label="Leave or end group call" aria-haspopup="dialog"
+                            matTooltip="Leave or end group call" matTooltipClass="group-call-end-tooltip" matTooltipPosition="above"
+                            (click)="emit({type: 'hangup'})"><zwei-icon name="call_end"></zwei-icon></button>
+                </div>
             </div>
     </app-call-surface-frame>
 </ng-container>

@@ -12,7 +12,9 @@
         <ng-container *ngIf="!maintenance">
         <app-notice *ngIf="lockRecovery && !pendingLogout && !pendingVerification" kind="warning" [message]="lockRecovery"></app-notice>
         <app-notice *ngIf="pendingVerification" class="auth-verification-notice" kind="error" [message]="verificationRecoveryError || (canRetryCode ? 'The code was incorrect. Try again, or restart sign-in.' : 'The earlier code sign-in could not be confirmed. Restart sign-in before continuing.')" actionLabel="Restart sign-in" [actionDisabled]="isLoading" (action)="recoverVerification()"></app-notice>
-        <app-notice *ngIf="pendingSession" kind="warning" message="The earlier sign-in could not be confirmed. Check it before starting a new session." actionLabel="Check sign-in" [actionDisabled]="isLoading" (action)="confirmPendingSession()"></app-notice>
+        <app-notice *ngIf="pendingSession && !canRestartPassword" kind="warning" [message]="sessionNotice || 'The earlier sign-in could not be confirmed. Check it before starting a new session.'" actionLabel="Check sign-in" [actionDisabled]="isLoading" (action)="confirmPendingSession()"></app-notice>
+        <app-notice *ngIf="pendingSession && canRestartPassword" kind="warning" message="The earlier password sign-in is unavailable. Restart to enter your password again. Other sessions may still be active." actionLabel="Restart password sign-in" [actionDisabled]="isLoading" (action)="restartPassword()"></app-notice>
+        <ng-container *ngIf="!pendingSession">
         <app-notice *ngIf="verificationRecovered && !pendingVerification" kind="warning" [message]="verificationRecovered"></app-notice>
         <app-notice *ngIf="requiresExplicitSession && !pendingVerification && mode === 'password'" kind="warning" message="Password sign-in starts a new independent browser session. Existing sessions may still be active and will not be selected or signed out."></app-notice>
         <p *ngIf="codeAvailability === 'checking'" class="code-message" role="status">Checking sign-in options…</p>
@@ -34,6 +36,7 @@
             <button class="auth-text-action" type="button" mat-button (click)="changeMode('email')" [disabled]="isLoading || pendingVerification">Change email</button>
         </form>
         <div class="auth-switch" *ngIf="!isAdminHost && (codeAvailability === 'enabled' || (codeAvailability === 'error' && mode !== 'password'))"><button class="auth-mode-action" type="button" (click)="changeMode(mode === 'password' ? 'email' : 'password')" [disabled]="isLoading || pendingVerification">{{ mode === 'password' ? 'Use email code' : 'Use password' }}</button></div>
+        </ng-container>
         <p class="auth-switch" *ngIf="!isAdminHost">Don't have an account? <a routerLink="/sign-up">Create one</a></p>
         </ng-container>
     </section>

@@ -23,6 +23,10 @@ export type DirectCallSurfaceIntent =
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class DirectCallSurfaceComponent {
+    protected devicesExpanded = false;
+    @ViewChild('devices') set disclosure(button: ElementRef<HTMLButtonElement> | undefined) {
+        if (!button) this.devicesExpanded = false;
+    }
     @Input({required: true}) public state?: CallState;
     @Input() public profile?: CallPresentationProfile;
     @Input() public selfID?: string;

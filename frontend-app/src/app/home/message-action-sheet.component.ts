@@ -22,8 +22,11 @@ import {AfterViewInit, ChangeDetectionStrategy, Component, ElementRef, EventEmit
         h2 { font-size: 18px; margin: 0; }
         button {
             display: block; width: 100%; min-height: 44px; margin-top: 8px; font: inherit;
-            border: 0; border-radius: 12px; cursor: pointer; color: var(--zwei-mint-ink); background: var(--zwei-mint);
+            border: 0; border-radius: 12px; cursor: pointer; color: var(--chat-text-strong); background: var(--grove-paper);
         }
+        button:last-child { background: transparent; color: var(--chat-muted); }
+        button:not(:last-child):is(:hover, :focus) { background: var(--zwei-brand-surface); color: var(--zwei-brand-text); }
+        button:last-child:hover { text-decoration: underline; }
         button:focus-visible { outline: 3px solid var(--zwei-focus); outline-offset: 2px; }
     `,
 })

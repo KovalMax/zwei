@@ -1,6 +1,20 @@
 import {ChangeDetectionStrategy, Component, computed, input} from '@angular/core';
 
 export type ZweiIconName =
+    | 'sliders'
+    | 'type'
+    | 'smile'
+    | 'at'
+    | 'pencil'
+    | 'compose'
+    | 'send_outline'
+    | 'chat_outline'
+    | 'phone_outline'
+    | 'people_outline'
+    | 'person_outline'
+    | 'video_outline'
+    | 'archive_outline'
+    | 'moon_outline'
     | 'arrow_back'
     | 'arrow_forward'
     | 'archive'
@@ -44,6 +58,20 @@ export type ZweiIconName =
     | 'unarchive';
 
 const ICON_PATHS: Record<ZweiIconName, string> = {
+    sliders: 'M3 6h4V4h2v2h12v2H9v2H7V8H3zm0 10h12v-2h2v2h4v2h-4v2h-2v-2H3z',
+    type: 'M4 7V4h16v3M12 4v16M8 20h8',
+    smile: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M8 14q4 5 8 0M9 9h.01M15 9h.01',
+    at: 'M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-5 8.66',
+    pencil: 'M3 21l1-5L17 3a2.83 2.83 0 0 1 4 4L8 20zM15 5l4 4',
+    compose: 'M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M9 15l1-4L19 2a2.12 2.12 0 0 1 3 3l-9 9z',
+    send_outline: 'M3 3l18 9-18 9 3-9zM6 12h15',
+    chat_outline: 'M3 16V5q0-2 2-2h9q2 0 2 2v6q0 2-2 2H7zM10 16v1q0 2 2 2h5l4 3V10q0-2-2-2',
+    phone_outline: 'M7 3H4Q2 3 3 7q3 11 14 14 4 1 4-1v-3q0-1-2-2l-3-1-2 2q-4-2-6-6l2-2-1-3Q8 3 7 3z',
+    people_outline: 'M13 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M2 21v-2q0-4 5-4h4q5 0 5 4v2M17 4q6 4 0 8M19 15q3 1 3 4v2',
+    person_outline: 'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M5 21v-2q0-4 5-4h4q5 0 5 4v2',
+    video_outline: 'M4 5h10q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2zM16 10l6-4v12l-6-4',
+    archive_outline: 'M2 4h20v4H2zM4 8v12h16V8M10 12h4',
+    moon_outline: 'M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11z',
     arrow_back: 'M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z',
     arrow_forward: 'm12 4-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8-8-8z',
     pin: 'M6 3h12v2h-2v7l3 3v2h-6v4l-1 2-1-2v-4H5v-2l3-3V5H6z',
@@ -90,12 +118,17 @@ const ICON_PATHS: Record<ZweiIconName, string> = {
 @Component({
     selector: 'zwei-icon',
     standalone: false,
-    template: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path [attr.d]="path()"/></svg>',
+    template: `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <path [attr.d]="path()" [attr.fill]="outline() ? 'none' : null" [attr.stroke]="outline() ? 'currentColor' : null"
+            stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"/>
+    </svg>`,
     styles: [':host { display: inline-flex; width: 24px; height: 24px; flex: 0 0 24px; align-items: center; justify-content: center; line-height: 1; } svg { width: 100%; height: 100%; fill: currentColor; }'],
     changeDetection: ChangeDetectionStrategy.OnPush,
     host: {'aria-hidden': 'true', class: 'mat-icon'},
 })
 export class ZweiIconComponent {
     readonly name = input.required<ZweiIconName>();
+    protected readonly outline = computed(() => (this.name().endsWith('_outline') && this.name() !== 'star_outline') ||
+        ['type', 'smile', 'at', 'pencil', 'compose'].includes(this.name()));
     protected readonly path = computed(() => ICON_PATHS[this.name()]);
 }

@@ -178,6 +178,7 @@ export class GroupCallFacade implements OnDestroy {
     private rejoinableRoom?: GroupCallRoomPayload;
     private rejoinableStateRevision = -1;
     private generation = 0;
+    private presenterEpoch = 0;
     private selfID?: string;
     private conversationID?: string;
     private dismissTimer?: number;
@@ -244,6 +245,8 @@ export class GroupCallFacade implements OnDestroy {
             }
         }));
     }
+    public get sessionGeneration(): number { return this.generation; }
+    public get presenterGeneration(): number { return this.presenterEpoch; }
     public get state(): GroupCallState { return this.stateSubject.value; }
     public get isOngoing(): boolean { return ['ringing', 'joining', 'active'].includes(this.state.phase); }
     public stayInSoloCall(): void {
@@ -2197,6 +2200,7 @@ export class GroupCallFacade implements OnDestroy {
     private reconcilePresentationOwnership(room: GroupCallRoomPayload, presenterEvent: boolean): void {
         const previous = this.state.room?.presenter;
         const presenterChanged = presenterEvent || !sameParticipant(previous, room.presenter);
+        if (presenterChanged) this.presenterEpoch++;
         const release = this.pendingPresentationRelease;
         if (release && (!this.matchesPresentationRelease(release, room) ||
             release.kind === 'unverified' && presenterChanged && !sameParticipant(room.presenter, release.presenter))) this.pendingPresentationRelease = undefined;

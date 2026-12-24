@@ -26,6 +26,10 @@ describe('ProfileComponent swipe navigation', () => {
                 const page = fixture.nativeElement.querySelector('.profile-page') as HTMLElement;
                 const link = fixture.nativeElement.querySelector('.back-link') as HTMLAnchorElement;
                 expect(link.getAttribute('href')).toBe(route);
+                expect(page.querySelector('.profile-navigation')?.textContent).toContain('Profile & settings');
+                expect(page.querySelector('.profile-mark')).toBeNull();
+                expect(Array.from(page.querySelectorAll('.profile-tabs button'), button => button.textContent?.trim()))
+                    .toEqual(admin ? ['Account', 'Alerts'] : ['Account', 'Alerts', 'Calls']);
                 const click = vi.spyOn(link, 'click').mockImplementation(() => {});
                 for (const [type, x] of [['touchstart', 25], ['touchmove', 100], ['touchend', 125]] as const) {
                     const event = new Event(type, {bubbles: true});
@@ -180,6 +184,10 @@ describe('ProfileComponent enabled push presentation', () => {
         fixture.componentInstance.profile = profile;
         fixture.componentInstance.alertMode = 'notifications';
         fixture.componentInstance.pushSuccess = true;
+        fixture.detectChanges();
+        const alerts = Array.from(fixture.nativeElement.querySelectorAll('.profile-tabs button') as NodeListOf<HTMLButtonElement>)
+            .find(button => button.textContent?.trim() === 'Alerts');
+        alerts?.click();
         fixture.detectChanges();
     });
 
