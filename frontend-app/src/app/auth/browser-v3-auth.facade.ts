@@ -143,10 +143,30 @@ export class BrowserV3AuthFacade implements OnDestroy {
         ));
     }
 
+    private restartRevision?: number;
+
+    get canRestartPassword(): boolean {
+        return this.restartRevision === this.revision && this.adapter.canRestartPassword;
+    }
+
+    restartPassword(): Observable<boolean> {
+        return defer(() => {
+            if (!this.canRestartPassword) throw new BrowserCookieLedgerError('scope-changed');
+            const revision = this.revision;
+            const restart = this.adapter.restartPassword(() => revision === this.revision);
+            return this.whenReady(() => restart).pipe(map(restarted => {
+                if (restarted) this.clear();
+                return restarted;
+            }));
+        });
+    }
+
     recoverSession(): Observable<Token | null> {
         return defer(() => {
+            this.restartRevision = undefined;
             const revision = this.revision;
             return this.whenReady(() => this.adapter.recoverSession()).pipe(switchMap(result => {
+                if (result.state === 'unavailable' && this.adapter.canRestartPassword) this.restartRevision = revision;
                 if (result.state === 'recovered') {
                     if (revision !== this.revision) throw new BrowserCookieLedgerError('scope-changed');
                     return of(this.publish(result.session, true));

@@ -1,5 +1,5 @@
 <div class="header-frame">
-    <mat-toolbar class="topbar">
+    <mat-toolbar *ngIf="!workspace" class="topbar">
         <a class="brand" routerLink="/" aria-label="zwei home"><img class="brand-mark" src="assets/zwei-app-icon.svg" alt=""><span class="brand-name">zwei</span></a>
         <span class="topbar-spacer"></span>
         <button class="account-button" *ngIf="isAuthenticated" mat-icon-button [matMenuTriggerFor]="accountMenu" aria-label="Account menu" (menuOpened)="applyAccountMenuTheme()"><span class="account-avatar">{{ profile?.display_name?.slice(0, 2)?.toUpperCase() || 'ME' }}</span></button>

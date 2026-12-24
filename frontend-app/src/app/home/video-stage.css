@@ -9,6 +9,13 @@
     background: var(--zwei-brand-surface);
     font: 700 16px var(--zwei-font);
 }
+.video-stage:has(.group-call-card) .video-toolbar {
+    background: var(--grove-panel); color: var(--chat-text-strong); gap: 6px;
+    padding: max(4px, env(safe-area-inset-top)) 10px 4px;
+}
+.video-stage:has(.group-call-card) .video-toolbar button {
+    background: var(--grove-paper); color: inherit; border-radius: 22px;
+}
 .video-toolbar strong { min-width: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .video-toolbar button {
     display: inline-flex; gap: 6px; align-items: center; justify-content: center;
@@ -38,6 +45,87 @@
     border-color: var(--zwei-brand-edge);
     font-family: var(--zwei-font);
 }
+.video-stage .stage-column .group-call-card .zwei-call-frame-footer {
+    gap: 4px;
+    padding-top: 6px;
+}
+.video-stage .stage-column .group-call-card .group-call-actions { gap: 4px; }
+.video-stage .stage-column .group-call-card .group-call-supplemental-actions {
+    padding-top: 0;
+    border: 0;
+}
+@container (max-height: 240px) {
+    .video-stage .group-call-mixed-media .camera-tiles.compact figure { position: relative; }
+    .video-stage .group-call-mixed-media .camera-tiles.compact figure :is(video, .camera-off) {
+        height: clamp(36px, 100cqh - 106px, 72px);
+    }
+    .video-stage .group-call-mixed-media .camera-tiles.compact figcaption {
+        position: absolute; bottom: 0; left: 0; max-width: 100%; box-sizing: border-box;
+        color: white; background: rgb(12 20 18 / 80%); border-top-right-radius: 10px;
+    }
+}
+.video-stage .stage-column .group-call-card .group-call-content-inner {
+    grid-template-columns: minmax(0, 1fr);
+}
+.video-stage .stage-column .group-call-camera-focused:not(.devices-expanded) .group-call-content-inner {
+    align-content: safe center;
+}
+.video-stage .stage-column .group-call-camera-focused .camera-tiles figure {
+    position: relative; border: none;
+}
+.video-stage .stage-column .group-call-camera-focused .camera-tiles figure figcaption {
+    position: absolute; bottom: 6px; left: 6px; max-width: calc(100% - 12px); box-sizing: border-box;
+    border-radius: 22px; background: rgb(12 20 18 / 80%); color: white; font: 600 13px/1.4 var(--zwei-font);
+}
+.video-stage .stage-column .group-call-camera-focused .camera-tiles figure:has(button) figcaption {
+    inset: 0; max-width: none; background: transparent; pointer-events: none;
+}
+.video-stage .group-call-camera-focused .camera-tiles figcaption button {
+    position: absolute; top: 4px; right: 4px; display: grid; place-items: center;
+    background: rgb(12 20 18 / 80%); width: 44px; height: 44px; border-radius: 50%; pointer-events: auto;
+}
+.video-stage .group-call-camera-focused .camera-tiles figcaption button span { display: none; }
+.video-stage .group-call-camera-focused .camera-tiles figcaption .overlay-name {
+    display: block; position: absolute; left: 6px; bottom: 6px; max-width: calc(100% - 24px);
+    overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 3px 6px;
+    background: rgb(12 20 18 / 80%); border-radius: 16px;
+}
+.video-stage .stage-column .group-call-camera-focused .camera-tiles figure :is(video,.camera-off) {
+    height: var(--tile-height, max(64px, 100cqh - 2px)); max-height: none; object-fit: contain;
+}
+.video-stage .stage-column .group-call-camera-focused .camera-tiles:not(.focused):has(figure:nth-child(3)) figure :is(video,.camera-off) {
+    height: var(--tile-height);
+}
+.video-stage .stage-column .group-call-card .camera-tiles figure {
+    background: var(--grove-paper); color: var(--chat-text); border-color: var(--chat-line);
+}
+.video-stage .stage-column .group-call-card .group-call-actions button.group-call-leave {
+    background: var(--grove-paper); color: var(--chat-text-strong) !important;
+    border-color: var(--chat-line-strong) !important; border-radius: 24px;
+}
+.video-stage .stage-column .group-call-card .group-call-actions:has(.devices-toggle) {
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+}
+.video-stage .stage-column .group-call-card .group-call-actions:has(.devices-toggle) :is(.group-call-active-controls, .group-call-supplemental-actions) {
+    width: auto;
+    display: flex;
+    gap: 6px;
+}
+.video-stage .stage-column .group-call-card .group-call-actions:has(.devices-toggle) .group-call-leave {
+    width: auto;
+    padding-inline: 12px;
+}
+.video-stage .stage-column .group-call-card .group-call-actions:has(.devices-toggle) .group-call-enable-sound {
+    flex-basis: 100%;
+}
+.video-stage .stage-column .group-call-card .group-call-active-controls app-call-icon-actions button:not([aria-pressed=true]) {
+    background: var(--grove-paper);
+    color: var(--zwei-brand-text);
+    border-color: var(--chat-line-strong);
+}
 .video-stage .stage-column .camera-tiles figure {
     background: var(--zwei-brand-surface);
     color: var(--zwei-brand-text);
@@ -63,15 +151,50 @@
     .video-stage.inbox-collapsed > :is(app-workspace-navigation, .conversation-rail) { display: none; }
     .stage-messages .call-layout { flex-direction: row; }
     .stage-messages .call-thread { flex: 0 0 clamp(340px, 30vw, 460px); }
+    .stage-messages:has(.group-call-card) .call-thread { flex-basis: clamp(310px, 16.3vw + 137px, 460px); min-width: 0; }
+    app-home .workspace.video-stage:has(.group-call-card) .video-toolbar { min-height: 74px; box-sizing: border-box; }
 }
-@media (min-width: 761px) and (max-width: 1199px) {
+@media (min-width: 1024px) {
+    app-home .workspace.video-stage:not(.inbox-collapsed):has(.group-call-card) {
+        grid-template-columns: 76px clamp(282px, 24vw, 350px) minmax(0, 1fr);
+    }
+}
+@media (min-width: 761px) and (max-width: 1023px) {
     app-home .workspace.video-stage { grid-template-columns: minmax(0, 1fr); }
     .workspace.video-stage > :is(app-workspace-navigation, .conversation-rail) { display: none; }
+}
+@media (min-width: 1024px) and (max-width: 1199px) {
+    app-home .workspace.video-stage:not(:has(.group-call-card)) { grid-template-columns: minmax(0, 1fr); }
+    .workspace.video-stage:not(:has(.group-call-card)) > :is(app-workspace-navigation, .conversation-rail) { display: none; }
+    .workspace.video-stage:has(.group-call-card) .video-toolbar .inbox-toggle { display: inline-flex; }
 }
 @media (max-width: 1199px) {
     .video-toolbar .inbox-toggle { display: none; }
 }
 @media (max-width: 760px) {
+    app-home .workspace.video-stage:has(.group-call-card) .video-toolbar { min-height: 67px; box-sizing: border-box; }
+    .video-stage .stage-column .group-call-card .zwei-call-frame-header { display: none; }
+    .video-stage .video-toolbar .minimize-stage { padding: 0; width: 44px; background: transparent; color: inherit; }
+    .video-stage .stage-column .group-call-card.zwei-call-frame {
+        padding: 8px 4px max(8px, env(safe-area-inset-bottom, 0px));
+        border: none; box-shadow: none; border-radius: 0;
+    }
+    .video-stage .stage-column app-call-surface-frame:has(.group-call-card) { padding: 0 4px; background: var(--grove-panel); }
+    .video-stage .stage-column .group-call-card .group-call-actions:has(.devices-toggle) :is(.group-call-end-button, app-call-icon-actions button) {
+        min-width: 44px; width: 44px; height: 44px; padding: 0;
+    }
+    .video-stage .stage-column .group-call-card .group-call-actions:has(.devices-toggle) .group-call-leave {
+        min-width: 52px; height: 44px; min-height: 44px; padding: 0 5px;
+    }
+    .video-stage .stage-column .group-call-card .leave-suffix { display: none; }
+    .video-stage .stage-column .group-call-card .group-call-actions:has(.devices-toggle),
+    .video-stage .stage-column .group-call-card .group-call-actions:has(.devices-toggle) :is(.group-call-active-controls, .group-call-supplemental-actions) { gap: 4px; }
+    .video-stage:not(.stage-messages) .stage-column .group-call-camera-focused .camera-tiles:not(.focused):has(figure:nth-child(3)) {
+        --call-camera-max-height: max(44px, calc(50cqh - 56px));
+    }
+    .video-stage:not(.stage-messages) .stage-column .group-call-camera-focused .camera-tiles:has(figure:nth-child(3)) :is(video, .camera-off) {
+        aspect-ratio: 3 / 4;
+    }
     .video-stage:not(.stage-messages) .call-panel-full .camera-tiles:not(.compact, .focused) {
         grid-template-columns: minmax(0, 1fr);
     }
@@ -93,17 +216,19 @@
     .typing-stage .video-toolbar zwei-icon { display: none; }
     .stage-messages .typing-stage .call-thread { overflow-y: auto; }
     .stage-messages .stage-column { flex: 0 0 min(49dvh, 412px); }
+    .stage-messages .stage-column:has(.group-call-card) { flex-basis: clamp(216px, 40dvh - 29px, 330px); }
     .stage-messages .stage-column app-call-surface-frame { padding: 8px 12px; }
     .stage-messages .stage-column .zwei-call-frame-header,
+    .workspace.stage-messages .stage-column .group-call-card .group-call-support[call-support],
     .stage-messages .stage-column [call-support],
-    .stage-messages .stage-column .call-devices,
     .stage-messages .stage-column .group-call-devices,
     .stage-messages .stage-column .group-call-roster { display: none; }
+    .stage-messages .stage-column .group-call-card .devices-expanded :is(.group-call-devices, .group-call-roster) { display: block; }
     .stage-messages .stage-column .zwei-call-frame { padding: 6px; }
     .stage-messages .stage-column .zwei-call-frame .zwei-call-frame-footer { padding-top: 4px; }
     .stage-messages .stage-column :is(.call-card-content, .group-call-content) { padding: 0; }
     .stage-messages .stage-column .camera-tiles { --call-camera-max-height: 100px; }
-    .stage-messages .stage-column .camera-tiles:has(figure:nth-child(3)):not(.focused) { --call-camera-max-height: 45px; }
+    .stage-messages .stage-column .camera-tiles:has(figure:nth-child(3)):not(.focused) { --call-camera-max-height: clamp(45px, 10dvh, 96px); }
 }
 .chat-panel .camera-disclosure {
     margin: 0;
@@ -117,3 +242,124 @@
     color: var(--zwei-mint-ink);
 }
 .workspace .chat-panel .chat-header button.video-entry { margin-left: auto; margin-right: 8px; }
+.video-stage .stage-column .call-panel-full.call-screen-active:has(.device-disclosure[aria-expanded=true]) {
+    --zwei-call-card-max-width: 720px;
+}
+.video-stage .stage-column .call-panel-full.call-screen-active .zwei-call-frame {
+    background: var(--chat-surface);
+}
+/* The video toolbar owns the header in split and focused layouts. Audio
+   uses the frame's header, never a second conversation header. */
+app-home .chat-panel:has(.group-call-card) > .chat-header,
+app-home .video-stage .group-call-card .zwei-call-frame-header { display: none; }
+app-home .video-stage .video-toolbar small { display: block; font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+app-home .video-stage .video-toolbar small::before,
+app-home .group-call-card .call-presentation-copy:has(.call-duration) span::before {
+    content: ''; display: inline-block; vertical-align: middle; width: 7px; height: 7px;
+    margin-right: 5px; background: var(--zwei-success); border-radius: 50%;
+}
+@media (max-width: 1023px) {
+    app-home dialog.chat-actions button.stage-inbox { display: none; }
+}
+app-home .chat-panel app-call-surface-frame:has(.group-call-card) {
+    padding: 0; background: var(--grove-panel); --zwei-call-card-height: 100%; --zwei-call-card-max-width: 100%;
+}
+app-home .workspace .stage-column .group-call-card.zwei-call-frame {
+    padding: 6px 8px max(8px, env(safe-area-inset-bottom)); border: 0; border-radius: 0;
+    background: var(--grove-panel); box-shadow: none; --chat-surface: var(--grove-panel);
+}
+app-home .group-call-card .zwei-call-frame-header { min-height: 52px; box-sizing: border-box; padding: 0 52px 0 6px; align-items: center; gap: 8px; border: 0; background: var(--grove-panel); }
+app-home .workspace .group-call-card .zwei-call-frame-collapse { top: 10px; right: 8px; }
+app-home .group-call-card .zwei-call-frame-header app-call-profile .call-presentation-avatar { width: 40px; height: 40px; flex-basis: 40px; }
+app-home .group-call-card .zwei-call-frame-header .call-presentation-copy strong { font: 700 16px/1.3 var(--zwei-font); }
+app-home .group-call-card .zwei-call-frame-header .call-presentation-copy span,
+app-home .group-call-card .group-invitation-status { font: 500 13px/1.4 var(--zwei-font); }
+app-home .group-call-card .group-invitation-status { color: var(--chat-muted); white-space: nowrap; }
+app-home .group-call-card .group-audio:not(.devices-expanded) .group-call-devices,
+app-home .group-call-card .group-audio:not(.devices-expanded) .group-call-roster h3 { display: none; }
+app-home .group-call-card .group-audio:not(.devices-expanded) .group-call-content-inner { align-content: safe center; }
+app-home .group-call-card .group-audio:not(.devices-expanded) .group-call-participants {
+    display: flex; flex-wrap: wrap; justify-content: center; gap: 16px;
+}
+app-home .group-call-card .group-audio:not(.devices-expanded) app-call-participants { width: 100%; min-width: 0; }
+app-home .group-call-card .group-audio:not(.devices-expanded) .group-call-participants > span {
+    display: grid; justify-items: center; gap: 8px; max-width: 42%; border: none; background: transparent;
+    color: var(--chat-text); font: 600 14px/1.4 var(--zwei-font); overflow-wrap: anywhere; text-align: center;
+}
+app-home .group-call-participants app-avatar {
+    width: clamp(60px, 12vmin, 104px); aspect-ratio: 1; display: grid; place-items: center;
+    background: var(--grove-paper); border-radius: 50%; font-size: 24px;
+}
+app-home .group-call-card .zwei-call-frame-footer { border: none; padding-top: 6px; gap: 4px; }
+app-home .group-call-card .group-call-actions:has(.devices-toggle) {
+    flex-direction: row; flex-wrap: wrap; justify-content: center; gap: 4px;
+}
+app-home .group-call-card .group-call-actions :is(.group-call-active-controls,.group-call-supplemental-actions) {
+    display: flex; width: auto; gap: 4px; padding: 0; border: none;
+}
+app-home .group-call-card .group-call-actions :is(.group-call-end-button,.devices-toggle,app-call-icon-actions button,.group-call-leave) {
+    width: 44px; min-width: 44px; height: 44px; min-height: 44px; border: none; border-radius: 50%; padding: 0;
+}
+app-home .group-call-card .group-call-actions :is(.devices-toggle,app-call-icon-actions button:not([aria-pressed=true]),.group-call-leave) {
+    background: var(--grove-paper) !important; color: var(--chat-text-strong) !important;
+}
+app-home .group-call-card .group-call-actions button.group-call-leave { width: auto; min-width: 52px; padding-inline: 8px; border-radius: 22px; }
+app-home .group-call-card .leave-suffix { display: none; }
+app-home .workspace .group-call-card .zwei-call-frame-collapse,
+app-home .workspace .group-call-card .call-presentation-avatar-group {
+    background: var(--grove-paper); color: var(--chat-text-strong); border: none;
+}
+app-home .workspace .group-call-card .group-call-actions app-call-icon-actions button,
+app-home .workspace .group-call-card .group-call-actions button.group-call-leave {
+    box-sizing: border-box; height: 44px; min-height: 44px; border: 0 !important; border-radius: 22px;
+}
+app-home .workspace .group-call-card .group-call-actions app-call-icon-actions button {
+    width: 44px; min-width: 44px; padding: 0;
+}
+app-home .workspace .group-call-card .group-call-actions app-call-icon-actions button.call-action-active {
+    background: var(--zwei-mint) !important; color: var(--zwei-mint-ink) !important;
+}
+app-home .workspace.video-stage .group-call-card .group-call-camera-focused:not(.devices-expanded) {
+    padding: 0;
+}
+app-home .workspace.video-stage .group-call-card .group-call-camera-focused .camera-tiles {
+    --tile-height: max(64px, 100cqh - 2px); gap: 10px;
+}
+app-home .workspace.video-stage .group-call-card .group-call-camera-focused .camera-tiles:not(.focused):has(figure:nth-child(3)) {
+    --tile-height: max(56px, 50cqh - 5px);
+}
+app-home .workspace.video-stage .group-call-card .group-call-camera-focused .camera-tiles:not(.focused) figure:nth-child(3):last-child { grid-column: 1 / -1; }
+app-home .workspace.video-stage .group-call-camera-focused .camera-tiles:not(.focused) figure:not(:only-child) video { object-fit: cover; }
+app-home .workspace.video-stage:has(.group-call-card) .video-toolbar app-avatar {
+    width: 40px; height: 40px; border-radius: 50%; background: var(--grove-paper);
+}
+app-home .workspace.video-stage:has(.group-call-card) .video-toolbar button:not(.leave-stage) {
+    min-width: 44px; background: transparent; padding: 0 8px;
+}
+app-home .workspace.video-stage .typing-stage .video-toolbar app-avatar { display: none; }
+app-home .group-call-card :is(.stage-members,.stage-messages-toggle,.devices-toggle) {
+    display: grid; place-items: center; flex: 0 0 44px; width: 44px; height: 44px; border-radius: 50%;
+    background: var(--grove-paper); color: var(--chat-text-strong); border: none; cursor: pointer;
+}
+app-home .group-call-card .stage-messages-toggle[aria-expanded=true] { background: var(--zwei-mint); color: var(--zwei-mint-ink); }
+app-home .group-call-card .group-call-actions .group-call-end-button { width: 44px; height: 44px; min-width: 44px; padding: 0; }
+app-home .workspace.video-stage .group-call-card .group-call-camera-focused figure { border: 0; border-radius: 22px; }
+app-home .workspace.video-stage .stage-column .group-call-card.zwei-call-frame {
+    padding: 10px 10px max(14px, env(safe-area-inset-bottom));
+}
+app-home .workspace.video-stage .group-call-card .zwei-call-frame-footer { padding-top: 10px; }
+@media (min-width: 1200px) {
+    app-home .workspace.video-stage .stage-column .group-call-card.zwei-call-frame {
+        padding: 17px 16px max(21px, env(safe-area-inset-bottom));
+    }
+}
+@media (max-width: 760px) {
+    app-home .workspace.video-stage .stage-column .group-call-card.zwei-call-frame {
+        padding: 8px 8px max(12px, env(safe-area-inset-bottom));
+    }
+    app-home .workspace.video-stage .group-call-card .group-call-camera-focused .camera-tiles { gap: 5px; }
+    app-home .workspace.video-stage .group-call-card .group-call-camera-focused figure { border-radius: 15px; }
+    app-home .workspace.video-stage .group-call-card .group-call-camera-focused .camera-tiles:not(.focused):has(figure:nth-child(3)) {
+        --tile-height: max(56px, 50cqh - 3px);
+    }
+}

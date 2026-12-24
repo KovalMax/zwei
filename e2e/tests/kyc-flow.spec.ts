@@ -1,3 +1,4 @@
+import {workspaceProfile, signOutWorkspace} from './workspace-actions';
 import {expect, Page, APIRequestContext, TestInfo, test} from '@playwright/test';
 import {Client} from 'pg';
 import {previewBrandedEmail} from './branded-email';
@@ -633,7 +634,7 @@ test('pending registration, admin approval, activation email, and blocked login'
   await expect(user.getByRole('heading', {name: 'Chats'})).toBeVisible();
   await expect(user.locator('.people-list .empty-rail')).toContainText('No conversations yet.');
   await expectNoVisibleNotchSeam(user, '.search-field', 'dark chat search field after password setup');
-  await expect(user.getByRole('button', {name: 'Account menu'})).toBeVisible();
+  await expect(workspaceProfile(user)).toBeVisible();
   expect(new URL(user.url()).hash === '', 'setup clears the action fragment').toBe(true);
   expect(loginRequests).toBe(0);
   for (const theme of ['light', 'dark'] as const) {
@@ -858,7 +859,7 @@ test('approval before password setup rotates the emailed setup token', async ({b
   expect(typeof setupPayload.generation === 'string' && setupPayload.generation.length > 0).toBeTruthy();
   expect(Object.hasOwn(setupPayload, 'refresh_token'), 'setup response keeps refresh tokens out of JSON').toBe(false);
   await expect.poll(() => atCleanHome(user), {message: 'password setup lands on Home without credentials'}).toBe(true);
-  await expect(user.getByRole('button', {name: 'Account menu'})).toBeVisible();
+  await expect(workspaceProfile(user)).toBeVisible();
   await user.screenshot({path: testInfo.outputPath('kyc-password-setup-rotated-signed-in.png'), fullPage: false});
   await userContext.close();
   await adminContext.close();
@@ -966,8 +967,7 @@ test('invitation code activates and logs in an account, then cannot be reused', 
     headers: {Authorization: `Bearer ${registration.accessToken}`},
   });
   expect(nonAdminResponse.status()).toBe(403);
-  await user.getByRole('button', {name: 'Account menu'}).click();
-  await user.getByRole('menuitem', {name: 'Sign out'}).click();
+  await signOutWorkspace(user);
   await expect(user).toHaveURL(/\/login$/);
   await user.getByRole('link', {name: 'Create one'}).click();
   await expect(user).toHaveURL(/\/sign-up$/);

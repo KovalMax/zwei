@@ -9,6 +9,7 @@ import {CallPresentationParticipants} from '../call-presentation.model';
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class CallParticipantsComponent {
+    @Input() public avatars = false;
     @Input({required: true}) public participants: readonly CallPresentationParticipants[] = [];
 
     public trackParticipant(_index: number, participant: CallPresentationParticipants): string { return participant.id; }

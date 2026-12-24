@@ -1,3 +1,4 @@
+import {workspaceProfile, workspaceTheme} from './workspace-actions';
 import {expect, test} from '@playwright/test';
 import {fixtureToken} from './session-helpers';
 
@@ -37,8 +38,7 @@ async function registerBaselineUser(page: import('@playwright/test').Page, email
 async function selectBaselineTheme(page: import('@playwright/test').Page, theme: typeof themes[number]): Promise<void> {
   const isDark = await page.locator('html').evaluate(element => element.classList.contains('dark-theme'));
   if (isDark !== (theme === 'dark')) {
-    await page.getByRole('button', {name: 'Account menu'}).click();
-    await page.getByRole('menuitem', {name: `Switch to ${theme} theme`}).click();
+    await workspaceTheme(page, theme);
   }
   await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}-theme\\b`));
   await expect(page.locator('body')).toHaveClass(new RegExp(`\\b${theme}-theme\\b`));
@@ -86,7 +86,7 @@ for (const theme of themes) {
         await expect(submit).toBeDisabled();
         await expect(form).toHaveAttribute('aria-busy', 'false');
         await expect(page.locator('.auth-loading')).toHaveCount(0);
-        await expect(page.getByRole('button', {name: 'Account menu'})).toHaveCount(0);
+        await expect(workspaceProfile(page)).toHaveCount(0);
         await page.evaluate(() => document.fonts.ready);
         const loadedFonts = await page.evaluate(() => Array.from(document.fonts)
           .filter(face => face.status === 'loaded').map(face => face.family));
@@ -274,7 +274,9 @@ test('stable authenticated Home, search, and group-create visual baselines', asy
       }
       await page.evaluate(() => document.fonts.ready);
       await page.screenshot({path: testInfo.outputPath(`diagnostic-${name}`), ...capture});
-      await expect(page).toHaveScreenshot(name, capture);
+      // Hosted Chromium rasterizes one antialiased pixel differently on the light desktop moon icon.
+      const maxDiffPixels = name === 'search-open-light-1440x900.png' ? 1 : 0;
+      await expect(page).toHaveScreenshot(name, {...capture, maxDiffPixels});
     };
 
     for (const theme of themes) {
@@ -301,26 +303,73 @@ test('stable authenticated Home, search, and group-create visual baselines', asy
           const bounds = element.getBoundingClientRect();
           const list = document.querySelector('.conversation-rail')!.getBoundingClientRect();
           const thread = document.querySelector('.chat-panel')!.getBoundingClientRect();
-          const targets = Array.from(element.querySelectorAll('button'), button => button.getBoundingClientRect());
+          const targets = Array.from(element.querySelectorAll('button')).filter(button => button.checkVisibility())
+            .map(button => button.getBoundingClientRect());
           return {
             separate: innerWidth <= 760 ? bounds.top >= list.bottom - 1 :
               bounds.right <= list.left + 1 && list.right <= thread.left + 1 && Math.abs(list.top - thread.top) <= 1,
-            usable: targets.every(rect => rect.width >= 44 && rect.height >= 44),
+            usable: targets.length === (innerWidth <= 760 ? 4 : 6) && targets.every(rect => rect.width >= 44 && rect.height >= 44),
           };
         });
         expect(shell).toEqual({separate: true, usable: true});
+        if (viewport.width === 390) {
+          await page.locator('app-home').evaluate(el => el.style.setProperty('--workspace-safe-bottom', '34px'));
+          await expect(nav).toHaveCSS('padding-bottom', '39px');
+          await expect.poll(() => nav.evaluate(element => {
+            const last = element.querySelector('button:last-child')!.getBoundingClientRect();
+            return innerHeight - last.bottom;
+          })).toBeGreaterThanOrEqual(39);
+          await page.screenshot({path: testInfo.outputPath(`safe-area-${theme}.png`)});
+          await page.locator('app-home').evaluate(el => el.style.removeProperty('--workspace-safe-bottom'));
+          await expect(nav).toHaveCSS('padding-bottom', '5px');
+        }
+        let resume!: () => void;
+        const hold = new Promise<void>(resolve => { resume = resolve; });
+        await page.route(/\/api\/chat\/calls\?(?!badge)/, async route => {
+          await hold;
+          await route.continue();
+        }, {times: 1});
+        await nav.getByRole('button', {name: /^Calls/}).click();
+        const loading = page.locator('.past-calls .compact-loading');
+        try {
+          await expect(loading).toBeVisible();
+          expect(await loading.evaluate(row => {
+            const spinner = row.querySelector('app-loading-spinner')!.getBoundingClientRect();
+            const box = row.getBoundingClientRect();
+            return spinner.width <= 28 && spinner.height <= 28 && spinner.top >= box.top + 16 &&
+              Math.abs(spinner.top + spinner.height / 2 - box.top - box.height / 2) <= 1;
+          })).toBe(true);
+          await page.screenshot({path: testInfo.outputPath(`calls-loading-${theme}-${viewport.width}.png`)});
+        } finally { resume(); }
+        await expect(loading).toBeHidden();
+        if (viewport.width > 760) {
+          await nav.getByRole('button', {name: 'Zwei home'}).click();
+          await expect(nav.getByRole('button', {name: 'Chats'})).toHaveAttribute('aria-current', 'page');
+          await expect(page.getByRole('menu')).toHaveCount(0);
+        }
         await nav.getByRole('button', {name: 'People'}).click();
         await page.getByPlaceholder('Name or email').fill('E2E Admin');
         await expect(page.getByRole('button', {name: 'Message E2E Admin', exact: true})).toBeVisible();
-        await nav.getByRole('button', {name: 'Me', exact: true}).click();
+        await nav.getByRole('button', {name: 'Profile', exact: true}).click();
         const profile = page.locator('.conversation-rail .profile-page');
-        await expect(profile.getByRole('heading', {name: 'Profile', exact: true})).toBeVisible();
+        await expect(profile.locator('.identity strong')).not.toBeEmpty();
         await expect(profile.locator('.profile-details')).toBeVisible();
-        expect(await nav.evaluate(element => Array.from(element.querySelectorAll('button')).every(button =>
+        await expect(nav.locator('app-avatar')).toHaveCount(0);
+        await expect(profile.locator('.identity app-avatar')).toHaveCount(1);
+        const profileIcon = nav.getByRole('button', {name: 'Profile', exact: true}).locator('zwei-icon path');
+        await expect(profileIcon).toHaveAttribute('fill', 'none');
+        await expect(profileIcon).toHaveAttribute('stroke', 'currentColor');
+        expect(await nav.evaluate(element => Array.from(element.querySelectorAll('button:has(svg)')).filter(button => button.checkVisibility()).every(button =>
           getComputedStyle(button.querySelector('svg')!).fill === getComputedStyle(button).color
         ))).toBe(true);
         expect(await profile.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
         await page.screenshot({path: testInfo.outputPath(`me-${theme}-${viewport.width}.png`)});
+        await profile.getByRole('button', {name: 'Alerts'}).click();
+        await expect(profile.getByRole('heading', {name: 'Alerts'})).toBeVisible();
+        await expect(profile.locator('.profile-details')).toBeHidden();
+        await profile.getByRole('button', {name: 'Calls'}).click();
+        await expect(profile.getByText('Defaults for your next call', {exact: false})).toBeVisible();
+        await profile.getByRole('button', {name: 'Account', exact: true}).click();
         await profile.getByRole('button', {name: 'Back to chats'}).click();
         await expect(nav.getByRole('button', {name: 'Chats'})).toHaveAttribute('aria-current', 'page');
 
@@ -330,6 +379,10 @@ test('stable authenticated Home, search, and group-create visual baselines', asy
         const result = page.getByRole('button', {name: 'Start a conversation with E2E Admin'});
         await expect(result).toBeVisible();
         await expect(result.locator('small')).toHaveText('e2e-admin@example.test');
+        await expect(page.locator('.search-field .mat-mdc-text-field-wrapper')).toHaveCSS('background-color',
+          theme === 'dark' ? 'rgb(23, 31, 30)' : 'rgb(244, 246, 239)');
+        await expect(page.locator('.search-results')).toHaveCSS('background-color',
+          theme === 'dark' ? 'rgb(32, 44, 42)' : 'rgb(255, 255, 255)');
         await expect(search).toBeFocused();
         await expect(search.locator('xpath=ancestor::mat-form-field')).toHaveClass(/mat-focused/);
         const focusedSearchOutline = await search.evaluate(input => {
@@ -350,7 +403,14 @@ test('stable authenticated Home, search, and group-create visual baselines', asy
         await saveAndCompare('search-open', theme, viewport);
 
         await search.clear();
-        await page.getByRole('button', {name: 'Create group'}).click();
+        await page.getByRole('button', {name: 'Start a conversation', exact: true}).click();
+        const sheet = page.getByRole('dialog', {name: 'Start a conversation'});
+        await expect(sheet).toBeInViewport({ratio: 1});
+        await page.screenshot({path: testInfo.outputPath(`start-${theme}-${viewport.width}.png`)});
+        await sheet.getByRole('button', {name: 'New group'}).click();
+        await page.getByRole('button', {name: 'Back to start a conversation'}).click();
+        await expect(sheet).toBeVisible();
+        await sheet.getByRole('button', {name: 'New group'}).click();
         const card = page.locator('.group-create-card');
         await expect(card.getByLabel('Group name')).toBeVisible();
         await saveAndCompare('group-create-empty', theme, viewport);

@@ -8,6 +8,7 @@ import {AuthCookieLockUnavailableError} from '../auth/auth-cookie-lock.service';
 import {HttpErrorResponse} from '@angular/common/http';
 import {browserSessionErrorMessage} from '../auth/browser-session-error';
 import {BrowserAuthMaintenanceError} from '../auth/browser-v3-auth.facade';
+import {BrowserCookieLedgerError} from '../auth/browser-cookie-ledger.model';
 
 @Component({
     standalone: false,
@@ -81,6 +82,8 @@ export class ActivationComponent implements OnInit, OnDestroy {
                 this.lockUnavailable = error instanceof AuthCookieLockUnavailableError;
                 this.setupHostUnavailable = error instanceof PasswordSetupHostError;
                 this.setupRetryMessage = error instanceof BrowserAuthMaintenanceError ? error.message
+                    : error instanceof BrowserCookieLedgerError && error.kind === 'capacity'
+                        ? 'This browser has reached its sign-in cookie limit. Your password was not submitted. Open the original email link in another browser profile, or sign out of unused sessions and try again.'
                     : error instanceof HttpErrorResponse ? browserSessionErrorMessage(error.status, error.error) ?? '' : '';
                 this.error = true;
                 this.changeDetector.markForCheck();

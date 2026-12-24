@@ -1,4 +1,4 @@
-import {Injectable, NgZone, OnDestroy, Inject} from '@angular/core';
+import {Injectable, NgZone, OnDestroy, Inject, signal} from '@angular/core';
 import {DOCUMENT} from '@angular/common';
 import {SwUpdate} from '@angular/service-worker';
 import {BehaviorSubject, Subscription} from 'rxjs';
@@ -20,8 +20,10 @@ function isOfflineAtStartup(): boolean {
 
 @Injectable({providedIn: 'root'})
 export class PwaService implements OnDestroy {
-    public canInstall = false;
-    public updateAvailable = false;
+    private readonly installable = signal(false);
+    private readonly ready = signal(false);
+    public get canInstall(): boolean { return this.installable(); }
+    public get updateAvailable(): boolean { return this.ready(); }
     public readonly offlineChanges = new BehaviorSubject(isOfflineAtStartup());
     private restoredOfflineMarker = sessionStorage.getItem(offlineSessionKey) === 'true';
     private observedOfflineEvent = false;
@@ -57,7 +59,7 @@ export class PwaService implements OnDestroy {
         window.addEventListener('beforeinstallprompt', this.installListener);
         if (updates.isEnabled) {
             this.subscriptions.add(updates.versionUpdates.subscribe(event => {
-                if (event.type === 'VERSION_READY') this.updateAvailable = true;
+                if (event.type === 'VERSION_READY') this.ready.set(true);
             }));
             this.document.addEventListener('visibilitychange', this.visibilityListener);
             this.updateTimer = setInterval(() => this.checkForUpdate(), 6 * 60 * 60 * 1000);
@@ -77,7 +79,7 @@ export class PwaService implements OnDestroy {
     public setAuthenticated(authenticated: boolean): void {
         this.authenticated = authenticated;
         if (!authenticated) this.unreadCount = 0;
-        this.canInstall = authenticated && this.deferredInstall !== undefined;
+        this.installable.set(authenticated && this.deferredInstall !== undefined);
         this.synchronizeAppBadge();
     }
 
@@ -103,7 +105,7 @@ export class PwaService implements OnDestroy {
         await prompt.prompt();
         await prompt.userChoice;
         this.deferredInstall = undefined;
-        this.canInstall = false;
+        this.installable.set(false);
     }
 
     public async applyUpdate(): Promise<void> {
@@ -128,7 +130,7 @@ export class PwaService implements OnDestroy {
         if (!isBeforeInstallPromptEvent(event)) return;
         event.preventDefault();
         this.deferredInstall = event;
-        this.canInstall = this.authenticated;
+        this.installable.set(this.authenticated);
     }
 
     private checkForUpdate(): void {

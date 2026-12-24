@@ -79,7 +79,7 @@ describe('HomeComponent', () => {
     beforeEach(async () => {
         await TestBed.configureTestingModule({
             imports: [AppModule, HomeModule],
-            providers: [{provide: AuthService, useValue: {profile: () => of({id: 'test-user'}), token: new BehaviorSubject(null), mediaPolicy: () => of({giphy_enabled: false})}}]
+            providers: [{provide: AuthService, useValue: {profile: () => of({id: 'test-user', display_name: 'Fern'}), token: new BehaviorSubject(null), sessionChanges: NEVER, mediaPolicy: () => of({giphy_enabled: false})}}]
         }).compileComponents();
     });
 
@@ -90,6 +90,17 @@ describe('HomeComponent', () => {
 
     it('should create', () => {
         expect(component).toBeTruthy();
+    });
+
+    it('opens one embedded Profile from the workspace avatar', () => {
+        fixture.detectChanges();
+        const root: HTMLElement = fixture.nativeElement;
+        const profile = root.querySelector<HTMLButtonElement>('nav button[aria-label="Profile"]');
+        expect(profile).not.toBeNull();
+        profile?.click();
+        fixture.detectChanges();
+        expect(root.querySelectorAll('app-profile').length).toBe(1);
+        expect(root.querySelector('.profile-tabs')?.textContent).toContain('Alerts');
     });
 
     it('renders only marked messages as formatting and keeps code links inert', () => {
@@ -552,7 +563,7 @@ describe('HomeComponent', () => {
         const banner = fixture.nativeElement.querySelector('.call-minimized-banner-rail') as HTMLElement | null;
         expect(banner).not.toBeNull();
         expect(banner?.querySelector('[aria-label="Return to group call"]')).not.toBeNull();
-        expect(banner?.querySelector('[aria-label="End group call for everyone"]')).not.toBeNull();
+        expect(banner?.querySelector('[aria-label="Leave or end group call"]')).not.toBeNull();
     });
 
     it('cancels a swipe when a call begins before the touch ends', async () => {
@@ -1639,7 +1650,7 @@ describe('HomeComponent', () => {
     it('safely escapes an untrusted mention name inside formatted text and preserves UTF-16 metadata', () => {
         const send = vi.fn().mockReturnValue(true);
         const home = createHomeComponent({} as ConversationService, {} as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {send, close: () => undefined} as unknown as DataProviderService, {close: () => undefined} as CallFacade);
-        home.selectedConversation = conversation('selected');
+        home.selectedConversation = {...conversation('selected'), otherUserId: 'alice'};
         home.socketReady = true;
         home.profile = {id: 'user-1'} as Profile;
         home.draft = 'Hello @Ali';
@@ -1852,7 +1863,7 @@ describe('HomeComponent', () => {
         component.ngOnDestroy();
     });
 
-    it('keeps emoji picker while exposing only the sparkle GIPHY trigger', () => {
+    it('keeps the emoji picker alongside one named GIF trigger', () => {
         fixture.detectChanges();
         const buttons = Array.from(fixture.nativeElement.querySelectorAll('button')) as HTMLButtonElement[];
         expect(buttons.some(button => button.getAttribute('aria-label') === 'Open emoji picker')).toBe(true);
@@ -1862,7 +1873,7 @@ describe('HomeComponent', () => {
         expect(buttons.find(button => button.getAttribute('aria-label') === 'Open emoji picker')?.disabled).toBe(true);
         const giphyTrigger = buttons.find(button => button.getAttribute('aria-label') === 'Open GIPHY picker');
         expect(giphyTrigger?.disabled).toBe(true);
-        expect(giphyTrigger?.textContent?.trim()).toBe('✦');
+        expect(giphyTrigger?.textContent?.trim()).toBe('GIF');
         expect(fixture.nativeElement.querySelector('[aria-label="Open sticker picker"]')).toBeNull();
         expect(fixture.nativeElement.querySelector('#sticker-picker')).toBeNull();
         component.ngOnDestroy();
@@ -1979,7 +1990,7 @@ describe('HomeComponent', () => {
         component.ngOnDestroy();
     });
 
-    it('uses the sparkle as the only GIPHY trigger and hides legacy stickers without blanking history', () => {
+    it('uses GIF as the only GIPHY trigger and hides legacy stickers without blanking history', () => {
         const legacySticker: Message = {id: 'sticker-message', conversationId: 'sticker-assets', senderId: 'peer', clientMessageId: 'client', sequence: 1, body: 'heart', contentType: 'sticker', createdAt: '2026-01-01T00:00:00Z'};
         component.selectedConversation = conversation('sticker-assets'); component.socketReady = true;
         component.messages = [
@@ -1990,15 +2001,15 @@ describe('HomeComponent', () => {
         component.selectedConversation = conversation('sticker-assets'); component.socketReady = true; component.giphyEnabled = true;
         fixture.detectChanges();
 
-        const sparkleTrigger = fixture.nativeElement.querySelector('button[aria-label="Open GIPHY picker"]') as HTMLButtonElement;
-        expect(sparkleTrigger.textContent.trim()).toBe('✦');
+        const gifTrigger = fixture.nativeElement.querySelector('button[aria-label="Open GIPHY picker"]') as HTMLButtonElement;
+        expect(gifTrigger.textContent.trim()).toBe('GIF');
         expect(fixture.nativeElement.querySelector('[aria-label="Open sticker picker"]')).toBeNull();
         expect(fixture.nativeElement.querySelector('.message-sticker')).toBeNull();
         expect(fixture.nativeElement.querySelector('.message-history').textContent).toContain('Visible text remains');
         expect(fixture.nativeElement.querySelector('.message-history').textContent).not.toContain('heart');
         component.selectedConversation = conversation('sticker-assets'); component.socketReady = true; component.giphyEnabled = true; component.giphyPickerOpen = false;
-        sparkleTrigger.disabled = false;
-        sparkleTrigger.dispatchEvent(new MouseEvent('click', {bubbles: true})); fixture.detectChanges();
+        gifTrigger.disabled = false;
+        gifTrigger.dispatchEvent(new MouseEvent('click', {bubbles: true})); fixture.detectChanges();
         expect(component.giphyPickerOpen).toBe(true);
         expect(fixture.nativeElement.querySelector('#giphy-picker')).not.toBeNull();
 
@@ -2037,6 +2048,7 @@ describe('HomeComponent', () => {
         home.cancelGiphySelection(); home.sendSelectedGiphy();
         expect(send.mock.calls.filter(([event]) => event.type === 'message.send')).toHaveLength(0);
         expect(COMPOSER_EMOJIS.length).toBeGreaterThanOrEqual(24);
+        expect(new Set(COMPOSER_EMOJIS.map(emoji => emoji.glyph)).size).toBe(COMPOSER_EMOJIS.length);
         home.ngOnDestroy();
     });
 
@@ -2349,17 +2361,89 @@ describe('HomeComponent', () => {
 
     it('routes group-call end through the same typed surface-intent dispatcher', () => {
         const end = vi.fn().mockName('end');
-        const groupCall = {state: {phase: 'active'}, end, close: () => undefined } as unknown as GroupCallFacade;
-        const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+        const state = {phase: 'active', room: {room_id: 'a', generation: 1}};
+        const groupCall = {state, end, close: () => undefined } as unknown as GroupCallFacade;
         const home = createHomeComponent({} as ConversationService, {} as AuthService, { markForCheck: vi.fn().mockName('markForCheck') } as unknown as ChangeDetectorRef, { close: () => undefined } as DataProviderService, { close: () => undefined } as CallFacade, undefined, groupCall);
 
         home.onGroupCallSurfaceIntent({ type: 'end' });
+        expect(home.confirmation?.title).toBe('End this call for everyone?');
+        home.resolveConfirmation(false);
+        home.onGroupCallSurfaceIntent({ type: 'end' });
+        state.room.generation++;
+        home.resolveConfirmation(true);
         expect(end).not.toHaveBeenCalled();
         home.onGroupCallSurfaceIntent({ type: 'end' });
-        confirm.mockRestore();
+        home.resolveConfirmation(true);
         expect(end).toHaveBeenCalledTimes(1);
 
         expect(end).toHaveBeenCalledWith();
+        home.ngOnDestroy();
+    });
+
+    it('offers leave without ending and fences both steps of the group hangup choice', () => {
+        const call = {state: {phase: 'active', room: {room_id: 'a', generation: 1}}, sessionGeneration: 1, end: vi.fn(), leave: vi.fn(), close: vi.fn()};
+        const home = createHomeComponent({} as ConversationService, {} as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef,
+            {close: vi.fn()} as unknown as DataProviderService, {close: vi.fn()} as unknown as CallFacade, undefined, call as unknown as GroupCallFacade);
+        home.onGroupCallSurfaceIntent({type: 'hangup'});
+        expect(home.confirmation?.title).toBe('Leave or end group call?');
+        home.resolveConfirmation(false);
+        expect(call.leave).not.toHaveBeenCalled();
+        home.onGroupCallSurfaceIntent({type: 'hangup'});
+        home.resolveConfirmation(true);
+        expect(home.confirmation?.title).toBe('End this call for everyone?');
+        call.sessionGeneration++;
+        home.resolveConfirmation(true);
+        expect(call.end).not.toHaveBeenCalled();
+        home.onGroupCallSurfaceIntent({type: 'hangup'});
+        home.leaveConfirmedCall();
+        expect(call.leave).toHaveBeenCalledOnce();
+        expect(call.end).not.toHaveBeenCalled();
+        home.ngOnDestroy();
+    });
+
+    it('only starts replacement from a fresh confirmation for the same presenter and session', () => {
+        const startPresentation = vi.fn();
+        const room = {room_id: 'a', generation: 1, presenter: {user_id: 'peer', device_id: 'one'}};
+        const call = {state: {phase: 'active', room}, sessionGeneration: 1, presenterGeneration: 1, startPresentation, close: vi.fn()};
+        const home = createHomeComponent({} as ConversationService, {} as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef,
+            {close: vi.fn()} as unknown as DataProviderService, {close: vi.fn()} as unknown as CallFacade, undefined, call as unknown as GroupCallFacade);
+        home.startGroupPresentation();
+        expect(home.confirmation?.action).toBe('Replace presenter');
+        home.resolveConfirmation(false);
+        home.startGroupPresentation();
+        room.presenter.device_id = 'two';
+        home.resolveConfirmation(true);
+        home.startGroupPresentation();
+        call.sessionGeneration++;
+        home.resolveConfirmation(true);
+        home.startGroupPresentation();
+        call.presenterGeneration++;
+        home.resolveConfirmation(true);
+        expect(startPresentation).not.toHaveBeenCalled();
+        home.startGroupPresentation();
+        call.state.room = {...room, presenter: {...room.presenter}};
+        home.resolveConfirmation(true);
+        home.resolveConfirmation(true);
+        expect(startPresentation).toHaveBeenCalledTimes(1);
+        home.ngOnDestroy();
+    });
+
+    it('does not transfer after the target or ownership changes during confirmation', () => {
+        const transferGroupOwnership = vi.fn();
+        const home = createHomeComponent({transferGroupOwnership} as unknown as ConversationService, {} as AuthService,
+            {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {close: vi.fn()} as unknown as DataProviderService, {close: vi.fn()} as unknown as CallFacade);
+        const owner = groupMember('user-1', 1);
+        const member = groupMember('member', 1);
+        home.profile = {id: owner.userId} as Profile;
+        const group = {...groupConversation('group'), members: [owner, member]};
+        for (const members of [[owner], [{...owner, role: 'admin' as const}, member]]) {
+            home.selectedConversation = group;
+            home.transferOwnership(member.userId);
+            expect(home.confirmation?.action).toBe('Transfer ownership');
+            home.selectedConversation = {...group, members};
+            home.resolveConfirmation(true);
+        }
+        expect(transferGroupOwnership).not.toHaveBeenCalled();
         home.ngOnDestroy();
     });
 
@@ -2544,7 +2628,6 @@ describe('HomeComponent', () => {
         const deleteGroup = vi.fn().mockName('deleteGroup');
         const createGroup = vi.fn().mockName('createGroup');
         const history = vi.fn().mockName('history').mockReturnValue(EMPTY);
-        const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
         const historyComponent = createHomeComponent({ changeGroupRole, renameGroup, addGroupMember, removeGroupMember, transferGroupOwnership, leaveGroup, deleteGroup, createGroup, history } as unknown as ConversationService, {} as AuthService, { markForCheck: vi.fn().mockName('markForCheck') } as unknown as ChangeDetectorRef, { close: () => undefined, send: vi.fn().mockName('send') } as unknown as DataProviderService, { close: () => undefined } as CallFacade);
         historyComponent.selectedConversation = group;
         historyComponent.profile = { id: owner.userId } as Profile;
@@ -2577,7 +2660,7 @@ describe('HomeComponent', () => {
         expect(leaveGroup).not.toHaveBeenCalled();
         expect(deleteGroup).not.toHaveBeenCalled();
         expect(createGroup).not.toHaveBeenCalled();
-        expect(confirm).not.toHaveBeenCalled();
+        expect(historyComponent.confirmation).toBeUndefined();
         expect(historyComponent.groupLoading).toBe(true);
         expect(historyComponent.selectedConversation?.id).toBe(group.id);
         expect(historyComponent.isCreatingGroup).toBe(true);
@@ -2636,6 +2719,28 @@ describe('HomeComponent', () => {
 
         expect(historyComponent.selectedConversation?.id).toBe(created.id);
         expect(historyComponent.isCreatingGroup).toBe(false);
+    });
+
+    it('only submits selected current contacts, at most fifteen, and resets the selection on cancel', () => {
+        const createGroup = vi.fn().mockReturnValue(throwError(() => new Error('unavailable')));
+        const home = createHomeComponent({createGroup} as unknown as ConversationService, {} as AuthService,
+            {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {} as DataProviderService, {} as CallFacade);
+        const contacts = Array.from({length: 16}, (_, index) => ({id: `contact-${index}`, display_name: `Contact ${index}`}));
+        Object.defineProperty(home, 'organization', {value: {contacts: () => contacts, failed: () => false}});
+        home.openGroupCreation();
+        home.groupName = 'Plan';
+        home.toggleInitialMember('unknown');
+        for (const contact of contacts) home.toggleInitialMember(contact.id);
+        home.createGroup();
+        expect(createGroup).toHaveBeenCalledWith('Plan', contacts.slice(0, 15).map(contact => contact.id));
+        contacts.shift();
+        home.createGroup();
+        expect(createGroup).toHaveBeenCalledTimes(1);
+        home.cancelGroupCreation();
+        home.openGroupCreation();
+        home.groupName = 'Solo';
+        home.createGroup();
+        expect(createGroup).toHaveBeenLastCalledWith('Solo', []);
     });
 
     it('keeps group creation open when creation fails and clears it on cancel', () => {
@@ -2754,14 +2859,10 @@ describe('HomeComponent', () => {
             const groupAccess = (historyComponent as unknown as {
                 groupAccess: HomeGroupAccessFacade;
             }).groupAccess;
-            vi.spyOn(window, 'confirm').mockReturnValue(true);
             historyComponent.selectedConversation = initial;
             historyComponent.conversations.next([initial]);
 
-            if (action === 'leave')
-                historyComponent.leaveGroup();
-            else
-                historyComponent.deleteGroup();
+            confirmDeparture(historyComponent, action);
             historyComponent.handleSocketEvent({ version: WEBSOCKET_PROTOCOL_VERSION, type: 'group.membership.changed', payload: { conversation_id: initial.id, membership_revision: 2, deleted: false } });
             response.next();
             response.complete();
@@ -2781,13 +2882,9 @@ describe('HomeComponent', () => {
             const groupAccess = (historyComponent as unknown as {
                 groupAccess: HomeGroupAccessFacade;
             }).groupAccess;
-            vi.spyOn(window, 'confirm').mockReturnValue(true);
             historyComponent.selectedConversation = initial;
             historyComponent.conversations.next([initial]);
-            if (action === 'leave')
-                historyComponent.leaveGroup();
-            else
-                historyComponent.deleteGroup();
+            confirmDeparture(historyComponent, action);
             historyComponent.handleSocketEvent({ version: WEBSOCKET_PROTOCOL_VERSION, type: 'group.membership.changed', payload: { conversation_id: initial.id, membership_revision: 2, deleted: true } });
             historyComponent.handleSocketEvent({ version: WEBSOCKET_PROTOCOL_VERSION, type: 'group.membership.changed', payload: { conversation_id: initial.id, membership_revision: 3, deleted: false } });
             response.next();
@@ -2804,13 +2901,9 @@ describe('HomeComponent', () => {
             const lookup = new Subject<GroupConversation>();
             const getGroup = vi.fn().mockName('getGroup').mockReturnValueOnce(NEVER).mockReturnValueOnce(lookup.asObservable()).mockReturnValueOnce(of(rejoined));
             const historyComponent = createHomeComponent({ leaveGroup: () => response.asObservable(), deleteGroup: () => response.asObservable(), getGroup, history: () => of({ messages: [] }) } as unknown as ConversationService, {} as AuthService, { markForCheck: vi.fn().mockName('markForCheck') } as unknown as ChangeDetectorRef, { send: () => true, close: () => undefined } as unknown as DataProviderService, { close: () => undefined } as CallFacade);
-            vi.spyOn(window, 'confirm').mockReturnValue(true);
             historyComponent.selectedConversation = initial;
             historyComponent.conversations.next([initial]);
-            if (action === 'leave')
-                historyComponent.leaveGroup();
-            else
-                historyComponent.deleteGroup();
+            confirmDeparture(historyComponent, action);
             historyComponent.handleSocketEvent({ version: WEBSOCKET_PROTOCOL_VERSION, type: 'group.membership.changed', payload: { conversation_id: initial.id, membership_revision: 2, deleted: false } });
             response.next();
             response.complete();
@@ -2829,13 +2922,9 @@ describe('HomeComponent', () => {
             const lookup = new Subject<GroupConversation>();
             const getGroup = vi.fn().mockName('getGroup').mockReturnValueOnce(NEVER).mockReturnValueOnce(lookup.asObservable()).mockReturnValueOnce(of(rejoined));
             const historyComponent = createHomeComponent({ leaveGroup: () => response.asObservable(), deleteGroup: () => response.asObservable(), getGroup, history: () => of({ messages: [] }) } as unknown as ConversationService, {} as AuthService, { markForCheck: vi.fn().mockName('markForCheck') } as unknown as ChangeDetectorRef, { send: () => true, close: () => undefined } as unknown as DataProviderService, { close: () => undefined } as CallFacade);
-            vi.spyOn(window, 'confirm').mockReturnValue(true);
             historyComponent.selectedConversation = initial;
             historyComponent.conversations.next([initial]);
-            if (action === 'leave')
-                historyComponent.leaveGroup();
-            else
-                historyComponent.deleteGroup();
+            confirmDeparture(historyComponent, action);
             historyComponent.handleSocketEvent({ version: WEBSOCKET_PROTOCOL_VERSION, type: 'group.membership.changed', payload: { conversation_id: initial.id, membership_revision: 2, deleted: false } });
             response.next();
             response.complete();
@@ -2853,13 +2942,9 @@ describe('HomeComponent', () => {
             const lookup = new Subject<GroupConversation>();
             const getGroup = vi.fn().mockName('getGroup').mockReturnValueOnce(NEVER).mockReturnValueOnce(lookup.asObservable());
             const historyComponent = createHomeComponent({ leaveGroup: () => response.asObservable(), deleteGroup: () => response.asObservable(), getGroup, history: () => of({ messages: [] }) } as unknown as ConversationService, {} as AuthService, { markForCheck: vi.fn().mockName('markForCheck') } as unknown as ChangeDetectorRef, { send: () => true, close: () => undefined } as unknown as DataProviderService, { close: () => undefined } as CallFacade);
-            vi.spyOn(window, 'confirm').mockReturnValue(true);
             historyComponent.selectedConversation = initial;
             historyComponent.conversations.next([initial]);
-            if (action === 'leave')
-                historyComponent.leaveGroup();
-            else
-                historyComponent.deleteGroup();
+            confirmDeparture(historyComponent, action);
             historyComponent.handleSocketEvent({ version: WEBSOCKET_PROTOCOL_VERSION, type: 'group.membership.changed', payload: { conversation_id: initial.id, membership_revision: 2, deleted: false } });
             response.next();
             response.complete();
@@ -2889,16 +2974,12 @@ describe('HomeComponent', () => {
             vi.spyOn(dataProvider, 'connectionStateChanges', 'get').mockReturnValue(connectionStates.asObservable());
             fixture.detectChanges();
             const historyComponent = component;
-            vi.spyOn(window, 'confirm').mockReturnValue(true);
             historyComponent.selectConversation(initial);
             historyComponent.socketReady = true;
             historyComponent.draft = 'Private draft';
             historyComponent.messages = [{ id: 'private-message', conversationId: initial.id, senderId: 'user-1', clientMessageId: 'private-client', sequence: 1, body: 'Private content', createdAt: '2026-01-01T00:00:00Z' }];
             historyComponent.showGroupManager = true;
-            if (action === 'leave')
-                historyComponent.leaveGroup();
-            else
-                historyComponent.deleteGroup();
+            confirmDeparture(historyComponent, action);
             historyComponent.handleSocketEvent({ version: WEBSOCKET_PROTOCOL_VERSION, type: 'group.membership.changed', payload: { conversation_id: initial.id, membership_revision: 2, deleted: false } });
             response.next();
             response.complete();
@@ -2952,13 +3033,9 @@ describe('HomeComponent', () => {
             const groupAccess = (historyComponent as unknown as {
                 groupAccess: HomeGroupAccessFacade;
             }).groupAccess;
-            vi.spyOn(window, 'confirm').mockReturnValue(true);
             historyComponent.selectedConversation = initial;
             historyComponent.conversations.next([initial]);
-            if (action === 'leave')
-                historyComponent.leaveGroup();
-            else
-                historyComponent.deleteGroup();
+            confirmDeparture(historyComponent, action);
             historyComponent.handleSocketEvent({ version: WEBSOCKET_PROTOCOL_VERSION, type: 'group.membership.changed', payload: { conversation_id: initial.id, membership_revision: 2, deleted: false } });
             response.next();
             response.complete();
@@ -2974,15 +3051,11 @@ describe('HomeComponent', () => {
             const response = new Subject<void>();
             const request = vi.fn().mockName(action).mockReturnValue(response.asObservable());
             const historyComponent = createHomeComponent({ leaveGroup: request, deleteGroup: request, getGroup: () => of(rejoined), history: () => of({ messages: [] }) } as unknown as ConversationService, {} as AuthService, { markForCheck: vi.fn().mockName('markForCheck') } as unknown as ChangeDetectorRef, { send: vi.fn().mockName('send').mockReturnValue(true), close: () => undefined } as unknown as DataProviderService, { close: () => undefined } as CallFacade);
-            vi.spyOn(window, 'confirm').mockReturnValue(true);
             historyComponent.selectedConversation = initial;
             historyComponent.conversations.next([initial]);
             historyComponent.showGroupManager = true;
 
-            if (action === 'leave')
-                historyComponent.leaveGroup();
-            else
-                historyComponent.deleteGroup();
+            confirmDeparture(historyComponent, action);
             expect(request).toHaveBeenCalledTimes(1);
             expect(request).toHaveBeenCalledWith(initial.id);
             expect(historyComponent.groupLoading).toBe(true);
@@ -3007,15 +3080,11 @@ describe('HomeComponent', () => {
             const response = new Subject<void>();
             const request = vi.fn().mockName(action).mockReturnValue(response.asObservable());
             const historyComponent = createHomeComponent({ leaveGroup: request, deleteGroup: request, getGroup: () => of(rejoined) } as unknown as ConversationService, {} as AuthService, { markForCheck: vi.fn().mockName('markForCheck') } as unknown as ChangeDetectorRef, { close: () => undefined } as DataProviderService, { close: () => undefined } as CallFacade);
-            vi.spyOn(window, 'confirm').mockReturnValue(true);
             historyComponent.selectedConversation = group;
             historyComponent.conversations.next([group]);
             historyComponent.showGroupManager = true;
 
-            if (action === 'leave')
-                historyComponent.leaveGroup();
-            else
-                historyComponent.deleteGroup();
+            confirmDeparture(historyComponent, action);
             expect(historyComponent.conversations.getValue()).toEqual([group]);
             response.next();
             response.complete();
@@ -3039,13 +3108,9 @@ describe('HomeComponent', () => {
             const response = new Subject<void>();
             const request = vi.fn().mockName(action).mockReturnValue(response.asObservable());
             const historyComponent = createHomeComponent({ leaveGroup: request, deleteGroup: request } as unknown as ConversationService, {} as AuthService, { markForCheck: vi.fn().mockName('markForCheck') } as unknown as ChangeDetectorRef, { close: () => undefined } as DataProviderService, { close: () => undefined } as CallFacade);
-            vi.spyOn(window, 'confirm').mockReturnValue(true);
             historyComponent.selectedConversation = departing;
             historyComponent.conversations.next([departing, other]);
-            if (action === 'leave')
-                historyComponent.leaveGroup();
-            else
-                historyComponent.deleteGroup();
+            confirmDeparture(historyComponent, action);
 
             historyComponent.selectedConversation = other;
             historyComponent.showGroupManager = true;
@@ -3068,13 +3133,9 @@ describe('HomeComponent', () => {
             const other = groupConversation(`unrelated-${action}`);
             const response = new Subject<void>();
             const historyComponent = createHomeComponent({ leaveGroup: () => response.asObservable(), deleteGroup: () => response.asObservable() } as unknown as ConversationService, {} as AuthService, { markForCheck: vi.fn().mockName('markForCheck') } as unknown as ChangeDetectorRef, { close: () => undefined } as DataProviderService, { close: () => undefined } as CallFacade);
-            vi.spyOn(window, 'confirm').mockReturnValue(true);
             historyComponent.selectedConversation = departing;
             historyComponent.conversations.next([departing, other]);
-            if (action === 'leave')
-                historyComponent.leaveGroup();
-            else
-                historyComponent.deleteGroup();
+            confirmDeparture(historyComponent, action);
             historyComponent.selectedConversation = other;
             historyComponent.showGroupManager = true;
             historyComponent.groupError = 'Other group error';
@@ -3108,10 +3169,9 @@ describe('HomeComponent', () => {
             },
             list: () => EMPTY,
         } as unknown as ConversationService, {} as AuthService, { markForCheck: vi.fn().mockName('markForCheck') } as unknown as ChangeDetectorRef, { close: () => undefined } as DataProviderService, { close: () => undefined } as CallFacade);
-        vi.spyOn(window, 'confirm').mockReturnValue(true);
         historyComponent.selectedConversation = first;
         historyComponent.conversations.next([first, second]);
-        historyComponent.leaveGroup();
+        confirmDeparture(historyComponent, 'leave');
         historyComponent.handleSocketEvent({ version: WEBSOCKET_PROTOCOL_VERSION, type: 'group.membership.changed', payload: { conversation_id: first.id, membership_revision: 2, deleted: false } });
         firstLeave.next();
         firstLeave.complete();
@@ -3120,7 +3180,7 @@ describe('HomeComponent', () => {
         expect(historyComponent.groupRefreshStatusVisible()).toBe(true);
 
         historyComponent.selectedConversation = second;
-        historyComponent.leaveGroup();
+        confirmDeparture(historyComponent, 'leave');
         historyComponent.handleSocketEvent({ version: WEBSOCKET_PROTOCOL_VERSION, type: 'group.membership.changed', payload: { conversation_id: second.id, membership_revision: 2, deleted: false } });
         secondLeave.next();
         secondLeave.complete();
@@ -3146,10 +3206,9 @@ describe('HomeComponent', () => {
         const newerEventLookup = new Subject<GroupConversation>();
         const getGroup = vi.fn().mockName('getGroup').mockReturnValueOnce(earlierEventLookup).mockReturnValueOnce(departureLookup).mockReturnValueOnce(newerEventLookup);
         const historyComponent = createHomeComponent({ leaveGroup: () => departure.asObservable(), getGroup } as unknown as ConversationService, {} as AuthService, { markForCheck: vi.fn().mockName('markForCheck') } as unknown as ChangeDetectorRef, { close: () => undefined } as DataProviderService, { close: () => undefined } as CallFacade);
-        vi.spyOn(window, 'confirm').mockReturnValue(true);
         historyComponent.selectedConversation = group;
         historyComponent.conversations.next([group]);
-        historyComponent.leaveGroup();
+        confirmDeparture(historyComponent, 'leave');
         historyComponent.handleSocketEvent({ version: WEBSOCKET_PROTOCOL_VERSION, type: 'group.membership.changed', payload: { conversation_id: group.id, membership_revision: 2, deleted: false } });
         departure.next();
         departure.complete();
@@ -3190,10 +3249,9 @@ describe('HomeComponent', () => {
         const group = groupConversation('pending-departure');
         const departure = new Subject<void>();
         const historyComponent = createHomeComponent({ leaveGroup: () => departure.asObservable(), getGroup: () => NEVER } as unknown as ConversationService, {} as AuthService, { markForCheck: vi.fn().mockName('markForCheck') } as unknown as ChangeDetectorRef, { close: () => undefined } as DataProviderService, { close: () => undefined } as CallFacade);
-        vi.spyOn(window, 'confirm').mockReturnValue(true);
         historyComponent.selectedConversation = group;
         historyComponent.conversations.next([group]);
-        historyComponent.leaveGroup();
+        confirmDeparture(historyComponent, 'leave');
         historyComponent.handleSocketEvent({ version: WEBSOCKET_PROTOCOL_VERSION, type: 'group.membership.changed', payload: { conversation_id: group.id, membership_revision: 2, deleted: false } });
         departure.next();
         departure.complete();
@@ -4434,6 +4492,46 @@ describe('HomeComponent', () => {
         expect(historyComponent.isLatestReadMessage(historyComponent.messages[0])).toBe(true);
     });
 
+    it('previews formatted text without changing literal messages or code', () => {
+        const selected = conversation('selected');
+        const home = createHomeComponent({} as ConversationService, {} as AuthService,
+            {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {} as DataProviderService,
+            {state: {phase: 'idle'}} as unknown as CallFacade);
+        home.selectedConversation = selected;
+        const body = '**Bold** \\*literal\\* `a\\b`';
+        const message = {id: 'latest', conversationId: selected.id, senderId: 'peer', clientMessageId: 'latest',
+            sequence: 1, body, createdAt: selected.lastMessageAt};
+        home.messages = [message];
+        expect(home.conversationSubtitle(selected)).toBe(body);
+        home.messages = [{...message, bodyFormat: 'basic_v1'}];
+        expect(home.conversationSubtitle(selected)).toBe('Bold *literal* a\\b');
+    });
+
+    for (const section of ['people', 'calls', 'me'] as const) {
+        it(`defers the read cursor until Chats replaces ${section}`, () => {
+            const send = vi.fn().mockReturnValue(true);
+            const selected = conversation('selected');
+            const home = createHomeComponent({} as ConversationService, {} as AuthService,
+                {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {send} as unknown as DataProviderService,
+                {state: {phase: 'idle'}} as unknown as CallFacade);
+            home.profile = {id: 'user-me'} as Profile;
+            home.selectedConversation = selected;
+            home.conversations.next([selected]);
+            home.socketReady = true;
+            home.changeSection(section);
+            home.handleSocketEvent({version: WEBSOCKET_PROTOCOL_VERSION, type: 'message.created', payload: {
+                id: 'hidden', conversation_id: selected.id, sender_id: selected.otherUserId, client_message_id: 'hidden',
+                sequence: 2, body: 'While away', created_at: '2026-01-01T00:00:02Z',
+            }});
+            const read = {type: 'conversation.read', payload: {conversation_id: selected.id, sequence: 2}};
+            expect(send).not.toHaveBeenCalledWith(read);
+            expect(home.conversations.value[0].unreadCount).toBe(1);
+            home.changeSection('chats');
+            expect(send).toHaveBeenCalledWith(read);
+            expect(home.conversations.value[0].unreadCount).toBe(0);
+        });
+    }
+
     it('shows an unread badge for an incoming message while the call surface is open', () => {
         const send = vi.fn().mockName('send').mockReturnValue(true);
         const selected = conversation('selected');
@@ -4993,7 +5091,8 @@ describe('HomeComponent', () => {
             const send = vi.fn<(event: ClientSocketEvent) => boolean>().mockReturnValue(true);
             const recover = vi.fn<(conversationID: string, afterSequence: number, requestID: string) => boolean>().mockReturnValue(true);
             const history = vi.fn<() => Observable<MessageHistory>>().mockReturnValue(of({messages: []}));
-            const service = {history, list: () => of([selected, other]), message: () => EMPTY} as unknown as ConversationService;
+            const list = vi.fn(() => of([selected, other]));
+            const service = {history, list, message: () => EMPTY} as unknown as ConversationService;
             const auth = {profile: () => of({id: 'user-1'}), sessionChanges} as unknown as AuthService;
             const transport = {getObservable: () => events, connectionStateChanges: state, send, recover, finishRecovery: () => undefined, close: () => undefined} as unknown as DataProviderService;
             const home = createHomeComponent(service, auth, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, transport, {state$: of({phase: 'idle'}), close: () => undefined} as unknown as CallFacade);
@@ -5016,7 +5115,7 @@ describe('HomeComponent', () => {
                 }});
                 state.next('ready');
             };
-            return {home, other, state, events, sessionChanges, history, messageSends, reconnect, openRecovery};
+            return {home, other, state, events, sessionChanges, history, messageSends, reconnect, openRecovery, list};
         }
 
         it.each([0, 10_000])('replays the original command after full recovery at %i ms', delay => fakeAsync(async () => {
@@ -5134,6 +5233,105 @@ describe('HomeComponent', () => {
             expect(home.historyCursor).toBe('current-cursor');
             home.ngOnDestroy();
         }));
+
+        it('isolates committed text, formatting and mentions across switch, Back, send and session change', () => {
+            const first = {...conversation('first'), kind: 'direct' as const, otherUserId: 'user-2', otherDisplayName: 'Alice'};
+            const {home, other, messageSends, sessionChanges} = startHome(first);
+            home.draft = '@Al';
+            home.onDraftChange();
+            home.selectMention();
+            const input = document.createElement('textarea');
+            input.value = home.draft;
+            input.select();
+            home.applyFormat('bold', input);
+            const formatted = home.draft;
+            expect(home.draftFormatted).toBe(true);
+            expect(home.draftMentionNames()).toEqual(['Alice']);
+            home.selectConversation(other);
+            expect(home.draft).toBe('');
+            expect(home.draftFormatted).toBe(false);
+            home.sendMessage();
+            expect(messageSends()).toEqual([]);
+            home.draft = 'Other only';
+            home.onDraftChange();
+            home.closeConversation();
+            expect(home.draft).toBe('');
+            home.selectConversation(first);
+            expect(home.draft).toBe(formatted);
+            expect(home.draftFormatted).toBe(true);
+            expect(home.draftMentionNames()).toEqual(['Alice']);
+            home.sendMessage();
+            expect(messageSends()).toHaveLength(1);
+            expect(messageSends()[0].payload).toMatchObject({conversation_id: first.id, body: formatted});
+            home.selectConversation(other);
+            expect(home.draft).toBe('Other only');
+            home.selectConversation(first);
+            expect(home.draft).toBe('');
+            home.draft = 'New private text';
+            sessionChanges.next();
+            expect(home.draft).toBe('');
+            home.selectConversation(other);
+            expect(home.draft).toBe('');
+            home.ngOnDestroy();
+        });
+
+        it.each([{joinedAt: '2026-02-01T00:00:00Z'}, {visibleFromSequence: 10}])('drops active group composer across rejoin without quarantine: %o', changed => {
+            const self = groupMember('user-1', 1);
+            const peer = groupMember('user-2', 1);
+            const group = {...groupConversation('group'), members: [self, peer]};
+            const {home, other, list, messageSends} = startHome(group);
+            home.draft = '@';
+            home.onDraftChange();
+            home.selectMention();
+            const input = document.createElement('textarea');
+            input.value = home.draft;
+            input.select();
+            home.applyFormat('bold', input);
+            const refresh = (membershipRevision: number, actor: GroupMember) => {
+                const next = {...group, membershipRevision, members: [actor, {...peer, role: 'admin' as const}]};
+                list.mockReturnValue(of([next, other]));
+                home.refreshChats();
+                expect(home.selectedConversation).toMatchObject({membershipRevision});
+                return next;
+            };
+            refresh(2, {...self});
+            expect(home.draft).toBe('**@user-2 **');
+            expect(home.draftFormatted).toBe(true);
+            expect(home.draftMentionNames()).toEqual(['user-2']);
+            const rejoined = refresh(3, {...self, ...changed});
+            const empty = () => {
+                expect(home.draft).toBe('');
+                expect(home.draftFormatted).toBe(false);
+                expect(home.draftMentionNames()).toEqual([]);
+                home.sendMessage();
+                expect(messageSends()).toEqual([]);
+            };
+            empty();
+            home.selectConversation(other);
+            home.selectConversation(rejoined);
+            empty();
+            home.ngOnDestroy();
+        });
+
+        it('removes departed mention targets and discards parked drafts when group access becomes uncertain', () => {
+            const group = {...groupConversation('group'), members: [groupMember('user-1', 1), groupMember('user-2', 1)]};
+            const {home, other} = startHome(group);
+            home.draft = '@';
+            home.onDraftChange();
+            home.selectMention();
+            expect(home.draftMentionNames()).toEqual(['user-2']);
+            home.selectConversation(other);
+            home.selectConversation({...group, membershipRevision: 2, members: group.members.slice(0, 1)});
+            expect(home.draft).toBe('@user-2 ');
+            home.selectConversation({...group, membershipRevision: 3});
+            expect(home.draftMentionNames()).toEqual([]);
+            home.selectConversation(other);
+            home.handleSocketEvent({version: WEBSOCKET_PROTOCOL_VERSION, type: 'group.membership.changed',
+                payload: {conversation_id: group.id, membership_revision: 4, deleted: true}});
+            home.selectConversation({...group, membershipRevision: 5});
+            expect(home.draft).toBe('');
+            home.ngOnDestroy();
+        });
 
         it('recovers a send while a different conversation is selected', () => {
             const {home, other, reconnect, messageSends} = startHome();
@@ -5864,12 +6062,18 @@ describe('HomeComponent', () => {
             fixture.detectChanges();
             expect(trigger.getAttribute('aria-expanded')).toBe('true');
 
-            composer.focus();
-            composer.click();
+            if (trigger === settings) {
+                expect(composer.closest('[inert]')).not.toBeNull();
+                host.querySelector<HTMLElement>('.settings-backdrop')!.click();
+            } else {
+                composer.focus();
+                composer.click();
+            }
             fixture.detectChanges();
             expect(host.querySelector(panel)).toBeNull();
             expect(trigger.getAttribute('aria-expanded')).toBe('false');
-            expect(document.activeElement).toBe(composer);
+            expect(composer.closest('[inert]')).toBeNull();
+            expect(document.activeElement).toBe(trigger === settings ? settings : composer);
 
             trigger.click();
             fixture.detectChanges();
@@ -5908,7 +6112,7 @@ describe('HomeComponent', () => {
         const summary = fixture.nativeElement.querySelector('.group-presence-heading small') as HTMLElement | null;
         expect(summary?.textContent?.trim()).toBe('2 members online');
         const rows = Array.from(fixture.nativeElement.querySelectorAll('.group-presence-list li')) as HTMLLIElement[];
-        expect(rows.map(row => row.querySelector('.group-presence-name')?.textContent?.trim())).toEqual(['Bob', 'Zoe', 'Alice']);
+        expect(rows.map(row => row.querySelector('.group-presence-name strong')?.textContent?.trim())).toEqual(['Bob', 'Zoe', 'Alice']);
         expect(rows.map(row => row.querySelector('.group-presence-state')?.textContent?.trim())).toEqual(['Online', 'Online', 'Offline']);
 
         component.handleSocketEvent({version: WEBSOCKET_PROTOCOL_VERSION, type: 'presence.changed', payload: {user_id: 'user-z', online: false}});
@@ -5951,6 +6155,18 @@ function pushIntentHome(intents: Subject<PushClickIntent>): {home: HomeComponent
 
 function conversation(id: string): Conversation {
     return { id, otherUserId: `user-${id}`, otherDisplayName: id, otherEmail: `${id}@example.test`, createdAt: '2026-01-01T00:00:00Z', lastMessageAt: '2026-01-01T00:00:00Z', unreadCount: 0 };
+}
+
+function confirmDeparture(home: HomeComponent, action: 'leave' | 'delete'): void {
+    const group = home.groupSelected;
+    if (!group) throw new Error('Expected selected group');
+    const actor = groupMember(action === 'delete' ? 'user-1' : 'user-2', 1);
+    home.profile = {id: actor.userId} as Profile;
+    home.selectedConversation = {...group, members: [actor]};
+    if (action === 'leave') home.leaveGroup();
+    else home.deleteGroup();
+    expect(home.confirmation?.action).toBe(action === 'leave' ? 'Leave group' : 'Delete group');
+    home.resolveConfirmation(true);
 }
 
 function groupConversation(id: string): GroupConversation {
