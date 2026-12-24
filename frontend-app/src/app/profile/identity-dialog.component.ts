@@ -36,7 +36,7 @@ type Panel = 'Edit profile' | 'Availability' | 'Silence alerts';
                         @if (textSaved()) { <p role="status">Profile text saved. Picture changes are pending.</p> }
                         <footer>
                             <button type="button" [disabled]="busy" (click)="close()">Cancel</button>
-                            <button class="primary" type="submit" [disabled]="busy || !validName || length > 160">Save profile</button>
+                            <button class="primary" type="submit" [disabled]="busy || pictureNeedsReplacement || !validName || length > 160">Save profile</button>
                         </footer>
                     </form>
                 } @else if (title === 'Availability') {
@@ -108,6 +108,10 @@ export class IdentityDialogComponent {
         return !!name && new TextEncoder().encode(name).length <= 100;
     }
     protected get busy(): boolean { return this.identity.saving() || !!this.picture()?.saving(); }
+    protected get pictureNeedsReplacement(): boolean {
+        const picture = this.picture();
+        return !!picture?.error() && !picture.pending();
+    }
     private get normalizedBio(): string { return this.bio.replace(/\r\n|[\r\n]/g, ' ').trim(); }
     protected get length(): number { return Array.from(this.normalizedBio).length; }
 
@@ -151,7 +155,7 @@ export class IdentityDialogComponent {
     }
 
     protected save(): void {
-        if (this.busy || !this.validName || this.length > 160 || !this.original) return;
+        if (this.busy || this.pictureNeedsReplacement || !this.validName || this.length > 160 || !this.original) return;
         const update: Partial<Pick<Identity, 'display_name' | 'bio'>> = {};
         if (this.display.trim() !== this.original.display_name) update.display_name = this.display.trim();
         if (this.normalizedBio !== this.original.bio) update.bio = this.normalizedBio;

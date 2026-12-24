@@ -1,4 +1,4 @@
-import {HttpClient} from '@angular/common/http';
+import {HttpClient, HttpErrorResponse} from '@angular/common/http';
 import {Component, DestroyRef, ElementRef, effect, inject, input, signal} from '@angular/core';
 import {takeUntilDestroyed} from '@angular/core/rxjs-interop';
 import {catchError, filter, fromEvent, merge, of, switchMap, timer} from 'rxjs';
@@ -28,7 +28,7 @@ interface Picture {jpeg: string | null; bio: string}
             @if (pending()?.file || (!pending() && picture()?.jpeg)) {
                 <button type="button" [disabled]="saving()" (click)="deferred() ? stageRemoval() : save(null)">Remove picture</button>
             }
-            @if (failed()) { <small role="alert">Could not save this picture. Check the image and try again.</small> }
+            @if (error(); as message) { <small class="picture-help" role="alert">{{ message }}</small> }
         }
     `,
     styles: `
@@ -57,7 +57,7 @@ export class AvatarComponent {
     readonly showBio = input(false);
     protected readonly picture = signal<Picture | null>(null);
     readonly saving = signal(false);
-    protected readonly failed = signal(false);
+    readonly error = signal('');
     private readonly host = inject(ElementRef<HTMLElement>);
     private readonly destroyRef = inject(DestroyRef);
     private readonly http = inject(HttpClient);
@@ -96,21 +96,26 @@ export class AvatarComponent {
         const file = input.files?.[0];
         input.value = '';
         if (!file) return;
-        if (file.size > 5 * 1024 * 1024 || !['image/png', 'image/jpeg'].includes(file.type)) {
-            this.failed.set(true);
+        this.pending.set(undefined);
+        this.error.set('');
+        if (file.size > 5 * 1024 * 1024) {
+            this.error.set('This picture is larger than 5 MB. Choose a smaller picture.');
+            return;
+        }
+        if (!['image/png', 'image/jpeg'].includes(file.type)) {
+            this.error.set('Choose a JPEG or PNG picture. HEIC photos aren’t supported.');
             return;
         }
         if (!this.deferred()) { this.save(file); return; }
         this.saving.set(true);
         const reader = new FileReader();
-        const invalid = () => { this.saving.set(false); this.failed.set(true); };
+        const invalid = () => { this.saving.set(false); this.error.set('This picture could not be opened. Choose another JPEG or PNG.'); };
         reader.onerror = invalid;
         reader.onload = () => {
             const image = new Image();
             image.onerror = invalid;
             image.onload = () => {
                 this.pending.set({file, preview: image.src});
-                this.failed.set(false);
                 this.saving.set(false);
             };
             image.src = String(reader.result);
@@ -120,7 +125,7 @@ export class AvatarComponent {
 
     protected stageRemoval(): void {
         this.pending.set(this.picture()?.jpeg ? {file: null} : undefined);
-        this.failed.set(false);
+        this.error.set('');
     }
 
     commit(done: () => void): void {
@@ -132,9 +137,9 @@ export class AvatarComponent {
     protected save(file: File | null, done?: () => void): void {
         if (this.saving()) return;
         this.saving.set(true);
-        this.failed.set(false);
+        this.error.set('');
         const id = this.id();
-        if (!id) { this.saving.set(false); this.failed.set(true); return; }
+        if (!id) { this.saving.set(false); this.error.set('Your profile is unavailable. Reopen Profile and try again.'); return; }
         const url = this.pictureURL(id);
         (file ? this.http.put(url, file) : this.http.delete(url)).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
             next: () => {
@@ -144,7 +149,12 @@ export class AvatarComponent {
                 this.version.update(value => value + 1);
                 done?.();
             },
-            error: () => { this.saving.set(false); this.failed.set(true); },
+            error: (error: HttpErrorResponse) => {
+                this.saving.set(false);
+                this.error.set(error.status === 413 ? 'This picture is larger than the upload limit. Choose a smaller picture.' :
+                    error.status === 400 || error.status === 415 ? 'The server could not read this picture. Choose another JPEG or PNG.' :
+                    'Could not save the picture. Try saving again.');
+            },
         });
     }
 }

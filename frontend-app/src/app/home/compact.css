@@ -46,6 +46,16 @@ app-home .workspace .chat-panel .chat-header button.call-button.video-entry { ma
         opacity: 0;
     }
 }
+@media (hover: none) and (pointer: coarse) {
+    app-home .message-list .message-tools { order: 0; background: transparent; }
+    app-home .message-list .message-bubble .message-tools .message-more {
+        padding: 0; font-size: 11px; letter-spacing: 1px; color: var(--chat-muted);
+        background: transparent;
+    }
+    app-home .message-list .message-bubble .message-tools .message-more:is(:active, :focus-visible) {
+        color: var(--chat-text-strong); background: var(--zwei-brand-surface);
+    }
+}
 app-home .workspace .message-history .message-list .message-bubble:not(.message-system) {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -383,6 +393,22 @@ html.dark-theme app-home .workspace .chat-panel:has(.chat-empty) form.composer:h
 }
 app-home .workspace .conversation-rail .rail-heading button:is(.new-group-button,.pull-refresh-control) {
     background: var(--grove-paper); color: var(--chat-text-strong); border-radius: 50%; cursor: pointer;
+}
+@media (hover: hover) {
+    app-home .workspace .conversation-rail .rail-heading button:is(.new-group-button,.pull-refresh-control):enabled:hover {
+        background: var(--zwei-brand-surface); color: var(--zwei-brand-text);
+    }
+}
+app-home .workspace .conversation-rail .rail-heading button:is(.new-group-button,.pull-refresh-control):enabled:active {
+    background: var(--zwei-mint); color: var(--zwei-mint-ink);
+}
+app-home .workspace .conversation-rail .rail-heading button:is(.new-group-button,.pull-refresh-control):focus-visible {
+    outline: 2px solid var(--zwei-focus); outline-offset: -2px;
+}
+app-home .workspace .conversation-rail .rail-heading .pull-refresh-control:disabled { opacity: .6; cursor: default; }
+@media (prefers-reduced-motion: no-preference) {
+    app-home .rail-heading .pull-refresh-control[aria-busy=true] zwei-icon { animation: refresh-chats-spin .8s linear infinite; }
+    @keyframes refresh-chats-spin { to { transform: rotate(360deg); } }
 }
 app-home .conversation-rail .discovery-row .search-field .mdc-floating-label {
     font: 500 14px/1.4 var(--zwei-font); letter-spacing: normal;
