@@ -268,11 +268,13 @@ app-home .workspace .stage-column .group-call-card.zwei-call-frame {
     padding: 6px 8px max(8px, env(safe-area-inset-bottom)); border: 0; border-radius: 0;
     background: var(--grove-panel); box-shadow: none; --chat-surface: var(--grove-panel);
 }
-app-home .group-call-card .zwei-call-frame-header { padding: 4px 52px 6px 6px; gap: 6px; border: 0; background: var(--grove-panel); }
+app-home .group-call-card .zwei-call-frame-header { min-height: 52px; box-sizing: border-box; padding: 0 52px 0 6px; align-items: center; gap: 8px; border: 0; background: var(--grove-panel); }
+app-home .workspace .group-call-card .zwei-call-frame-collapse { top: 10px; right: 8px; }
 app-home .group-call-card .zwei-call-frame-header app-call-profile .call-presentation-avatar { width: 40px; height: 40px; flex-basis: 40px; }
 app-home .group-call-card .zwei-call-frame-header .call-presentation-copy strong { font: 700 16px/1.3 var(--zwei-font); }
 app-home .group-call-card .zwei-call-frame-header .call-presentation-copy span,
 app-home .group-call-card .group-invitation-status { font: 500 13px/1.4 var(--zwei-font); }
+app-home .group-call-card .group-invitation-status { color: var(--chat-muted); white-space: nowrap; }
 app-home .group-call-card .group-audio:not(.devices-expanded) .group-call-devices,
 app-home .group-call-card .group-audio:not(.devices-expanded) .group-call-roster h3 { display: none; }
 app-home .group-call-card .group-audio:not(.devices-expanded) .group-call-content-inner { align-content: safe center; }

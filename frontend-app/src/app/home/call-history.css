@@ -33,8 +33,9 @@
     outline: 2px solid var(--zwei-focus); outline-offset: -2px;
 }
 .past-event {
-    display: flex; align-items: center; gap: 4px; margin: 0 auto;
-    background: transparent; color: var(--chat-text);
+    display: flex; align-items: center; justify-content: space-between; align-self: center;
+    gap: 4px; margin: 0 auto; width: min(100%, 340px); box-sizing: border-box;
+    background: transparent; color: var(--chat-muted);
     font: 500 12px/1.4 var(--zwei-font);
 }
 .past-event button {
@@ -42,8 +43,8 @@
     border: 0; border-radius: 16px; background: transparent; color: inherit; cursor: pointer;
 }
 .past-event button:focus-visible { outline: 2px solid currentColor; }
-.past-event { align-self: center; max-width: 100%; box-sizing: border-box; }
+.past-event span { min-width: 0; overflow-wrap: anywhere; }
 .past-event button:disabled { display: none; }
 .past-event button { flex: 0 0 44px; }
 .past-event button:disabled { opacity: .55; cursor: default; }
-.past-event.missed { font-weight: 800; text-decoration: underline; text-underline-offset: 3px; }
+.past-event.missed { color: var(--chat-text-strong); font-weight: 800; text-decoration: underline; text-underline-offset: 3px; }

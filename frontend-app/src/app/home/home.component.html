@@ -85,7 +85,8 @@
                 <button type="button" class="thread-more" [attr.aria-label]="section === 'calls' ? 'Close Calls' : 'Close People'" (click)="changeSection('chats')">×</button>
             }
             <button *ngIf="section === 'chats' && !searchQuery.trim()" class="pull-refresh-control" type="button"
-                [disabled]="pullRefreshing || groupSnapshotLoading" (click)="refreshChats()" [attr.aria-label]="pullRefreshing ? 'Refreshing chats…' : 'Refresh chats'" title="Refresh chats">
+                [disabled]="pullRefreshing || groupSnapshotLoading" (click)="refreshChats()" [attr.aria-label]="pullRefreshing ? 'Refreshing chats…' : 'Refresh chats'"
+                matTooltip="Refresh chats" matTooltipPosition="below" matTooltipShowDelay="300">
                 <zwei-icon name="sync"></zwei-icon>
             </button>
             <button *ngIf="section !== 'calls'" type="button" class="new-group-button" (click)="openStartSheet()" aria-label="Start a conversation" title="Start a conversation"><zwei-icon name="compose"></zwei-icon></button>
@@ -93,7 +94,7 @@
         <app-notice *ngIf="departedGroupRefreshFailed && !showDepartedGroupStatus" kind="error" [message]="(groupMembershipRefreshError || 'Could not refresh group membership.') + ' The group is hidden until access is verified.'" actionLabel="Refresh chats" (action)="refreshChats()"></app-notice>
         <app-minimized-call-banner *ngIf="isCallMinimized() && !selectedConversation" variant="rail" [title]="'Call with ' + callDisplayName()" [detail]="callDurationLabel()" [restoreLabel]="'Return to call with ' + callDisplayName()" [endLabel]="'End ongoing call'" [supportReference]="call.state.supportRef || ''" [sharing]="!!(call.state.screenShareStream || call.state.remoteScreenStream)" [cameraOn]="!!call.state.cameraStream" (restore)="restoreCall()" (end)="call.end()"
             [actions]="call.state.phase === 'active' ? directCallActions() : []" (action)="onDirectCallAction($event)"></app-minimized-call-banner>
-        <app-minimized-call-banner *ngIf="groupCall?.isOngoing && groupCallMinimized && !selectedConversation" variant="rail" [title]="groupCallProfile().name" [detail]="groupCall.state.statusLabel" restoreLabel="Return to group call" [canEnd]="groupCall.state.phase === 'active'" endLabel="Leave or end group call" [duration]="callDurationLabel()" endText="End call" [supportReference]="groupCall.state.supportRef || ''" [sharing]="groupCall.state.sharing" [cameraOn]="!!groupCall.state.cameraStream" (restore)="restoreGroupCall()" (end)="onGroupCallSurfaceIntent({type: 'hangup'})"
+        <app-minimized-call-banner *ngIf="groupCall?.isOngoing && groupCallMinimized && (!selectedConversation || hubOpen)" variant="rail" [title]="groupCallProfile().name" [detail]="groupCall.state.statusLabel" restoreLabel="Return to group call" [canEnd]="groupCall.state.phase === 'active'" endLabel="Leave or end group call" [duration]="callDurationLabel()" endText="End call" [supportReference]="groupCall.state.supportRef || ''" [sharing]="groupCall.state.sharing" [cameraOn]="!!groupCall.state.cameraStream" (restore)="restoreGroupCall()" (end)="onGroupCallSurfaceIntent({type: 'hangup'})"
             [group]="true" [solo]="!!groupCall.state.soloPrompt" (stay)="groupCall.stayInSoloCall()"
             [actions]="groupCall.state.phase === 'active' ? groupCallActions() : []" (action)="onGroupCallAction($event)"></app-minimized-call-banner>
         @if (hubOpen && (call.state.phase === 'ended' || call.state.phase === 'error')) {
@@ -362,16 +363,17 @@
                     <app-avatar [id]="member.userId" [initials]="member.displayName.slice(0, 1)"></app-avatar>
                     <span class="group-presence-dot" [class.online]="isGroupMemberOnline(member)" aria-hidden="true"></span>
                     <details class="group-presence-name" #memberDetails (toggle)="memberDetails.open">
-                        <summary>{{ member.displayName }}</summary>
+                        <summary><span>{{ member.displayName }}</span><small class="group-presence-state" [class.online]="isGroupMemberOnline(member)">{{ !presenceReady ? 'Checking…' : (isGroupMemberOnline(member) ? availabilityLabel(member.userId) : 'Offline') }}</small></summary>
                         @if (memberDetails.open) {
-                            <small>{{ member.role }}</small>
-                            @if (directForMember(member); as direct) {
-                                <button type="button" (click)="selectConversation(direct)">Message</button>
-                            }
-                            <app-avatar class="edit" [id]="member.userId" [initials]="member.displayName.slice(0, 1)" [showBio]="true"></app-avatar>
+                            <div class="group-member-details">
+                                <app-avatar class="bio-only" [id]="member.userId" [showBio]="true"></app-avatar>
+                                <div><small>{{ member.role }}</small>
+                                @if (directForMember(member); as direct) {
+                                    <button type="button" (click)="selectConversation(direct)">Message</button>
+                                }</div>
+                            </div>
                         }
                     </details>
-                    <small class="group-presence-state" [class.online]="isGroupMemberOnline(member)">{{ !presenceReady ? 'Checking…' : (isGroupMemberOnline(member) ? availabilityLabel(member.userId) : 'Offline') }}</small>
                 </li>
             </ul>
             <div class="group-presence-heading" *ngIf="currentRole()">
@@ -402,7 +404,7 @@
                 <app-notice *ngIf="groupError" kind="error" [message]="groupError"></app-notice><span class="group-settings-loading" *ngIf="groupLoading" role="status">Saving group settings…</span><section class="group-settings-section group-danger-zone"><div><h3>Group access</h3><p>Leaving removes this group from your chat list. Deleting removes it for everyone.</p></div><div class="group-danger-actions"><button type="button" (click)="leaveGroup()" [disabled]="groupLoading">Leave group</button><button type="button" *ngIf="canDeleteGroup()" (click)="deleteGroup()" [disabled]="groupLoading">Delete group</button></div></section>
             </div>
         </section>
-        <app-minimized-call-banner *ngIf="groupCall?.isOngoing && groupCallMinimized && selectedConversation" variant="group" [title]="groupCallProfile().name" [detail]="groupCall.state.statusLabel" restoreLabel="Return to group call" [canEnd]="groupCall.state.phase === 'active'" endLabel="Leave or end group call" [duration]="callDurationLabel()" endText="End call" [supportReference]="groupCall.state.supportRef || ''" [sharing]="groupCall.state.sharing" [cameraOn]="!!groupCall.state.cameraStream" (restore)="restoreGroupCall()" (end)="onGroupCallSurfaceIntent({type: 'hangup'})"
+        <app-minimized-call-banner *ngIf="groupCall?.isOngoing && groupCallMinimized && selectedConversation && !hubOpen" variant="group" [title]="groupCallProfile().name" [detail]="groupCall.state.statusLabel" restoreLabel="Return to group call" [canEnd]="groupCall.state.phase === 'active'" endLabel="Leave or end group call" [duration]="callDurationLabel()" endText="End call" [supportReference]="groupCall.state.supportRef || ''" [sharing]="groupCall.state.sharing" [cameraOn]="!!groupCall.state.cameraStream" (restore)="restoreGroupCall()" (end)="onGroupCallSurfaceIntent({type: 'hangup'})"
             [group]="true" [solo]="!!groupCall.state.soloPrompt" (stay)="groupCall.stayInSoloCall()"
             [actions]="groupCall.state.phase === 'active' ? groupCallActions() : []" (action)="onGroupCallAction($event)"></app-minimized-call-banner>
         @if (videoStage) {
@@ -451,6 +453,8 @@
                 @if (canManageGroup()) {
                     <button type="button" (click)="$event.stopPropagation(); stageMore.close(); toggleGroupManager()"><zwei-icon name="group"></zwei-icon>Manage group</button>
                 }
+                <button type="button" (click)="stageMore.close(); changeSection('calls')"><zwei-icon name="call"></zwei-icon>Calls</button>
+                <button type="button" (click)="stageMore.close(); changeSection('me')"><zwei-icon name="person"></zwei-icon>Profile &amp; settings</button>
             </dialog>
         }
         <div class="call-layout">

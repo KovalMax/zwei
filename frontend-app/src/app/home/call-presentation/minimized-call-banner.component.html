@@ -13,15 +13,17 @@
                 [matTooltip]="endLabel" [matTooltipDisabled]="variant !== 'group'" matTooltipPosition="below" (click)="end.emit()">{{ endText }}</button>
     }
     @if (actions.length || (group && supportReference)) {
-        <button class="quick-call" type="button" aria-label="Call controls" title="Call controls" aria-haspopup="dialog" (click)="openControls(controls)">•••</button>
+        <button class="quick-call" type="button" aria-label="Call controls" title="Call controls" aria-haspopup="dialog" (click)="openControls(controls)"><zwei-icon name="sliders"></zwei-icon></button>
     }
     <button *ngIf="group && canEnd" type="button" class="call-minimized-end" [attr.aria-label]="endLabel" aria-haspopup="dialog" (click)="end.emit()">
         <zwei-icon name="call_end"></zwei-icon>
     </button>
 </div>
-<dialog #controls class="quick-controls" aria-label="Call controls">
-    <strong>{{ title }}</strong>
-    <app-copy-support-reference *ngIf="group && supportReference" [reference]="supportReference" [compact]="true"></app-copy-support-reference>
+<dialog #controls class="quick-controls chat-actions minimized-controls" aria-label="Call controls">
+    <header>
+        <div><strong>Call controls</strong><small>{{ title }}</small></div>
+        <button autofocus type="button" aria-label="Close" (click)="controls.close()">×</button>
+    </header>
     @if (cameras().length) {
         <label>Camera for next start
             <select #camera (change)="preferCamera(camera)">
@@ -38,8 +40,11 @@
     @for (item of actions; track item.id) {
         @if (item.id !== 'screen-share') {
             <button type="button" [disabled]="item.disabled" [attr.aria-pressed]="item.active"
-                    (click)="action.emit(item.id)">{{ item.label }}</button>
+                    (click)="action.emit(item.id)"><zwei-icon [name]="item.id === 'mute' ? 'audio_track' : item.active ? 'videocam' : 'videocam_off'"></zwei-icon>{{ item.label }}</button>
         }
     }
-    <button autofocus type="button" (click)="controls.close()">Close</button>
+    <div class="minimized-support" *ngIf="group && supportReference">
+        <small>Call support</small>
+        <app-copy-support-reference [reference]="supportReference" [compact]="true"></app-copy-support-reference>
+    </div>
 </dialog>

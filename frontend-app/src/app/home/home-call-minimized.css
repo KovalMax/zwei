@@ -54,6 +54,7 @@ app-home dialog.chat-actions header {
     display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-left: 12px;
     font: 700 17px/1.35 var(--zwei-font); overflow-wrap: anywhere;
 }
+app-home dialog.chat-actions > header { margin-bottom: 6px; }
 app-home dialog.chat-actions button {
     display: flex; gap: 12px; align-items: center; text-align: left; padding: 0 12px; margin: 0;
     font: 500 15px var(--zwei-font); background: transparent; border: none;
@@ -63,7 +64,7 @@ app-home dialog.chat-actions button:hover { background: var(--grove-paper); }
 app-home dialog.chat-actions button:disabled { opacity: .6; cursor: default; }
 app-home dialog.chat-actions button:focus-visible, app-home .group-strip .stay:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 app-home .call-minimized-banner.group-strip {
-    display: flex; min-height: 52px; gap: 2px; padding: 4px; border: 0;
+    display: flex; min-height: 56px; gap: 6px; padding: 6px; border: 0;
     color: var(--chat-text-strong); background: var(--grove-panel); margin-bottom: 4px;
 }
 app-home .group-strip .call-minimized-summary { flex: 1; align-items: center; gap: 6px; }
@@ -78,10 +79,21 @@ app-home .group-strip .quick-call { flex: 0 0 44px; }
 app-home .group-strip { container-type: inline-size; }
 app-home .group-strip button.call-minimized-end { display: grid; place-items: center; flex: 0 0 44px; background: var(--zwei-danger); color: white; }
 app-home .group-strip .strip-actions button { width: 44px; height: 44px; min-width: 44px; border: 0; }
+app-home .group-strip .strip-actions button { background: var(--grove-paper); color: var(--chat-text-strong); }
+app-home .group-strip .strip-actions button[aria-pressed=true] { background: var(--zwei-brand-surface); color: var(--zwei-brand-text); }
+app-home .quick-call { display: grid; place-items: center; }
 @container (max-width: 480px) { app-home .group-strip .strip-actions { display: none; } }
 app-home .quick-call:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 app-home dialog.quick-controls .support-reference-details { position: static !important; width: auto; overflow-wrap: anywhere; }
-app-home .quick-controls label, app-home .quick-controls select { display:block; width:100%; margin-top:10px; min-height:44px; font:inherit; background:var(--grove-panel); color:inherit; }
+app-home .minimized-controls header small { display: block; color: var(--chat-muted); font: 500 13px var(--zwei-font); }
+app-home .minimized-controls label { display: grid; gap: 6px; padding: 8px 12px; font: 500 13px var(--zwei-font); }
+app-home .minimized-controls select { width: 100%; min-height: 44px; padding: 0 10px; font: inherit; border: 1px solid var(--chat-line-strong); border-radius: 12px; background: var(--grove-paper); color: inherit; }
+app-home .minimized-controls > p { margin: 8px 12px; color: var(--chat-muted); }
+app-home .minimized-controls .minimized-support { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 12px 0; padding-top: 6px; border-top: 1px solid var(--chat-line); }
+app-home .minimized-controls .minimized-support button { width: 44px; padding: 0; justify-content: center; }
+app-home .minimized-controls .minimized-support:has(.support-reference-details) { flex-wrap: wrap; }
+app-home .minimized-controls .minimized-support:has(.support-reference-details) app-copy-support-reference { flex: 0 0 100%; min-width: 0; }
+app-home .minimized-controls .minimized-support .support-reference-details { max-width: 100%; }
 @media (max-width: 430px) {
     app-home .call-minimized-banner:has(.quick-call) .call-minimized-summary { padding-block: 0; }
     app-home .call-minimized-banner:has(.quick-call) .call-minimized-end { white-space: normal; max-width: 64px; padding: 2px 4px; line-height: 1.15; }

@@ -2313,6 +2313,28 @@ test('four group call participants can turn their cameras on independently', asy
           const menu = owner.getByRole('dialog', {name: 'Group call actions'});
           await expect(menu.getByRole('button', {name: 'Hide chats'})).toBeVisible();
           await expect(menu.getByRole('button', {name: 'Focus call'})).toBeVisible();
+          if (width === 1090) {
+            await menu.getByRole('button', {name: 'Calls', exact: true}).click();
+            await expect(owner.getByRole('region', {name: 'Recent calls'})).toBeVisible();
+            await expect(owner.getByRole('button', {name: /Return to group call/})).toHaveCount(1);
+            await owner.getByRole('button', {name: /Return to group call/}).click();
+            await expect(grid.locator('figure')).toHaveCount(4);
+            await owner.getByRole('button', {name: 'Minimize group call'}).click();
+            await owner.getByRole('button', {name: 'More chat actions'}).click();
+            await owner.getByRole('dialog', {name: 'Chat actions'}).getByRole('button', {name: 'Profile & settings'}).click();
+            await expect(owner.locator('app-profile')).toBeVisible();
+            await expect(owner.getByRole('button', {name: /Return to group call/})).toHaveCount(1);
+            await owner.getByRole('button', {name: 'Edit profile', exact: true}).click();
+            const editProfile = owner.getByRole('dialog', {name: 'Edit profile'});
+            const picker = editProfile.locator('.picture-picker');
+            await expect(picker.getByText('Choose picture')).toBeVisible();
+            expect(await picker.evaluate(el => el.getBoundingClientRect().height >= 44 && el.scrollWidth <= el.clientWidth)).toBe(true);
+            await owner.screenshot({path: testInfo.outputPath(`profile-edit-during-call-${theme}-${width}.png`)});
+            await owner.keyboard.press('Escape');
+            await owner.getByRole('button', {name: /Return to group call/}).click();
+            await expect(grid.locator('figure')).toHaveCount(4);
+            await more.click();
+          }
           await owner.keyboard.press('Escape');
           await expect(more).toBeFocused();
           await owner.mouse.move(0, 0);
@@ -8893,6 +8915,15 @@ test('attributes group messages and system actions to their members', async ({br
       const panel = page.getByRole('region', {name: 'Group members online status'});
       await expect(panel.locator('.group-presence-heading small')).toHaveText('2 members online');
       await expect(panel.locator('.group-presence-state')).toHaveText(['Online', 'Online']);
+      const memberRows = panel.getByRole('listitem');
+      await memberRows.first().locator('summary').click();
+      await expect(memberRows.first().locator('.group-member-details')).toBeVisible();
+      expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth &&
+        [...el.querySelectorAll('li')].every(row => {
+          const avatar = row.querySelector('app-avatar')!.getBoundingClientRect();
+          const summary = row.querySelector('summary')!.getBoundingClientRect();
+          return avatar.right < summary.left && Math.abs(avatar.height - 32) < 1;
+        }))).toBe(true);
       const viewport = await page.evaluate(() => ({scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth}));
       expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth + 1);
     }

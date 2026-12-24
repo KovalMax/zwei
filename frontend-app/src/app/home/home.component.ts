@@ -258,6 +258,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (section === 'people') this.organization?.reload();
         if (section === 'calls') this.callFilter = 'All';
         this.section = section;
+        if (section !== 'chats' && this.groupCall?.isOngoing && !this.groupCallMinimized) this.minimizeGroupCall();
         if (hidden && !preservePush) this.resumeVisibleThread();
         if (this.callHistory) this.callHistory.open(this.callHistory.recent, section === 'calls' ? 'all' : undefined);
         if (section === 'me') this.profileOpened = true;
@@ -407,7 +408,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     public get hubOpen(): boolean {
         return this.section !== 'chats' && !this.isCreatingGroup &&
             !this.shouldRenderDirectCallSurface(this.call.state?.phase ?? 'idle') &&
-            !this.groupCall?.isOngoing && this.groupCall?.state?.phase !== 'requesting';
+            (!this.groupCall?.isOngoing || this.groupCallMinimized) && this.groupCall?.state?.phase !== 'requesting';
     }
 
     public get threadHidden(): boolean {
@@ -731,6 +732,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     public restoreGroupCall(): void {
         if (!this.groupCall?.isOngoing) return;
         this.cancelPushNavigation();
+        this.changeSection('chats');
         this.groupCallMinimized = false;
         const conversationID = this.groupCall.state.room?.conversation_id;
         const conversation = this.conversations.getValue().find(item => item.id === conversationID);

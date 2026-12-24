@@ -20,8 +20,11 @@ interface Picture {jpeg: string | null; bio: string}
         </span>
         @if (showBio() && picture()?.bio) { <span class="bio">{{ picture()?.bio }}</span> }
         @if (editable()) {
-            <label>Picture <input type="file" accept="image/jpeg,image/png" [disabled]="saving()" (change)="choose(file)" #file></label>
-            <small>JPEG or PNG, up to 5 MB. Cropped to a square.</small>
+            <label class="picture-picker">
+                <input type="file" aria-label="Picture" accept="image/jpeg,image/png" [disabled]="saving()" (change)="choose(file)" #file>
+                <span>{{ pending()?.file ? 'Choose another picture' : 'Choose picture' }}</span>
+            </label>
+            <small class="picture-help">JPEG or PNG, up to 5 MB. Cropped to a square.</small>
             @if (pending()?.file || (!pending() && picture()?.jpeg)) {
                 <button type="button" [disabled]="saving()" (click)="deferred() ? stageRemoval() : save(null)">Remove picture</button>
             }
@@ -34,9 +37,15 @@ interface Picture {jpeg: string | null; bio: string}
         img { width: 100%; height: 100%; object-fit: cover; min-width: 0; min-height: 0; }
         :host(.edit) { height: auto; gap: 8px; padding-block: 12px; }
         :host(.edit) .portrait { width: 76px; height: 76px; background: var(--zwei-brand-surface); color: var(--zwei-brand-text); }
+        :host(.bio-only) { display: block; height: auto; }
+        :host(.bio-only) .portrait { display: none; }
         label, input, small, button { max-width: 100%; min-width: 0; }
-        input, button { display: block; min-height: 44px; color: inherit; background: transparent; border: 0; }
-        input::file-selector-button, button { min-height: 44px; padding-inline: 12px; border: none; border-radius: 14px; background: var(--zwei-mint); color: var(--zwei-mint-ink); cursor: pointer; }
+        .picture-picker { position: relative; display: inline-flex; margin-top: 4px; }
+        .picture-picker input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+        .picture-picker span, button { display: inline-flex; align-items: center; min-height: 44px; padding-inline: 14px; border: 0; border-radius: 22px; background: var(--zwei-brand-surface); color: var(--zwei-brand-text); font: inherit; }
+        .picture-picker input:focus-visible + span { outline: 2px solid var(--zwei-focus); outline-offset: 2px; }
+        .picture-picker input:disabled + span { opacity: .6; }
+        .picture-help { text-align: center; }
         .bio { white-space: normal; overflow-wrap: anywhere; }
     `,
 })

@@ -6112,7 +6112,7 @@ describe('HomeComponent', () => {
         const summary = fixture.nativeElement.querySelector('.group-presence-heading small') as HTMLElement | null;
         expect(summary?.textContent?.trim()).toBe('2 members online');
         const rows = Array.from(fixture.nativeElement.querySelectorAll('.group-presence-list li')) as HTMLLIElement[];
-        expect(rows.map(row => row.querySelector('.group-presence-name')?.textContent?.trim())).toEqual(['Bob', 'Zoe', 'Alice']);
+        expect(rows.map(row => row.querySelector('.group-presence-name summary > span')?.textContent?.trim())).toEqual(['Bob', 'Zoe', 'Alice']);
         expect(rows.map(row => row.querySelector('.group-presence-state')?.textContent?.trim())).toEqual(['Online', 'Online', 'Offline']);
 
         component.handleSocketEvent({version: WEBSOCKET_PROTOCOL_VERSION, type: 'presence.changed', payload: {user_id: 'user-z', online: false}});
