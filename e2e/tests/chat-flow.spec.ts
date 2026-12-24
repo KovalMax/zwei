@@ -253,11 +253,11 @@ async function measureCallNotificationSurface(page: Page, cardSelector: string) 
 
 type CallNotificationSurface = Awaited<ReturnType<typeof measureCallNotificationSurface>>;
 
-function expectCallNotificationLayout(surface: CallNotificationSurface, context: string, viewport: {width: number; height: number}): void {
+function expectCallNotificationLayout(surface: CallNotificationSurface, context: string, viewport: {width: number; height: number}, compactOutgoing = false): void {
   if (viewport.width === 390 || viewport.width === 1440) {
     console.info(`DIRECT_CALL_HEADER_PARITY ${JSON.stringify({context, header: surface.header, panel: surface.panel, card: surface.card, panelPadding: surface.panelPadding, headerPadding: surface.headerPadding})}`);
   }
-  expect(surface.panel?.height, context).toBe(surface.header?.height);
+  expect(surface.panel?.height, context).toBe(compactOutgoing ? 53 : surface.header?.height);
   expect(surface.panelPadding?.top, context).toBe('0px');
   expect(surface.panelPadding?.bottom, context).toBe('0px');
   expect(surface.panelPadding?.left, context).toBe(surface.headerPadding?.left);
@@ -274,7 +274,7 @@ function expectCallNotificationLayout(surface: CallNotificationSurface, context:
   expect(surface.actionBoxShadow, context).toBe('none');
   expect(surface.card?.left, context).toBeCloseTo(surface.contentLeft ?? 0, 0);
   expect(surface.card?.right, context).toBeCloseTo(surface.contentRight ?? viewport.width, 0);
-  expect(Math.abs((surface.card?.height ?? 0) - (surface.header?.height ?? 0)), context).toBeLessThanOrEqual(1);
+  expect(Math.abs((surface.card?.height ?? 0) - (compactOutgoing ? 52 : surface.header?.height ?? 0)), context).toBeLessThanOrEqual(1);
   expect(surface.profile?.left, context).toBeCloseTo(surface.card?.left ?? 0, 0);
   expect(surface.actions?.left, context).toBeGreaterThanOrEqual((surface.card?.left ?? 0) - 1);
   expect(surface.actions?.right, context).toBeCloseTo(surface.card?.right ?? viewport.width, 0);
@@ -2770,7 +2770,7 @@ test('direct call offers and answers connect in the browser UI', async ({browser
     await alice.getByRole('button', {name: 'Start audio call'}).click();
     await expect(alice.getByText('Ringing...')).toBeVisible();
     await expect(bob.getByText('Incoming audio call.')).toBeVisible();
-    // Notification avatars track the selected conversation header, while the full call profile remains larger.
+    // Outgoing strips reuse the chat identity; incoming notifications still identify the caller.
     for (const theme of ['dark', 'light'] as const) {
       await Promise.all([setTheme(alice, theme), setTheme(bob, theme)]);
       for (const viewport of [{width: 2560, height: 1440}, {width: 1440, height: 900}, {width: 1024, height: 900}, {width: 390, height: 844}, {width: 320, height: 844}]) {
@@ -2785,9 +2785,8 @@ test('direct call offers and answers connect in the browser UI', async ({browser
           });
           expect(avatarGeometry.notification, `${theme}/${viewport.width}px notification avatar missing`).toBeDefined();
           expect(avatarGeometry.conversation, `${theme}/${viewport.width}px conversation avatar missing`).toBeDefined();
-          expect(Math.abs((avatarGeometry.notification?.width ?? 0) - (avatarGeometry.conversation?.width ?? 0)), `${theme}/${viewport.width}px avatar width mismatch: ${JSON.stringify(avatarGeometry)}`).toBeLessThanOrEqual(1);
-          expect(Math.abs((avatarGeometry.notification?.height ?? 0) - (avatarGeometry.conversation?.height ?? 0)), `${theme}/${viewport.width}px avatar height mismatch: ${JSON.stringify(avatarGeometry)}`).toBeLessThanOrEqual(1);
-          expect(avatarGeometry.notification?.width).toBe(42);
+          const size = page === alice ? 0 : 42;
+          expect(avatarGeometry.notification).toEqual({width: size, height: size});
           await page.screenshot({path: testInfo.outputPath(`direct-call-notification-avatar-${page === alice ? 'outgoing' : 'incoming'}-${theme}-${viewport.width}.png`), fullPage: false, timeout: 15_000});
         }
       }
@@ -3902,6 +3901,12 @@ test('direct no-answer timeout converges to terminal call UI', async ({browser},
 
     await caller.getByRole('button', {name: 'Start audio call'}).click();
     await expect(caller.getByText('Ringing...')).toBeVisible();
+    const ringing = caller.locator('.outgoing-call-strip');
+    await expect(ringing.locator('.call-presentation-avatar')).toBeHidden();
+    await expect(ringing.locator('.call-presentation-copy strong')).toBeHidden();
+    await expect(ringing.getByRole('button', {name: 'Cancel', exact: true})).toBeVisible();
+    expect(await ringing.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().height <= 56)).toBe(true);
+    await caller.screenshot({path: testInfo.outputPath('compact-outgoing-ringing.png')});
     await expect(recipient.getByText('Incoming audio call.')).toBeVisible();
     await expect.poll(() => caller.locator('.call-terminal-notice').getByText('No answer.', {exact: true}).isVisible(), {timeout: 45_000}).toBe(true);
 
@@ -5118,13 +5123,13 @@ test('register, create conversation, and deliver a message', async ({ browser },
           await expect(outgoingCard).toBeVisible();
           const outgoingSurface = await measureCallNotificationSurface(alice, '.call-card');
           const context = `${theme}/${viewport.width}px outgoing-call notification: ${JSON.stringify(outgoingSurface)}`;
-          const expectedSurface = theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(32, 44, 59)';
+          const expectedSurface = theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(32, 44, 42)';
           expect(outgoingSurface.panelSurface, context).toBe(expectedSurface);
           expect(outgoingSurface.cardSurface, context).toBe(expectedSurface);
           expect(outgoingSurface.actionSurface, context).toBe(expectedSurface);
-          expectCallNotificationLayout(outgoingSurface, context, viewport);
+          expectCallNotificationLayout(outgoingSurface, context, viewport, true);
           expect(outgoingSurface.buttons, context).toHaveLength(1);
-          if (viewport.width === 390) expectLongCallProfileNameTruncated(outgoingSurface, context);
+          await expect(outgoingCard.locator('.call-presentation-copy strong')).toBeHidden();
           const cancelContrast = await measureRenderedTextContrastAtSurface(outgoingCard.getByRole('button', {name: 'Cancel'}));
           expect(cancelContrast.ratio, `${context} Cancel contrast: ${JSON.stringify(cancelContrast)}`).toBeGreaterThanOrEqual(4.5);
           await expect(alice.locator('.message-history')).toBeVisible();
@@ -8916,14 +8921,12 @@ test('attributes group messages and system actions to their members', async ({br
       const panel = page.getByRole('region', {name: 'Group members online status'});
       await expect(panel.locator('.group-presence-heading small')).toHaveText('2 members online');
       await expect(panel.locator('.group-presence-state')).toHaveText(['Online', 'Online']);
-      const memberRows = panel.getByRole('listitem');
-      await memberRows.first().locator('summary').click();
-      await expect(memberRows.first().locator('.group-member-details')).toBeVisible();
+      await expect(panel.locator('summary')).toHaveCount(0);
       expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth &&
         [...el.querySelectorAll('li')].every(row => {
           const avatar = row.querySelector('app-avatar')!.getBoundingClientRect();
-          const summary = row.querySelector('summary')!.getBoundingClientRect();
-          return avatar.right < summary.left && Math.abs(avatar.height - 32) < 1;
+          const identity = row.querySelector('.group-presence-name')!.getBoundingClientRect();
+          return avatar.right < identity.left && Math.abs(avatar.height - 32) < 1;
         }))).toBe(true);
       const viewport = await page.evaluate(() => ({scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth}));
       expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth + 1);

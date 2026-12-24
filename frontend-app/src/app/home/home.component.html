@@ -75,7 +75,7 @@
     } @else { <p class="compact-loading" role="status"><app-loading-spinner aria-hidden="true"></app-loading-spinner> Loading receipts…</p> }
 </dialog>
 <section class="workspace" [class.video-stage]="videoStage" [class.stage-messages]="showingStageMessages" [class.inbox-collapsed]="videoStage && inboxCollapsed" [class.conversation-open]="!hubOpen && (selectedConversation || isCreatingGroup || (groupRefreshStatusVisible() && showDepartedGroupStatus))" aria-label="Chat workspace">
-    <app-workspace-navigation [profile]="profile" [section]="section" [pending]="callHistory?.pending() ?? 0" [minimized]="isCallMinimized() || !!(groupCall?.isOngoing && groupCallMinimized)"
+    <app-workspace-navigation [section]="section" [pending]="callHistory?.pending() ?? 0" [minimized]="isCallMinimized() || !!(groupCall?.isOngoing && groupCallMinimized)"
         (navigate)="changeSection($event)" (resume)="isCallMinimized() ? restoreCall() : restoreGroupCall()"></app-workspace-navigation>
     <aside class="conversation-rail" [attr.data-section]="section"
         [class.hub]="hubOpen">
@@ -362,18 +362,14 @@
                 <li *ngFor="let member of groupPresenceMembers(); trackBy: trackGroupMember">
                     <app-avatar [id]="member.userId" [initials]="member.displayName.slice(0, 1)"></app-avatar>
                     <span class="group-presence-dot" [class.online]="isGroupMemberOnline(member)" aria-hidden="true"></span>
-                    <details class="group-presence-name" #memberDetails (toggle)="memberDetails.open">
-                        <summary><span>{{ member.displayName }}</span><small class="group-presence-state" [class.online]="isGroupMemberOnline(member)">{{ !presenceReady ? 'Checking…' : (isGroupMemberOnline(member) ? availabilityLabel(member.userId) : 'Offline') }}</small></summary>
-                        @if (memberDetails.open) {
-                            <div class="group-member-details">
-                                <app-avatar class="bio-only" [id]="member.userId" [showBio]="true"></app-avatar>
-                                <div><small>{{ member.role }}</small>
-                                @if (directForMember(member); as direct) {
-                                    <button type="button" (click)="selectConversation(direct)">Message</button>
-                                }</div>
-                            </div>
-                        }
-                    </details>
+                    <div class="group-presence-name">
+                        <strong>{{ member.displayName }}</strong>
+                        <small>{{ member.role }}</small>
+                    </div>
+                    <small class="group-presence-state" [class.online]="isGroupMemberOnline(member)">{{ !presenceReady ? 'Checking…' : (isGroupMemberOnline(member) ? availabilityLabel(member.userId) : 'Offline') }}</small>
+                    @if (directForMember(member); as direct) {
+                        <button class="group-member-message" type="button" [attr.aria-label]="'Message ' + member.displayName" [title]="'Message ' + member.displayName" (click)="selectConversation(direct)"><zwei-icon name="chat_outline"></zwei-icon></button>
+                    }
                 </li>
             </ul>
             <div class="group-presence-heading" *ngIf="currentRole()">
@@ -475,6 +471,8 @@
                 class="call-panel"
                 [class.call-panel-full]="isCallSurfaceVisible()"
                 [class.call-panel-minimized]="isCallMinimized()"
+                [class.outgoing-call-strip]="directCallState.phase === 'outgoing' || directCallState.phase === 'requesting'"
+                [class.outgoing-call-in-thread]="!!selectedConversation && selectedConversation.id === directCallState.conversationID"
                 [class.call-screen-active]="directCallState.screenShareStream || directCallState.remoteScreenStream"
                 [state]="directCallState"
                 [full]="isCallSurfaceVisible()"

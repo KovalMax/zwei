@@ -1,15 +1,13 @@
 import {ChangeDetectionStrategy, Component, HostListener, inject, input, output} from '@angular/core';
 import {AccountActions} from '../navigation/account-actions.service';
 import {SharedModule} from '../shared/shared.module';
-import {AvatarComponent} from '../shared/avatar.component';
-import {Profile} from '../auth/profile.model';
 
 export type WorkspaceSection = 'chats' | 'calls' | 'people' | 'me';
 
 @Component({
     selector: 'app-workspace-navigation',
     standalone: true,
-    imports: [SharedModule, AvatarComponent],
+    imports: [SharedModule],
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
         <nav aria-label="Workspace">
@@ -25,11 +23,7 @@ export type WorkspaceSection = 'chats' | 'calls' | 'people' | 'me';
                 <button type="button" [attr.aria-current]="section() === item.id ? 'page' : null"
                         [attr.aria-label]="item.id === 'me' ? 'Profile' : null"
                         (click)="navigate.emit(item.id)">
-                    @if (item.id === 'me' && section() !== 'me') {
-                        <app-avatar aria-hidden="true" [id]="profile()?.id" [initials]="profile()?.display_name?.slice(0, 2) || 'ME'"></app-avatar>
-                    } @else {
-                        <zwei-icon [name]="item.icon"></zwei-icon>
-                    }
+                    <zwei-icon [name]="item.icon"></zwei-icon>
                     {{ item.label }}
                     @if (item.id === 'calls' && pending()) {
                         <span class="missed-count" [attr.aria-label]="pending() + ' missed calls'">{{ pending() > 99 ? '99+' : pending() }}</span>
@@ -46,7 +40,6 @@ export type WorkspaceSection = 'chats' | 'calls' | 'people' | 'me';
         :host { display: block; min-width: 0; min-height: 0; background: var(--grove-panel); }
         nav { display: flex; flex-direction: column; gap: 8px; padding: 14px 8px; height: 100%; box-sizing: border-box; overflow: auto; }
         button.workspace-home { min-height: 48px; margin-bottom: 8px; }
-        app-avatar { width: 30px; height: 30px; border-radius: 50%; background: var(--zwei-brand-surface); }
         @media (min-width: 761px) {
             button.theme { margin-top: auto; min-height: 44px; }
             :host { border-right: 1px solid var(--chat-line); box-sizing: border-box; }
@@ -65,7 +58,6 @@ export type WorkspaceSection = 'chats' | 'calls' | 'people' | 'me';
             nav { flex-direction: row; height: auto; gap: 2px; border-top: 1px solid var(--chat-line);
                 padding: 6px 6px calc(5px + var(--workspace-safe-bottom, env(safe-area-inset-bottom, 0px))); }
             button { flex: 1; min-width: 0; min-height: 52px; padding: 4px 0; }
-            app-avatar { width: 22px; height: 22px; }
             button.theme, button.workspace-home { display: none; }
         }
     `],
@@ -77,7 +69,6 @@ export class WorkspaceNavigationComponent {
         this.actions.setDark(!this.actions.isDark());
     }
     protected readonly actions = inject(AccountActions);
-    public readonly profile = input<Profile>();
     public readonly section = input.required<WorkspaceSection>();
     public readonly minimized = input(false);
     public readonly pending = input(0);

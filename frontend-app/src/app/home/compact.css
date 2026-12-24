@@ -481,21 +481,33 @@ app-home .stage-messages form.composer .mention-trigger { display: none; }
 .member-title:focus-visible { outline:2px solid var(--zwei-focus); outline-offset:-2px; }
 .group-presence-trigger zwei-icon { display:inline-block; width:15px; height:15px; vertical-align:middle; margin-right:4px; }
 .group-presence-list > li > app-avatar { flex:none; width:32px; height:32px; border-radius:50%; background:var(--zwei-brand-surface); color:var(--zwei-brand-text); }
-app-home .group-presence-list > li { align-items: flex-start; background: transparent; }
+app-home .group-presence-list > li { min-height: 44px; align-items: center; padding-block: 0; background: transparent; }
 app-home .group-presence-panel { width: min(384px, calc(100% - 24px)); }
 app-home .group-presence-heading:last-child { justify-content: flex-start; border-top: 1px solid var(--chat-line); border-bottom: 0; }
 app-home .group-presence-heading button { min-height: 44px; border: 0; border-radius: 22px; background: var(--grove-paper); }
-app-home .group-presence-list > li > :is(app-avatar, .group-presence-dot) { align-self: start; }
-app-home .group-presence-list > li > .group-presence-dot { margin-top: 12px; }
-app-home .group-presence-name { white-space: normal; }
-app-home .group-presence-name summary { display: flex; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; }
-app-home .group-presence-name summary::before { content: '›'; flex: none; }
-app-home .group-presence-name[open] summary::before { transform: rotate(90deg); }
-app-home .group-presence-name summary > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-app-home .group-member-details { display: grid; gap: 6px; padding: 0 0 2px; color: var(--chat-muted); }
-app-home .group-member-details app-avatar:empty { display: none; }
-app-home .group-member-details > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-app-home .group-member-details button { min-height: 44px; padding: 0 12px; border: 0; border-radius: 22px; background: var(--grove-paper); color: var(--chat-text-strong); font: inherit; cursor: pointer; }
+app-home .group-presence-name { display: grid; gap: 2px; }
+app-home .group-presence-name strong { overflow: hidden; text-overflow: ellipsis; }
+app-home .group-presence-name small { color: var(--chat-muted); font-weight: 500; }
+app-home .group-member-message { display: grid; place-items: center; flex: 0 0 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--chat-text-strong); cursor: pointer; }
+app-home .group-member-message zwei-icon { width: 18px; height: 18px; }
+app-home .group-member-message:hover { background: var(--grove-paper); }
+app-home .group-member-message:focus-visible { outline: 2px solid var(--zwei-focus); outline-offset: -2px; }
+
+app-home .workspace .chat-panel .outgoing-call-strip { --chat-header-row-min-height: 52px; background: var(--grove-panel); }
+app-home .workspace .outgoing-call-strip .zwei-call-frame-compact {
+    --chat-surface: var(--grove-panel);
+    gap: 8px; background: var(--chat-surface); color: var(--chat-text-strong);
+}
+app-home .outgoing-call-strip .call-presentation-profile { gap: 8px; }
+app-home .outgoing-call-strip app-call-profile { display: grid; align-items: center; min-height: 44px; }
+app-home .outgoing-call-strip .call-presentation-avatar { display: none; }
+app-home .outgoing-call-strip.outgoing-call-in-thread .call-presentation-copy strong { display: none; }
+app-home .outgoing-call-strip .call-presentation-copy span { color: var(--chat-muted); font: 500 13px/1.35 var(--zwei-font); }
+app-home .outgoing-call-strip .call-actions button {
+    min-height: 44px; padding-inline: 14px; border: 0; border-radius: 22px;
+    background: var(--grove-paper); color: var(--chat-text-strong); font: 600 13px var(--zwei-font); cursor: pointer;
+}
+app-home .outgoing-call-strip .call-actions button:focus-visible { outline: 2px solid var(--zwei-focus); outline-offset: -2px; }
 .thread-more { flex: 0 0 44px; width: 44px; height: 44px; border: 0; border-radius: 50%; background: transparent; color: var(--chat-text-strong); cursor: pointer; }
 .thread-more:focus-visible { outline: 2px solid var(--zwei-focus); outline-offset: -2px; }
 .thread-more:hover { background: var(--zwei-brand-surface); }

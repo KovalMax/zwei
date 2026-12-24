@@ -37,8 +37,6 @@ interface Picture {jpeg: string | null; bio: string}
         img { width: 100%; height: 100%; object-fit: cover; min-width: 0; min-height: 0; }
         :host(.edit) { height: auto; gap: 8px; padding-block: 12px; }
         :host(.edit) .portrait { width: 76px; height: 76px; background: var(--zwei-brand-surface); color: var(--zwei-brand-text); }
-        :host(.bio-only) { display: block; height: auto; }
-        :host(.bio-only) .portrait { display: none; }
         label, input, small, button { max-width: 100%; min-width: 0; }
         .picture-picker { position: relative; display: inline-flex; margin-top: 4px; }
         .picture-picker input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }

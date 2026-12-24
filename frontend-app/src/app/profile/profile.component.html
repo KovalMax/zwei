@@ -1,5 +1,5 @@
 @if (!embedded && backRoute === '/home') {
-    <app-workspace-navigation section="me" [profile]="profile" (navigate)="navigateWorkspace($event)"></app-workspace-navigation>
+    <app-workspace-navigation section="me" (navigate)="navigateWorkspace($event)"></app-workspace-navigation>
 }
 <main class="profile-page" aria-labelledby="profile-title" [zweiSwipeBack]="true" (swipeBack)="embedded ? back.emit() : backLink.click()" [zweiPullToRefresh]="true" [pullToRefreshBusy]="refreshing || alertSaving || mediaSaving || pushSaving" (pullToRefresh)="refreshProfile()">
     <section class="profile-card">
