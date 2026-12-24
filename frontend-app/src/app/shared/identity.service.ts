@@ -22,7 +22,7 @@ export class IdentityService implements OnDestroy {
     private revision = 0;
     readonly value = signal<Identity | undefined>(undefined);
     private readonly loadFailed = signal(false);
-    private readonly saveFailed = signal(false);
+    readonly saveFailed = signal(false);
     readonly failed = computed(() => this.loadFailed() || this.saveFailed());
     readonly saving = signal(false);
 
@@ -48,7 +48,7 @@ export class IdentityService implements OnDestroy {
         root.background = backgrounds.find(style => style === value.background) ?? 'Dots';
     }
 
-    save(update: Partial<Identity> & {minutes?: number}, saved?: (value: Identity) => void): void {
+    save(update: Partial<Omit<Identity, 'dnd_until'>> & {minutes?: number}, saved?: (value: Identity) => void): void {
         if (this.saving()) return;
         this.revision++;
         this.saving.set(true);

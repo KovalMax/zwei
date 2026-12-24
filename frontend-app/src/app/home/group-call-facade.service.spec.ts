@@ -3466,6 +3466,26 @@ describe('GroupCallFacade', () => {
         expect(signalCount('offer')).toBe(offersBeforeLateJoin + 1);
     });
 
+    it('preserves presenter continuity across sync but invalidates a same-device restart', fakeAsync(async () => {
+        const self = {user_id: 'a-self', device_id: 'a-device'};
+        const peer = {user_id: 'z-peer', device_id: 'z-device'};
+        const participants = [self, peer];
+        await facade.start('group-1', self.user_id);
+        acceptStarted(room('group.call.started', 'active', 'group-1', 1, 1, participants));
+        const start = room('group.call.presenter.start', 'active', 'group-1', 1, 2, participants);
+        events.next({...start, payload: {...start.payload, presenter: peer}});
+        const original = facade.presenterGeneration;
+        await tick(10_000);
+        events.next(synced(sentRequestID('group.call.sync'), {state_revision: 2, participants, presenter: {...peer}}));
+        expect(facade.state.room?.presenter).toEqual(peer);
+        expect(facade.state.room?.presenter).not.toBe(peer);
+        expect(facade.presenterGeneration).toBe(original);
+        events.next(room('group.call.presenter.stop', 'active', 'group-1', 1, 3, participants));
+        events.next({...start, payload: {...start.payload, state_revision: 4, presenter: peer}});
+        expect(facade.state.room?.presenter).toEqual(peer);
+        expect(facade.presenterGeneration).not.toBe(original);
+    }));
+
     it('discards a late display selection after another participant takes over', async () => {
         const self = {user_id: 'a-self', device_id: 'a-device'};
         const peer = {user_id: 'z-peer', device_id: 'z-device'};

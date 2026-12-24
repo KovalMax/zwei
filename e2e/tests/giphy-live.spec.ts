@@ -1,3 +1,4 @@
+import {workspaceTheme} from './workspace-actions';
 import {expect, Page, test} from '@playwright/test';
 import {fixtureToken} from './session-helpers';
 
@@ -117,8 +118,7 @@ test('searches G-rated results and loads an approved CDN image', async ({browser
     for (const theme of ['dark', 'light'] as const) {
       const isDark = await senderPage.evaluate(() => document.documentElement.classList.contains('dark-theme'));
       if (isDark !== (theme === 'dark')) {
-        await senderPage.getByRole('button', {name: 'Account menu'}).click();
-        await senderPage.getByRole('menuitem', {name: `Switch to ${theme} theme`}).click();
+        await workspaceTheme(senderPage, theme);
         await expect.poll(() => senderPage.evaluate(() => document.documentElement.classList.contains('dark-theme'))).toBe(theme === 'dark');
       }
       for (const viewport of viewports) {

@@ -14,6 +14,7 @@
 @import "./app/home/workspace-shell.css";
 @import "./app/home/grove-messaging.css";
 @import "./app/home/video-stage.css";
+@import "./app/home/compact.css";
 app-home .archive-chat-button:focus-visible { outline: 3px solid var(--zwei-focus); outline-offset: 2px; }
 .dark-theme app-home .archive-chat-button { --zwei-focus: var(--chat-info); }
 app-home .conversation-row { display: flex; align-items: center; min-width: 0; }
@@ -370,7 +371,6 @@ html.dark-theme .admin-page th { background: #202c3b; }
 .light-theme .search-field .mat-mdc-text-field-wrapper { background: var(--chat-canvas); }
 .light-theme .search-field .mdc-notched-outline > *:not(.mdc-notched-outline__notch) { border-color: var(--chat-line) !important; }
 .light-theme .search-field .mdc-notched-outline__notch { border-top-color: var(--chat-line) !important; border-bottom-color: var(--chat-line) !important; border-left-color: transparent !important; }
-.light-theme .search-results { border-color: var(--chat-line); background: var(--chat-surface-raised) !important; box-shadow: 0 8px 20px rgba(23, 32, 51, .06); }
 .light-theme .search-result { color: var(--chat-text); }
 .light-theme .search-result:hover { background: #f1f4f9; }
 .light-theme .search-result small { color: var(--chat-muted); }

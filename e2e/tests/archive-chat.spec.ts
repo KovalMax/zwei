@@ -1,3 +1,4 @@
+import {workspaceTheme, signOutWorkspace} from './workspace-actions';
 import {expect, Page, test} from '@playwright/test';
 import {fixtureToken, reloadSession} from './session-helpers';
 
@@ -99,12 +100,8 @@ async function showAllChats(page: Page): Promise<void> {
 async function setTheme(page: Page, theme: 'light' | 'dark'): Promise<void> {
   const light = await page.locator('html').evaluate(node => node.classList.contains('light-theme'));
   if (light === (theme === 'light')) return;
-  await page.getByRole('button', {name: 'Account menu'}).click();
-  const themeOption = page.getByRole('menuitem', {name: theme === 'light' ? 'Switch to light theme' : 'Switch to dark theme'});
-  await themeOption.click();
+  await workspaceTheme(page, theme);
   await expect(page.locator('html')).toHaveClass(theme === 'light' ? /light-theme/ : /dark-theme/);
-  // Escape also settles the menu if its label changed before its overlay finished closing.
-  await page.keyboard.press('Escape');
   await expect(page.getByRole('menu')).toBeHidden();
 }
 
@@ -122,6 +119,8 @@ async function expectRailContained(page: Page, context: string, position: 'top' 
       rail: {left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom},
       list: list && listBounds ? {left: listBounds.left, right: listBounds.right, top: listBounds.top, bottom: listBounds.bottom, scrollTop: list.scrollTop, scrollHeight: list.scrollHeight, clientHeight: list.clientHeight, scrollWidth: list.scrollWidth, clientWidth: list.clientWidth} : undefined,
       rows: rows.map(row => {
+        // Measure the contextual control in its keyboard-revealed state without moving the list.
+        row.querySelector<HTMLElement>('.archive-chat-button')?.focus({preventScroll: true});
         const button = row.querySelector<HTMLElement>('.person-option')?.getBoundingClientRect();
         const action = row.querySelector<HTMLElement>('.archive-chat-button')?.getBoundingClientRect();
         const bounds = row.getBoundingClientRect();
@@ -228,10 +227,13 @@ test('archive and explicitly restore direct and group chats per user; inbound me
       return await response.json() as {id: string; name: string};
     };
     // Split creation across both users to stay within the per-user mutation limit.
-    const additionalGroups = await Promise.all([
-      ...Array.from({length: 18}, (_, index) => createScrollGroup(index, 'alice')),
-      ...Array.from({length: 20}, (_, index) => createScrollGroup(index + 18, 'bob')),
-    ]);
+    // Bound the fixture fan-out: each creation also triggers live list
+    // reconciliation in both browsers before the session restoration checks.
+    const additionalGroups: Array<{id: string; name: string}> = [];
+    for (let index = 0; index < 38; index += 2) {
+      const owner = index < 18 ? 'alice' : 'bob';
+      additionalGroups.push(...await Promise.all([createScrollGroup(index, owner), createScrollGroup(index + 1, owner)]));
+    }
     await reloadSession(alice);
     await loadAllGroups(alice);
     await expect(alice.locator('.conversation-row')).toHaveCount(39);
@@ -243,6 +245,9 @@ test('archive and explicitly restore direct and group chats per user; inbound me
     await alice.getByRole('textbox', {name: 'Message'}).fill(directMessage);
     await alice.getByRole('button', {name: 'Send message'}).click();
     await expect(alice.locator('.message-list')).toContainText(directMessage);
+    // Let Bob process the live update after the group fixture burst before
+    // checking that session restoration independently recovers the same row.
+    await expect(bob.locator('.person-option[aria-label="Alice Archive"]')).toBeVisible();
     await reloadSession(bob);
     await expect(bob.locator('.person-option[aria-label="Alice Archive"]')).toBeVisible();
     await bob.locator('.person-option[aria-label="Alice Archive"]').click();
@@ -590,8 +595,7 @@ test('archive and explicitly restore direct and group chats per user; inbound me
     await alice.locator(`.conversation-row:has(.person-option[data-conversation-id="${group.id}"])`).getByRole('button', {name: 'Archive Archive Crew'}).click();
     await alice.getByRole('button', {name: 'Archived'}).click();
     await expect(alice.locator(`.person-option[data-conversation-id="${group.id}"]`)).toBeVisible();
-    await alice.getByRole('button', {name: 'Account menu'}).click();
-    await alice.getByRole('menuitem', {name: 'Sign out'}).click();
+    await signOutWorkspace(alice);
     await expect(alice).toHaveURL(/\/login$/);
     await expect(alice.locator('.conversation-rail')).toHaveCount(0);
     await expect(alice.locator('body')).not.toContainText('Archive Crew');

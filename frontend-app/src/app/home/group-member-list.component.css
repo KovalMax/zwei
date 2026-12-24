@@ -13,7 +13,8 @@
 :host-context(.light-theme) .member-identity small { color: #4c6077; }
 :host-context(.light-theme) .member-presence-dot { background: #8fa1b5; }
 :host-context(.light-theme) .member-presence-dot.online { background: #287a3c; }
-:host-context(.light-theme) .group-members li { border-color: #6d89a7; background-color: #f6f8fc; color: #172033; }
+:host-context(.light-theme) .group-members li { color: #172033; }
+.group-members li { background-color: var(--grove-paper); border-color: var(--zwei-brand-edge); }
 .member-actions { display: flex; min-width: 0; flex: 0 0 auto; align-items: center; justify-content: flex-end; gap: 4px; margin: 0; }
 .member-action-button { display: inline-flex; width: 44px; min-width: 44px; height: 44px; min-height: 44px; box-sizing: border-box; flex: 0 0 44px; align-items: center; justify-content: center; padding: 0; border: 1px solid var(--chat-line-strong); border-radius: 50%; background: var(--chat-surface-control); color: var(--chat-text); cursor: pointer; }
 .member-action-button:hover:not(:disabled) { border-color: var(--zwei-focus); background: color-mix(in srgb, var(--chat-accent) 12%, var(--chat-surface-control)); }
@@ -26,3 +27,5 @@
     .group-members { row-gap: 18px; }
     .group-members li:not(:has(.member-action-button)) .member-identity { width: fit-content; max-width: 100%; flex: 0 1 auto; }
 }
+.member-identity:has(app-avatar) { grid-template-columns: 30px minmax(0, 1fr); column-gap: 6px; align-items: center; }
+.member-identity app-avatar { grid-row: 1 / 3; width: 30px; height: 30px; border-radius: 50%; background: var(--zwei-brand-surface); color: var(--zwei-brand-text); }

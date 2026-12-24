@@ -43,3 +43,58 @@ app-home .load-older { --mat-button-outlined-label-text-color: var(--chat-text);
 app-home .load-older:hover:not(:disabled) { border-color: var(--chat-accent); background-color: color-mix(in srgb, var(--chat-accent) 12%, var(--chat-surface)); }
 app-home .load-older:focus-visible { outline: 3px solid var(--zwei-focus); outline-offset: 2px; }
 app-home .load-older:disabled { --mat-button-outlined-disabled-label-text-color: var(--chat-muted); --mat-button-outlined-disabled-outline-color: var(--chat-line-strong); }
+app-home .call-minimized-banner:has(.quick-call) { grid-template-columns: minmax(0, 1fr) 44px auto 44px; }
+app-home .quick-call { grid-column:4; grid-row:1; }
+app-home .quick-call, app-home .quick-controls button { border-radius:12px; min-height:44px; border:1px solid var(--chat-line-strong); color:var(--chat-text-strong); background:var(--grove-paper); cursor:pointer; }
+app-home .quick-controls { box-sizing:border-box; width:min(320px, 100% - 24px); border-radius:18px; border:1px solid var(--chat-line-strong); background:var(--grove-panel); color:var(--chat-text-strong); }
+app-home .quick-controls::backdrop { background:rgb(5 18 15 / 65%); }
+app-home .quick-controls button { width:100%; margin-top:10px; }
+app-home dialog.chat-actions { padding: 10px; border: 0; }
+app-home dialog.chat-actions header {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-left: 12px;
+    font: 700 17px/1.35 var(--zwei-font); overflow-wrap: anywhere;
+}
+app-home dialog.chat-actions > header { margin-bottom: 6px; }
+app-home dialog.chat-actions button {
+    display: flex; gap: 12px; align-items: center; text-align: left; padding: 0 12px; margin: 0;
+    font: 500 15px var(--zwei-font); background: transparent; border: none;
+}
+app-home dialog.chat-actions header button { flex: 0 0 44px; justify-content: center; font-size: 23px; }
+app-home dialog.chat-actions button:hover { background: var(--grove-paper); }
+app-home dialog.chat-actions button:disabled { opacity: .6; cursor: default; }
+app-home dialog.chat-actions button:focus-visible, app-home .group-strip .stay:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+app-home .call-minimized-banner.group-strip {
+    display: flex; min-height: 56px; gap: 6px; padding: 6px; border: 0;
+    color: var(--chat-text-strong); background: var(--grove-panel); margin-bottom: 4px;
+}
+app-home .group-strip .call-minimized-summary { flex: 1; align-items: center; gap: 6px; }
+app-home .group-strip .call-minimized-summary strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+app-home .group-strip .call-minimized-summary small { color: inherit; }
+app-home .group-strip :is(.quick-call,.stay,.call-minimized-end) {
+    min-width: 44px; min-height: 44px; border-radius: 22px; background: var(--grove-paper); border: none;
+    padding: 0 6px; font: 700 13px var(--zwei-font); cursor: pointer;
+}
+app-home .group-strip .stay { color: inherit; }
+app-home .group-strip .quick-call { flex: 0 0 44px; }
+app-home .group-strip { container-type: inline-size; }
+app-home .group-strip button.call-minimized-end { display: grid; place-items: center; flex: 0 0 44px; background: var(--zwei-danger); color: white; }
+app-home .group-strip .strip-actions button { width: 44px; height: 44px; min-width: 44px; border: 0; }
+app-home .group-strip .strip-actions button { background: var(--grove-paper); color: var(--chat-text-strong); }
+app-home .group-strip .strip-actions button[aria-pressed=true] { background: var(--zwei-brand-surface); color: var(--zwei-brand-text); }
+app-home .quick-call { display: grid; place-items: center; }
+@container (max-width: 480px) { app-home .group-strip .strip-actions { display: none; } }
+app-home .quick-call:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+app-home dialog.quick-controls .support-reference-details { position: static !important; width: auto; overflow-wrap: anywhere; }
+app-home .minimized-controls header small { display: block; color: var(--chat-muted); font: 500 13px var(--zwei-font); }
+app-home .minimized-controls label { display: grid; gap: 6px; padding: 8px 12px; font: 500 13px var(--zwei-font); }
+app-home .minimized-controls select { width: 100%; min-height: 44px; padding: 0 10px; font: inherit; border: 1px solid var(--chat-line-strong); border-radius: 12px; background: var(--grove-paper); color: inherit; }
+app-home .minimized-controls > p { margin: 8px 12px; color: var(--chat-muted); }
+app-home .minimized-controls .minimized-support { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 12px 0; padding-top: 6px; border-top: 1px solid var(--chat-line); }
+app-home .minimized-controls .minimized-support button { width: 44px; padding: 0; justify-content: center; }
+app-home .minimized-controls .minimized-support:has(.support-reference-details) { flex-wrap: wrap; }
+app-home .minimized-controls .minimized-support:has(.support-reference-details) app-copy-support-reference { flex: 0 0 100%; min-width: 0; }
+app-home .minimized-controls .minimized-support .support-reference-details { max-width: 100%; }
+@media (max-width: 430px) {
+    app-home .call-minimized-banner:has(.quick-call) .call-minimized-summary { padding-block: 0; }
+    app-home .call-minimized-banner:has(.quick-call) .call-minimized-end { white-space: normal; max-width: 64px; padding: 2px 4px; line-height: 1.15; }
+}

@@ -4,6 +4,7 @@ import {of, Subject, throwError} from 'rxjs';
 import {AppModule} from '../app.module';
 import {AuthService, PasswordSetupHostError} from '../auth/auth.service';
 import {ActivationComponent} from './activation.component';
+import {BrowserCookieLedgerError} from '../auth/browser-cookie-ledger.model';
 import {PasswordSetupOutcome} from '../auth/auth.service';
 import {AuthCookieLockUnavailableError} from '../auth/auth-cookie-lock.service';
 import {HttpErrorResponse} from '@angular/common/http';
@@ -141,6 +142,19 @@ describe('ActivationComponent', () => {
         expect(fixture.nativeElement.querySelector('[role="alert"]')?.textContent?.toLowerCase()).toContain(expected);
         expect(component.setupToken).toBe(token);
         expect(fixture.nativeElement.textContent).toContain('Try again');
+    });
+
+    it('retains the setup link when the cookie ledger rejects the reservation', () => {
+        vi.spyOn(TestBed.inject(AuthService), 'setupPassword').mockReturnValue(throwError(() => new BrowserCookieLedgerError('capacity')));
+        fixture.detectChanges();
+        component.passwordForm.setValue({password: 'password123', confirmPassword: 'password123'});
+        component.submitPassword();
+        fixture.detectChanges();
+        expect(fixture.nativeElement.textContent).toContain('sign-in cookie limit');
+        fixture.nativeElement.querySelector('.submit-button').click();
+        fixture.detectChanges();
+        expect(component.setupToken).toBe(token);
+        expect(fixture.nativeElement.querySelector('form')).toBeTruthy();
     });
 
     it('shows an unavailable state when setup fails and rejects fragment values of the wrong shape', () => {

@@ -29,7 +29,11 @@
             <app-call-camera-tiles *ngIf="full && (callState.cameraStream || callState.remoteCameraStream)" [compact]="!!(callState.screenShareStream || callState.remoteScreenStream)"
                 [tiles]="[{id: 'remote', userID: callState.peerID, name: displayName, stream: callState.remoteCameraStream}, {id: 'local', userID: selfID, name: 'You', stream: callState.cameraStream}]"></app-call-camera-tiles>
             <p *ngIf="callState.cameraError" role="status">{{ callState.cameraError }}</p>
-            <app-call-device-controls class="call-devices" *ngIf="isOngoing(callState)" [controls]="controls" [panelClass]="panelClass" [qualityPickerEnabled]="true" [showShareAudioOption]="callState.phase === 'active'" [shareAudioChecked]="callState.screenShareAudioEnabled" [shareAudioDisabled]="!screenShareSupported || callState.screenShareTransition || !!callState.screenShareStream" [shareAudioTooltip]="shareAudioTooltip(callState)" (controlChange)="emit({type: 'control-change', change: $event})" (shareAudioChange)="emit({type: 'screen-share-audio-change', enabled: $event})"></app-call-device-controls>
+            @if (callState.screenShareStream || callState.remoteScreenStream) {
+                <button #devices type="button" class="device-disclosure" [attr.aria-expanded]="devicesExpanded"
+                        (click)="devicesExpanded = !devicesExpanded">Call devices</button>
+            }
+            <app-call-device-controls class="call-devices" *ngIf="isOngoing(callState) && (devicesExpanded || !(callState.screenShareStream || callState.remoteScreenStream))" [controls]="controls" [panelClass]="panelClass" [qualityPickerEnabled]="true" [showShareAudioOption]="callState.phase === 'active'" [shareAudioChecked]="callState.screenShareAudioEnabled" [shareAudioDisabled]="!screenShareSupported || callState.screenShareTransition || !!callState.screenShareStream" [shareAudioTooltip]="shareAudioTooltip(callState)" (controlChange)="emit({type: 'control-change', change: $event})" (shareAudioChange)="emit({type: 'screen-share-audio-change', enabled: $event})"></app-call-device-controls>
             <p class="call-device-note" *ngIf="isOngoing(callState) && !outputSelectionSupported">Speaker selection is unavailable in this browser; use the system audio output.</p>
         </div>
         <div call-support *ngIf="callState.supportRef && isOngoing(callState)">
@@ -38,7 +42,7 @@
         <div call-actions class="call-actions">
             <button mat-flat-button color="primary" type="button" *ngIf="callState.phase === 'incoming'" (click)="emit({type: 'accept'})">Accept</button>
             <button mat-stroked-button type="button" *ngIf="callState.phase === 'incoming'" (click)="emit({type: 'decline'})">Decline</button>
-            <button mat-stroked-button type="button" *ngIf="callState.phase === 'outgoing' || callState.phase === 'requesting'" (click)="emit({type: 'cancel'})">Cancel</button>
+            <button type="button" *ngIf="callState.phase === 'outgoing' || callState.phase === 'requesting'" (click)="emit({type: 'cancel'})">Cancel</button>
             <button mat-stroked-button type="button" *ngIf="callState.audioPlaybackBlocked" (click)="emit({type: 'enable-sound'})">Enable sound</button>
             <div class="direct-call-control-row" *ngIf="isOngoing(callState)" role="group" aria-label="Call controls">
                 <app-call-icon-actions [appearance]="'round'" [actions]="actions | slice:0:1" (action)="emit({type: 'action', actionID: $event})"></app-call-icon-actions>

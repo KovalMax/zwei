@@ -1,3 +1,4 @@
+import {workspaceProfile, signOutWorkspace} from './workspace-actions';
 import {createHash} from 'node:crypto';
 import {expect, test} from '@playwright/test';
 
@@ -165,11 +166,10 @@ test('selected v3 client restores an explicit session after reload and signs out
   await page.getByRole('button', {name: 'Sign in', exact: true}).click();
   await expect(page).toHaveURL(/\/home$/);
   await page.reload();
-  await expect(page.getByRole('button', {name: 'Account menu'})).toBeVisible();
-  await page.getByRole('button', {name: 'Account menu'}).click();
-  await page.getByRole('menuitem', {name: 'Sign out all sessions'}).click();
+  await expect(workspaceProfile(page)).toBeVisible();
+  await signOutWorkspace(page);
   await expect(page).toHaveURL(/\/login$/);
-  await expect(page.getByRole('button', {name: 'Account menu'})).toHaveCount(0);
+  await expect(workspaceProfile(page)).toHaveCount(0);
   expect(writes).toEqual(['reserve:password', 'login', 'reserve:rotation', 'refresh', 'logout']);
   const storage = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
   expect(storage).not.toContain(password);

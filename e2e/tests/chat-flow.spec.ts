@@ -1,3 +1,4 @@
+import {showAccount, checkAccountLayout, workspaceProfile, workspaceTheme, signOutWorkspace, visitProfileRoute} from './workspace-actions';
 import { errors, expect, Locator, Page, test } from '@playwright/test';
 import {restoreSession, fixtureToken, reloadSession} from './session-helpers';
 import {markPersistedMessageAsLegacySticker} from './legacy-message-fixture';
@@ -252,11 +253,11 @@ async function measureCallNotificationSurface(page: Page, cardSelector: string) 
 
 type CallNotificationSurface = Awaited<ReturnType<typeof measureCallNotificationSurface>>;
 
-function expectCallNotificationLayout(surface: CallNotificationSurface, context: string, viewport: {width: number; height: number}): void {
+function expectCallNotificationLayout(surface: CallNotificationSurface, context: string, viewport: {width: number; height: number}, compactOutgoing = false): void {
   if (viewport.width === 390 || viewport.width === 1440) {
     console.info(`DIRECT_CALL_HEADER_PARITY ${JSON.stringify({context, header: surface.header, panel: surface.panel, card: surface.card, panelPadding: surface.panelPadding, headerPadding: surface.headerPadding})}`);
   }
-  expect(surface.panel?.height, context).toBe(surface.header?.height);
+  expect(surface.panel?.height, context).toBe(compactOutgoing ? 53 : surface.header?.height);
   expect(surface.panelPadding?.top, context).toBe('0px');
   expect(surface.panelPadding?.bottom, context).toBe('0px');
   expect(surface.panelPadding?.left, context).toBe(surface.headerPadding?.left);
@@ -273,7 +274,7 @@ function expectCallNotificationLayout(surface: CallNotificationSurface, context:
   expect(surface.actionBoxShadow, context).toBe('none');
   expect(surface.card?.left, context).toBeCloseTo(surface.contentLeft ?? 0, 0);
   expect(surface.card?.right, context).toBeCloseTo(surface.contentRight ?? viewport.width, 0);
-  expect(Math.abs((surface.card?.height ?? 0) - (surface.header?.height ?? 0)), context).toBeLessThanOrEqual(1);
+  expect(Math.abs((surface.card?.height ?? 0) - (compactOutgoing ? 52 : surface.header?.height ?? 0)), context).toBeLessThanOrEqual(1);
   expect(surface.profile?.left, context).toBeCloseTo(surface.card?.left ?? 0, 0);
   expect(surface.actions?.left, context).toBeGreaterThanOrEqual((surface.card?.left ?? 0) - 1);
   expect(surface.actions?.right, context).toBeCloseTo(surface.card?.right ?? viewport.width, 0);
@@ -586,8 +587,7 @@ async function dispatchServiceWorkerNotificationClick(page: Page, notificationDa
 async function setTheme(page: Page, theme: 'light' | 'dark'): Promise<void> {
   const isLight = await page.locator('html').evaluate(element => element.classList.contains('light-theme'));
   if (isLight === (theme === 'light')) return;
-  await page.getByRole('button', {name: 'Account menu'}).click();
-  await page.getByRole('menuitem', {name: theme === 'light' ? 'Switch to light theme' : 'Switch to dark theme'}).click();
+  await workspaceTheme(page, theme);
   await expect(page.locator('html')).toHaveClass(theme === 'light' ? /light-theme/ : /dark-theme/);
   await expect(page.locator('.cdk-overlay-backdrop-showing')).toHaveCount(0);
 }
@@ -673,6 +673,7 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
       expect(geometry.scrollTop + geometry.clientHeight, JSON.stringify({theme, viewport, geometry})).toBeGreaterThanOrEqual(geometry.scrollHeight - 1);
     }
   };
+  await page.mouse.move(0, 0);
   const top = await page.evaluate(expectedTheme => {
     const managerElement = document.querySelector<HTMLElement>('.chat-panel > .group-manager');
     const trigger = document.querySelector<HTMLElement>('.group-manage-trigger');
@@ -731,7 +732,8 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
       memberRowGaps: listItems.slice(0, -1).map((row, index) => listItems[index + 1].getBoundingClientRect().top - row.getBoundingClientRect().bottom),
       ownerMember: {name: ownerMember.querySelector('.member-identity strong')?.textContent?.trim(), role: ownerMember.querySelector('.member-identity small')?.textContent?.trim(), height: ownerMemberRect.height, identityHeight: ownerIdentityRect?.height, actionCount: ownerMember.querySelectorAll('.member-actions button').length},
       memberSecondary,
-      composerTop: composerRect.top,
+      composerHidden: getComputedStyle(composer).visibility === 'hidden' && !!composer.closest('[inert]'),
+      composerWidth: composerRect.width,
       heading: getComputedStyle(heading).color,
       label: getComputedStyle(label).color,
        member: {background: getComputedStyle(member).backgroundColor, color: getComputedStyle(memberName).color},
@@ -740,7 +742,8 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
   }, theme);
   expect(top.document.scrollWidth).toBeLessThanOrEqual(top.document.clientWidth + 1);
   expect(top.manager.bottom).toBeLessThanOrEqual(top.viewportHeight + 1);
-  expect(top.manager.bottom).toBeLessThanOrEqual(top.composerTop + 1);
+  expect(top.composerHidden).toBe(true);
+  expect(top.composerWidth).toBeGreaterThan(0);
   expect(top.panel.top).toBeGreaterThanOrEqual(top.manager.top - 1);
   expect(top.panel.bottom).toBeLessThanOrEqual(top.manager.bottom + 1);
   expect(top.manager.scrollHeight).toBeLessThanOrEqual(top.manager.clientHeight + 1);
@@ -765,15 +768,15 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
     expect(top.manager.color).toBe('rgb(23, 32, 51)');
     expect(top.heading).toBe('rgb(23, 32, 51)');
     expect(top.label).toBe('rgb(23, 32, 51)');
-    expect(top.member.background).toBe('rgb(246, 248, 252)');
+    expect(top.member.background).toBe('rgb(244, 246, 239)');
     expect(top.member.color).toBe('rgb(23, 32, 51)');
-    expect(top.trigger.background).toBe('rgb(250, 249, 253)');
-    expect(top.trigger.color).toBe('rgb(47, 111, 174)');
+    expect(top.trigger.background).toBe('rgb(255, 255, 255)');
+    expect(top.trigger.color).toBe('rgb(22, 58, 44)');
   } else {
-    expect(top.manager.background).toBe('rgb(32, 44, 59)');
+    expect(top.manager.background).toBe('rgb(32, 44, 42)');
     expect(top.heading).toBe('rgb(241, 245, 249)');
     expect(top.label).toBe('rgb(237, 242, 250)');
-    expect(top.member.background).toBe('rgb(38, 53, 70)');
+    expect(top.member.background).toBe('rgb(23, 31, 30)');
   }
   await assertSettingsBodyClearOfHeading('top');
   await page.mouse.move(0, 0);
@@ -858,6 +861,12 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
   expect(memberTop.memberScroller.scrollHeight, JSON.stringify({theme, viewport, memberScroller: memberTop.memberScroller})).toBeGreaterThan(memberTop.memberScroller.clientHeight);
   expect(memberTop.memberScroller.scrollTop).toBe(0);
   expect(memberTop.panel.scrollTop).toBe(0);
+  expect(memberTop.panel.scrollHeight, 'Only the roster should scroll').toBeLessThanOrEqual(memberTop.panel.clientHeight + 1);
+  expect(await panel.evaluate(settings => {
+    const roster = settings.querySelector('.group-members')!.getBoundingClientRect();
+    return Array.from(settings.children).filter(el => !el.contains(settings.querySelector('.group-members')))
+      .every(el => el.getBoundingClientRect().top >= roster.bottom - 1);
+  }), 'Roster does not overlap picture, name or access controls').toBe(true);
   expect(memberTop.heading.top, JSON.stringify({theme, viewport, memberTop})).toBeGreaterThanOrEqual(memberTop.manager.top - 1);
   expect(memberTop.heading.bottom, JSON.stringify({theme, viewport, memberTop})).toBeLessThanOrEqual(memberTop.manager.bottom + 1);
   expect(memberTop.list.top, JSON.stringify({theme, viewport, memberTop})).toBeGreaterThanOrEqual(memberTop.panel.top - 1);
@@ -1271,7 +1280,7 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
     const dangerRect = danger?.getBoundingClientRect();
     return {scrollTop: element.scrollTop, scrollHeight: element.scrollHeight, clientHeight: element.clientHeight, dangerTop: dangerRect?.top, dangerBottom: dangerRect?.bottom, panelTop: panelRect.top, panelBottom: panelRect.bottom, viewportHeight: window.innerHeight};
   });
-  if (viewport.width === 390) expect(end.scrollHeight).toBeGreaterThan(end.clientHeight);
+  expect(end.scrollHeight, 'Group access stays visible without a second scroll surface').toBeLessThanOrEqual(end.clientHeight + 1);
   expect(end.dangerTop, JSON.stringify(end)).toBeGreaterThanOrEqual(end.panelTop - 1);
   expect(end.dangerBottom).toBeLessThanOrEqual(end.panelBottom + 1);
   expect(end.dangerBottom).toBeLessThanOrEqual(end.viewportHeight + 1);
@@ -1289,8 +1298,7 @@ async function openGroupSettings(page: Page): Promise<void> {
 async function assertGroupLayout(page: Page, testInfo: import('@playwright/test').TestInfo, theme: 'light' | 'dark', viewport: {width: number; height: number}): Promise<void> {
   await page.setViewportSize(viewport);
   await setTheme(page, theme);
-  await openGroupSettings(page);
-  await expect(page.locator('.group-members')).toBeVisible();
+  if (await page.locator('.group-manager').isVisible()) await page.locator('.group-manager-heading button').click();
   await expect(page.locator('.message-history')).toBeVisible();
   const composer = page.locator('.composer textarea');
   await expect(composer).toBeEnabled({timeout: 10_000});
@@ -1364,7 +1372,11 @@ async function assertGroupLayout(page: Page, testInfo: import('@playwright/test'
   const composerPlaceholder = await measureRenderedTextContrastAtSurface(composer, '::placeholder');
   expect(composerPlaceholder.opacity, `${theme}/${viewport.width} active composer placeholder opacity`).toBeGreaterThan(0);
   expect(composerPlaceholder.ratio, `${theme}/${viewport.width} active composer placeholder contrast: ${JSON.stringify(composerPlaceholder)}`).toBeGreaterThanOrEqual(4.5);
+  await openGroupSettings(page);
+  await expect(page.locator('.group-members')).toBeVisible();
   await assertGroupSettingsOverlay(page, testInfo, theme, viewport);
+  await page.locator('.group-manager-heading button').click();
+  await expect(composer).toBeVisible();
   await page.evaluate(() => {
     for (const selector of ['.message-history', '.people-list']) {
       const element = document.querySelector<HTMLElement>(selector);
@@ -1718,7 +1730,7 @@ async function assertEmptyMessageContrast(page: Page, theme: 'light' | 'dark', v
       const normalized = channel / 255;
       return normalized <= .04045 ? normalized / 12.92 : ((normalized + .055) / 1.055) ** 2.4;
     }).reduce((sum, channel, index) => sum + channel * [.2126, .7152, .0722][index], 0);
-    const history = element.closest<HTMLElement>('.message-history');
+    const history = element.closest<HTMLElement>('.chat-panel');
     if (!history) throw new Error('Empty message history surface was not rendered');
     const foreground = getComputedStyle(element).color;
     const background = getComputedStyle(history).backgroundColor;
@@ -1729,126 +1741,23 @@ async function assertEmptyMessageContrast(page: Page, theme: 'light' | 'dark', v
   expect(metrics.contrast, `${theme}/${viewport.width} empty-state contrast ${JSON.stringify(metrics)}`).toBeGreaterThanOrEqual(4.5);
 }
 
-async function assertAccountMenuContrast(page: Page, theme: 'light' | 'dark'): Promise<void> {
-  const menu = page.getByRole('menu');
-  const metrics = await menu.evaluate(async menuElement => {
-    const panel = menuElement.closest<HTMLElement>('.mat-mdc-menu-panel') ?? menuElement;
-    const overlay = panel.closest<HTMLElement>('.cdk-overlay-pane') ?? panel;
-    await Promise.all(overlay.getAnimations({subtree: true}).map(animation => animation.finished.catch(() => undefined)));
-    const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-    const renderedOpacity = (): number => {
-      let opacity = 1;
-      for (let ancestor: HTMLElement | null = panel; ancestor; ancestor = ancestor.parentElement) opacity *= Number(getComputedStyle(ancestor).opacity);
-      return opacity;
-    };
-    const animationDeadline = performance.now() + 2_000;
-    while (renderedOpacity() < .999 && performance.now() < animationDeadline) await frame();
-    if (renderedOpacity() < .999) throw new Error(`Account menu did not finish rendering at full opacity: ${renderedOpacity()}`);
-    await frame();
-    await frame();
-
-    type RGBA = [number, number, number, number];
-    const parse = (value: string): RGBA => {
-      const channels = value.match(/[\d.]+/g)?.map(Number);
-      if (!channels || channels.length < 3) throw new Error(`Unexpected computed color: ${value}`);
-      return [channels[0], channels[1], channels[2], channels[3] ?? 1];
-    };
-    const composite = (foreground: RGBA, background: RGBA): RGBA => {
-      const alpha = foreground[3] + background[3] * (1 - foreground[3]);
-      return [0, 1, 2].map(index => alpha === 0 ? 0 : (foreground[index] * foreground[3] + background[index] * background[3] * (1 - foreground[3])) / alpha).concat(alpha) as RGBA;
-    };
-    const luminance = (color: RGBA): number => color.slice(0, 3).map(channel => {
-      const linear = channel / 255;
-      return linear <= .04045 ? linear / 12.92 : ((linear + .055) / 1.055) ** 2.4;
-    }).reduce((sum, channel, index) => sum + channel * [.2126, .7152, .0722][index], 0);
-    const contrast = (foreground: RGBA, background: RGBA): number => {
-      const effective = luminance(foreground);
-      const backdrop = luminance(background);
-      return (Math.max(effective, backdrop) + .05) / (Math.min(effective, backdrop) + .05);
-    };
-    const background = parse(getComputedStyle(panel).backgroundColor);
-    const effectiveOpacity = (element: HTMLElement): number => {
-      let opacity = 1;
-      for (let ancestor: HTMLElement | null = element; ancestor; ancestor = ancestor.parentElement) opacity *= Number(getComputedStyle(ancestor).opacity);
-      return opacity;
-    };
-    const items = Array.from(menuElement.querySelectorAll<HTMLElement>('.mat-mdc-menu-item')).filter(item => item.getBoundingClientRect().height > 0).map(item => {
-      const text = item.querySelector<HTMLElement>('.mat-mdc-menu-item-text') ?? item;
-      const color = parse(getComputedStyle(text).color);
-      color[3] *= effectiveOpacity(text);
-      const itemBackground = parse(getComputedStyle(item).backgroundColor);
-      const renderedBackground = composite(itemBackground, background);
-      const renderedForeground = composite(color, renderedBackground);
-      return {label: item.innerText.trim(), contrast: contrast(renderedForeground, renderedBackground), opacity: effectiveOpacity(text) * parse(getComputedStyle(text).color)[3]};
-    });
-    const identities = Array.from(menuElement.querySelectorAll<HTMLElement>('.account-menu-name, .account-menu-email')).filter(item => item.getBoundingClientRect().height > 0).map(item => {
-      const text = item.querySelector<HTMLElement>('.mat-mdc-menu-item-text') ?? item;
-      const foreground = parse(getComputedStyle(text).color);
-      foreground[3] *= effectiveOpacity(text);
-      const itemBackground = composite(parse(getComputedStyle(item).backgroundColor), background);
-      return {
-        label: item.innerText.trim(),
-        disabled: item.hasAttribute('disabled') || item.getAttribute('aria-disabled') === 'true',
-        opacity: effectiveOpacity(text) * parse(getComputedStyle(text).color)[3],
-        contrast: contrast(composite(foreground, itemBackground), itemBackground),
-      };
-    });
-    return {
-      background: getComputedStyle(panel).backgroundColor,
-      backgroundAlpha: background[3],
-      panelOpacity: effectiveOpacity(panel),
-      classes: Array.from(panel.classList),
-      items,
-      identities,
-    };
-  });
-  expect(metrics.classes).toContain(theme === 'dark' ? 'account-menu-panel-dark' : 'account-menu-panel-light');
-  expect(metrics.background, `${theme} menu surface`).toBe(theme === 'dark' ? 'rgb(38, 53, 70)' : 'rgb(255, 255, 255)');
-  expect(metrics.backgroundAlpha, `${theme} menu surface alpha`).toBe(1);
-  expect(metrics.panelOpacity, `${theme} menu rendered opacity`).toBe(1);
-  expect(metrics.items.length).toBeGreaterThan(0);
-  expect(metrics.identities).toHaveLength(2);
-  for (const identity of metrics.identities) {
-    expect(identity.disabled, `${theme} account identity must be disabled`).toBeTruthy();
-    expect(identity.opacity, `${theme} identity opacity ${JSON.stringify(identity)}`).toBe(1);
-    expect(identity.contrast, `${theme} identity contrast ${JSON.stringify(identity)}`).toBeGreaterThanOrEqual(4.5);
-  }
-  for (const item of metrics.items) {
-    expect(item.opacity, `${theme} menu text opacity ${JSON.stringify(item)}`).toBe(1);
-    expect(item.contrast, `${theme} menu item contrast ${JSON.stringify(item)}`).toBeGreaterThanOrEqual(4.5);
-  }
-  const geometry = await page.getByRole('button', {name: 'Account menu'}).evaluate(trigger => {
-    const panel = document.querySelector<HTMLElement>('.cdk-overlay-container .mat-mdc-menu-panel');
-    if (!panel) throw new Error('Account menu panel was not rendered');
-    const triggerRect = trigger.getBoundingClientRect();
-    const panelRect = panel.getBoundingClientRect();
-    return {
-      positioning: getComputedStyle(panel).position,
-      trigger: {left: triggerRect.left, right: triggerRect.right, top: triggerRect.top, bottom: triggerRect.bottom},
-      panel: {left: panelRect.left, right: panelRect.right, top: panelRect.top, bottom: panelRect.bottom},
-      viewport: {width: innerWidth, height: innerHeight},
-    };
-  });
-  expect(geometry.positioning, `${theme} account menu should remain in the Material overlay positioning context`).not.toBe('fixed');
-  expect(geometry.panel.left).toBeGreaterThanOrEqual(0);
-  expect(geometry.panel.right).toBeLessThanOrEqual(geometry.viewport.width + 1);
-  expect(geometry.panel.top).toBeGreaterThanOrEqual(0);
-  expect(geometry.panel.bottom).toBeLessThanOrEqual(geometry.viewport.height + 1);
-  const overlapsTriggerHorizontally = geometry.panel.left < geometry.trigger.right && geometry.panel.right > geometry.trigger.left;
-  const verticalGap = Math.min(Math.abs(geometry.panel.bottom - geometry.trigger.top), Math.abs(geometry.panel.top - geometry.trigger.bottom));
-  expect(overlapsTriggerHorizontally, `${theme} account menu must be horizontally anchored to its trigger: ${JSON.stringify(geometry)}`).toBeTruthy();
-  expect(verticalGap, `${theme} account menu must be positioned beside its trigger, not fixed to the viewport edge: ${JSON.stringify(geometry)}`).toBeLessThanOrEqual(24);
-}
-
 async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/test').TestInfo, theme: 'light' | 'dark', viewport: {width: number; height: number}): Promise<{surface: string; text: string}> {
   await page.setViewportSize(viewport);
   await setTheme(page, theme);
   await page.waitForTimeout(300);
-  const header = page.locator('.topbar');
+  await expect(page.locator('.topbar .brand')).toBeHidden();
+  await expect(page.locator('.chat-header')).toBeHidden();
+  const header = page.locator('.group-call-panel .zwei-call-frame-header');
+  const options = page.getByRole('button', {name: 'More call options'});
+  if (await options.getAttribute('aria-expanded') === 'true') await options.click();
+  await expect(page.locator('.group-call-devices')).toBeHidden();
+  await expect(page.locator('.group-call-participants app-avatar')).toHaveCount(2);
+  await page.screenshot({path: testInfo.outputPath(`audio-stage-${theme}-${viewport.width}.png`)});
+  await options.click();
   const headerSurface = await header.evaluate(element => getComputedStyle(element).backgroundColor);
-  expect(headerSurface, `${theme}/${viewport.width} header surface`).toBe(theme === 'dark' ? 'rgb(32, 44, 59)' : 'rgb(255, 255, 255)');
-  const brandContrast = await measureRenderedTextContrast(page.locator('.brand-name'));
-  expect(brandContrast.ratio, `${theme}/${viewport.width} brand contrast: ${JSON.stringify(brandContrast)}`).toBeGreaterThanOrEqual(4.5);
+  expect(headerSurface, `${theme}/${viewport.width} header surface`).toBe(theme === 'dark' ? 'rgb(32, 44, 42)' : 'rgb(255, 255, 255)');
+  const titleContrast = await measureRenderedTextContrast(header.locator('.call-presentation-copy strong'));
+  expect(titleContrast.ratio, `${theme}/${viewport.width} chat title contrast: ${JSON.stringify(titleContrast)}`).toBeGreaterThanOrEqual(4.5);
     const panel = page.locator('.group-call-panel');
   await expect(panel).toBeVisible();
     const metrics = await panel.evaluate(element => {
@@ -1870,12 +1779,12 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
     const headerTitle = document.querySelector<HTMLElement>('.chat-header .group-title-row h2')?.getBoundingClientRect();
     const headerAction = document.querySelector<HTMLElement>('.chat-header > .call-button')?.getBoundingClientRect();
        const selectText = select?.querySelector<HTMLElement>('.mat-mdc-select-value-text, .mat-mdc-select-value');
-       const action = element.querySelector<HTMLElement>('.group-call-actions .mat-mdc-outlined-button');
-        const leaveAction = element.querySelector<HTMLElement>('.group-call-actions button.mat-mdc-outlined-button');
+       const action = element.querySelector<HTMLElement>('.group-call-actions .devices-toggle');
+        const leaveAction = element.querySelector<HTMLElement>('.group-call-actions .stage-messages-toggle');
         const callActions = element.querySelector<HTMLElement>('.group-call-actions');
         const supportCopy = element.querySelector<HTMLElement>('.group-call-support app-copy-support-reference button');
         const footer = element.querySelector<HTMLElement>('.zwei-call-frame-footer');
-        const endAction = element.querySelector<HTMLElement>('.group-call-active-controls .group-call-end-button:not(.group-call-end-button-labeled)');
+        const endAction = element.querySelector<HTMLElement>('.group-call-end-button');
         const activeControlRow = element.querySelector<HTMLElement>('.group-call-active-controls')?.getBoundingClientRect();
         const collapse = element.querySelector<HTMLElement>('.zwei-call-frame-collapse');
        const avatar = element.querySelector<HTMLElement>('.call-presentation-avatar');
@@ -1886,7 +1795,7 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
     const panelStyle = getComputedStyle(element);
        const sharedHost = element.closest<HTMLElement>('app-call-surface-frame');
        const sharedHostStyle = sharedHost ? getComputedStyle(sharedHost) : null;
-       const panelAvailableWidth = Math.min(720, sharedHost ? sharedHost.clientWidth - (Number.parseFloat(sharedHostStyle?.paddingLeft || '0') || 0) - (Number.parseFloat(sharedHostStyle?.paddingRight || '0') || 0) : element.clientWidth - (Number.parseFloat(panelStyle.paddingLeft) || 0) - (Number.parseFloat(panelStyle.paddingRight) || 0));
+       const panelAvailableWidth = (sharedHost ? sharedHost.clientWidth - (Number.parseFloat(sharedHostStyle?.paddingLeft || '0') || 0) - (Number.parseFloat(sharedHostStyle?.paddingRight || '0') || 0) : element.clientWidth - (Number.parseFloat(panelStyle.paddingLeft) || 0) - (Number.parseFloat(panelStyle.paddingRight) || 0));
     return {
       documentScrollWidth: document.documentElement.scrollWidth,
       documentClientWidth: document.documentElement.clientWidth,
@@ -1925,7 +1834,7 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
      expect(metrics.controlsInViewport).toBeTruthy();
      expect(metrics.cardContained).toBeTruthy();
      if (!metrics.card) throw new Error('Group call card geometry was not rendered');
-     expect(Math.abs((metrics.card.rect.right - metrics.card.rect.left) - Math.min(720, metrics.card.availableWidth))).toBeLessThanOrEqual(8);
+     expect(Math.abs((metrics.card.rect.right - metrics.card.rect.left) - metrics.card.availableWidth)).toBeLessThanOrEqual(8);
       if (!metrics.groupTitle) throw new Error('Group call title was not rendered');
     expect(metrics.groupTitle.text).toBe('Deterministic media group');
     expect(metrics.groupTitle.whiteSpace).toBe('normal');
@@ -1946,8 +1855,8 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
      if (!metrics.endAction) throw new Error('Group call end action was not rendered');
       expect(metrics.endAction.color).toBe('rgb(255, 255, 255)');
       expect(metrics.endAction.contrast).toBeGreaterThanOrEqual(4.5);
-      expect(metrics.endAction.rect.width).toBe(viewport.width <= 760 ? 64 : 68);
-      expect(metrics.endAction.rect.height).toBe(viewport.width <= 760 ? 64 : 68);
+      expect(metrics.endAction.rect.width).toBe(44);
+      expect(metrics.endAction.rect.height).toBe(44);
       expect(metrics.activeControlRow).toBeDefined();
        if (!metrics.leaveAction || !metrics.collapse || !metrics.avatar) throw new Error('Active group call leave/collapse controls were not rendered');
         if (!metrics.supportCopy || !metrics.callActions) throw new Error('Active group call header copy/footer controls were not rendered');
@@ -1976,9 +1885,9 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
         expect(supportCopyFocus.outlineWidth, JSON.stringify(supportCopyFocus)).not.toBe('0px');
         await page.keyboard.press('Tab');
         expect(metrics.callActions.display).toBe('flex');
-        expect(metrics.callActions.flexDirection).toBe('column');
-       const leaveContrast = await measureRenderedTextContrast(page.getByRole('button', {name: 'Leave call'}));
-       expect(leaveContrast.ratio, `${theme}/${viewport.width} Leave call contrast: ${JSON.stringify(leaveContrast)}`).toBeGreaterThanOrEqual(4.5);
+        expect(metrics.callActions.flexDirection).toBe('row');
+       const leaveContrast = await measureRenderedTextContrast(page.getByRole('button', {name: 'Leave or end group call', exact: true}));
+       expect(leaveContrast.ratio, `${theme}/${viewport.width} Hangup contrast: ${JSON.stringify(leaveContrast)}`).toBeGreaterThanOrEqual(4.5);
        console.info(`GROUP_CALL_VIEWPORT ${JSON.stringify({theme, viewport, leaveContrast, selectorWidth: metrics.select.width, contentScrollWidth: metrics.contentScrollWidth, contentClientWidth: metrics.contentClientWidth, contentScrollHeight: metrics.contentScrollHeight, contentClientHeight: metrics.contentClientHeight})}`);
       expect(metrics.contentScrollWidth).toBeLessThanOrEqual(metrics.contentClientWidth! + 1);
       expect(metrics.contentRect).toBeDefined();
@@ -2009,13 +1918,13 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
      expect(metrics.leaveAction.rect.left).toBeGreaterThanOrEqual(metrics.card.rect.left - 1);
       expect(metrics.leaveAction.rect.right).toBeLessThanOrEqual(metrics.card.rect.right + 1);
         expect(metrics.leaveAction.rect.bottom).toBeLessThanOrEqual(metrics.card.rect.bottom + 1);
-        expect(metrics.leaveAction.rect.top).toBeGreaterThanOrEqual((metrics.activeControlRow?.bottom ?? 0) - 1);
-        expect(Math.abs((metrics.leaveAction.rect.left + metrics.leaveAction.rect.right) / 2 - (metrics.card.rect.left + metrics.card.rect.right) / 2)).toBeLessThanOrEqual(1);
-        expect(metrics.leaveAction.label).toBe('Leave call');
+        expect(Math.abs(metrics.leaveAction.rect.top - (metrics.activeControlRow?.top ?? 0))).toBeLessThanOrEqual(2);
+        expect(metrics.leaveAction.rect.left).toBeGreaterThanOrEqual(metrics.activeControlRow?.right ?? 0);
+        await expect(page.locator('.stage-messages-toggle')).toHaveAccessibleName('Show messages');
         expect(metrics.leaveAction.background).not.toBe(metrics.endAction.background);
-       const roomEnd = page.getByRole('button', {name: 'End group call for everyone'});
+       const roomEnd = page.getByRole('button', {name: 'Leave or end group call'});
        await roomEnd.hover();
-       const roomEndTooltip = page.locator('.mat-mdc-tooltip-panel .mat-mdc-tooltip-surface').filter({hasText: 'End group call for everyone'}).last();
+       const roomEndTooltip = page.locator('.mat-mdc-tooltip-panel .mat-mdc-tooltip-surface').filter({hasText: 'Leave or end group call'}).last();
        await expect(roomEndTooltip).toBeVisible();
         const roomEndTooltipContrast = await waitForReadableTooltip(roomEndTooltip);
         expect(roomEndTooltipContrast.ratio, `${theme}/${viewport.width} End group call tooltip contrast: ${JSON.stringify(roomEndTooltipContrast)}`).toBeGreaterThanOrEqual(4.5);
@@ -2095,7 +2004,8 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
           expect(collapseTooltipGeometry.button).toBeDefined();
           expect(collapseTooltipGeometry.header).toBeDefined();
           expect(collapseTooltipGeometry.frame).toBeDefined();
-          expect(collapseTooltipGeometry.tooltip.bottom).toBeLessThanOrEqual((collapseTooltipGeometry.button?.top ?? 0) + 1);
+          expect(collapseTooltipGeometry.tooltip.bottom <= (collapseTooltipGeometry.button?.top ?? 0) + 1 ||
+            collapseTooltipGeometry.tooltip.top >= (collapseTooltipGeometry.button?.bottom ?? 0) - 1).toBe(true);
           expect(collapseTooltipGeometry.intersectsName, `${theme}/${viewport.width}px collapse tooltip overlaps group name: ${JSON.stringify(collapseTooltipGeometry)}`).toBe(false);
           expect(collapseTooltipGeometry.intersectsStatus, `${theme}/${viewport.width}px collapse tooltip overlaps group status: ${JSON.stringify(collapseTooltipGeometry)}`).toBe(false);
           expect(collapseTooltipGeometry.intersectsHeader, `${theme}/${viewport.width}px collapse tooltip overlaps conversation header: ${JSON.stringify(collapseTooltipGeometry)}`).toBe(false);
@@ -2134,13 +2044,13 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
     expect(controlsTop.selectors).toHaveLength(3);
     expect(controlsTop.selectors[0].top).toBeGreaterThanOrEqual(controlsTop.bounds.top - 1);
     await page.screenshot({path: testInfo.outputPath(`group-call-${theme}-${viewport.width}-controls-top.png`), fullPage: false, timeout: 15_000});
-       for (const [label, target] of [['Leave call', page.getByRole('button', {name: 'Leave call'})], ['Minimize group call', page.getByRole('button', {name: 'Minimize group call'})]] as const) {
+       for (const [label, target] of [['Hangup', page.getByRole('button', {name: 'Leave or end group call', exact: true})], ['Minimize group call', page.getByRole('button', {name: 'Minimize group call'})]] as const) {
         await page.mouse.move(0, 0);
         await page.keyboard.press('Tab');
         await target.focus();
        const focusStyle = await target.evaluate(button => ({visible: button.matches(':focus-visible'), outline: getComputedStyle(button).outlineStyle, width: getComputedStyle(button).outlineWidth}));
        expect(focusStyle.visible && focusStyle.outline !== 'none' && Number.parseFloat(focusStyle.width) >= 2, `${theme}/${viewport.width} focus ${JSON.stringify(focusStyle)}`).toBeTruthy();
-        if (label === 'Leave call') {
+        if (label === 'Hangup') {
           await page.screenshot({path: testInfo.outputPath(`group-call-leave-focus-${theme}-${viewport.width}.png`), fullPage: false});
         }
         if (label === 'Minimize group call') {
@@ -2176,7 +2086,7 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
          const rect = button.getBoundingClientRect();
          return {left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height};
        }));
-       expect(activeButtons).toHaveLength(4);
+       expect(activeButtons).toHaveLength(3);
        for (const [index, button] of activeButtons.entries()) {
          if (index > 0) expect(activeButtons[index - 1].right).toBeLessThanOrEqual(button.left + 1);
          expect(button.width).toBeGreaterThanOrEqual(44);
@@ -2196,18 +2106,20 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
      expect(metrics.select.background).toBe('rgb(255, 255, 255)');
      expect(metrics.select.color).toBe('rgb(23, 32, 51)');
       expect(metrics.select.text).toBe('rgb(23, 32, 51)');
-      expect(metrics.action.background).toBe('rgb(250, 249, 253)');
-      expect(metrics.action.color).toBe('rgb(23, 32, 51)');
-       expect(metrics.action.border).toBe('rgb(109, 137, 167)');
+      expect(metrics.action.background).toBe('rgb(244, 246, 239)');
+      expect(metrics.action.color).not.toBe(metrics.action.background);
+      await expect(page.locator('.stage-messages-toggle')).toHaveCSS('border-top-width', '0px');
    }
   await page.screenshot({path: testInfo.outputPath(`group-call-${theme}-${viewport.width}.png`), fullPage: false, timeout: 15_000});
-   if (viewport.width === 1440 || viewport.width === 390) {
-    await page.getByRole('button', {name: 'Account menu'}).click();
-    const accountMenu = page.locator('.mat-mdc-menu-panel');
-    await expect(accountMenu).toBeVisible();
-    await assertAccountMenuContrast(page, theme);
-    await page.screenshot({path: testInfo.outputPath(`group-call-account-menu-${theme}-${viewport.width}.png`), fullPage: false, timeout: 15_000});
-    await page.keyboard.press('Escape');
+  await expect(page.locator('app-header .topbar')).toHaveCount(0);
+  if (viewport.width === 1440) {
+    await showAccount(page);
+    await checkAccountLayout(page, testInfo, `group-call-profile-${theme}-${viewport.width}`);
+    const restore = page.getByRole('button', {name: /Return to group call/});
+    await expect(restore).toHaveCount(1);
+    await expect(page.locator('.group-call-panel')).toBeHidden();
+    await restore.click();
+    await expect(page.locator('.group-call-panel')).toBeVisible();
   }
   return {surface: metrics.surface, text: metrics.text};
 }
@@ -2239,8 +2151,8 @@ async function assertGroupPresentationLayout(page: Page, testInfo: import('@play
     const selectors = Array.from(panel.querySelectorAll<HTMLElement>('.group-call-devices [role="combobox"]')).map(rect);
     return {
       document: {scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth},
-      sharedSurface: sharedHost ? (() => { const hostStyle = getComputedStyle(sharedHost); const cardStyle = getComputedStyle(panel); const hostRect = sharedHost.getBoundingClientRect(); const cardRect = panel.getBoundingClientRect(); const probe = document.createElement('div'); probe.style.backgroundColor = 'var(--chat-canvas)'; document.body.append(probe); const canvas = getComputedStyle(probe).backgroundColor; probe.remove(); const cardProbe = document.createElement('div'); cardProbe.style.backgroundColor = 'var(--chat-surface)'; document.body.append(cardProbe); const surface = getComputedStyle(cardProbe).backgroundColor; cardProbe.remove(); return {backgroundColor: hostStyle.backgroundColor, backgroundImage: hostStyle.backgroundImage, cardBackground: cardStyle.backgroundColor, canvas, surface, contained: cardRect.left >= hostRect.left - 1 && cardRect.right <= hostRect.right + 1 && cardRect.top >= hostRect.top - 1 && cardRect.bottom <= hostRect.bottom + 1, scrollWidth: sharedHost.scrollWidth, clientWidth: sharedHost.clientWidth}; })() : undefined,
-      card: rect(card), cardStyle: card ? {width: getComputedStyle(card).width, radius: getComputedStyle(card).borderTopLeftRadius, padding: getComputedStyle(card).padding, sharedWidth: getComputedStyle(document.documentElement).getPropertyValue('--zwei-call-card-max-width').trim(), sharedHeight: getComputedStyle(document.documentElement).getPropertyValue('--zwei-call-card-height').trim(), sharedPadding: getComputedStyle(document.documentElement).getPropertyValue('--zwei-call-card-padding').trim(), sharedRadius: getComputedStyle(document.documentElement).getPropertyValue('--zwei-call-card-radius').trim()} : undefined, content: rect(content), actions: rect(panel.querySelector<HTMLElement>('.group-call-actions')), stage: rect(stage), stageVideoMaxHeight: video ? getComputedStyle(video).maxHeight : '', video: rect(video), firstSelector: rect(firstSelector), selectors, audioToggle: rect(audioToggle), deviceLabels,
+      sharedSurface: sharedHost ? (() => { const hostStyle = getComputedStyle(sharedHost); const cardStyle = getComputedStyle(panel); const hostRect = sharedHost.getBoundingClientRect(); const cardRect = panel.getBoundingClientRect(); const probe = document.createElement('div'); probe.style.backgroundColor = 'var(--chat-canvas)'; document.body.append(probe); const canvas = getComputedStyle(probe).backgroundColor; probe.remove(); const cardProbe = document.createElement('div'); cardProbe.style.backgroundColor = 'var(--chat-surface)'; panel.append(cardProbe); const surface = getComputedStyle(cardProbe).backgroundColor; cardProbe.remove(); return {backgroundColor: hostStyle.backgroundColor, backgroundImage: hostStyle.backgroundImage, cardBackground: cardStyle.backgroundColor, canvas, surface, contained: cardRect.left >= hostRect.left - 1 && cardRect.right <= hostRect.right + 1 && cardRect.top >= hostRect.top - 1 && cardRect.bottom <= hostRect.bottom + 1, scrollWidth: sharedHost.scrollWidth, clientWidth: sharedHost.clientWidth}; })() : undefined,
+      card: rect(card), cardStyle: card ? {width: getComputedStyle(card).width, radius: getComputedStyle(card).borderTopLeftRadius, padding: getComputedStyle(card).padding, sharedWidth: getComputedStyle(card).getPropertyValue('--zwei-call-card-max-width').trim(), sharedHeight: getComputedStyle(card).getPropertyValue('--zwei-call-card-height').trim(), sharedPadding: getComputedStyle(card).getPropertyValue('--zwei-call-card-padding').trim(), sharedRadius: getComputedStyle(card).getPropertyValue('--zwei-call-card-radius').trim()} : undefined, content: rect(content), actions: rect(panel.querySelector<HTMLElement>('.group-call-actions')), stage: rect(stage), stageVideoMaxHeight: video ? getComputedStyle(video).maxHeight : '', video: rect(video), firstSelector: rect(firstSelector), selectors, audioToggle: rect(audioToggle), deviceLabels,
       scroll: content ? {scrollTop: content.scrollTop, scrollHeight: content.scrollHeight, clientHeight: content.clientHeight, scrollWidth: content.scrollWidth, clientWidth: content.clientWidth} : undefined,
        stageInContent: !!content && stageContent?.classList.contains('group-call-content-inner') === true && stageContent?.parentElement === content,
       stageWithinScrollContent: !!content && !!stage && stage.getBoundingClientRect().top - content.getBoundingClientRect().top + content.scrollTop + stage.getBoundingClientRect().height <= content.scrollHeight + 1,
@@ -2274,14 +2186,12 @@ async function assertGroupPresentationLayout(page: Page, testInfo: import('@play
   }
   expect(metrics.actions?.bottom).toBeLessThanOrEqual(viewport.height + 1);
   expect(metrics.videoObjectFit).toBe('contain');
-  expect(metrics.cardStyle?.sharedWidth).toBe('720px');
-  expect(metrics.cardStyle?.sharedHeight).toBe('clamp(620px, 78vh, 760px)');
-  expect(metrics.cardStyle?.sharedPadding).toBe('clamp(22px, 4vw, 42px)');
-  expect(metrics.cardStyle?.sharedRadius).toBe('28px');
-  expect(metrics.cardStyle?.radius).toBe('28px');
-  expect(Number.parseFloat(metrics.cardStyle?.width ?? '0')).toBeLessThanOrEqual(720);
-  expect(metrics.sharedSurface?.backgroundImage).toContain('radial-gradient');
-  expect(metrics.sharedSurface?.backgroundColor).toBe(metrics.sharedSurface?.canvas);
+  expect(metrics.cardStyle?.sharedWidth).toBe('100%');
+  expect(metrics.cardStyle?.sharedHeight).toBe('100%');
+  expect(metrics.cardStyle?.radius).toBe('0px');
+  expect(Number.parseFloat(metrics.cardStyle?.width ?? '0')).toBeLessThanOrEqual(viewport.width);
+  expect(metrics.sharedSurface?.backgroundImage).toBe('none');
+  expect(metrics.sharedSurface?.backgroundColor).toBe(metrics.sharedSurface?.cardBackground);
   expect(metrics.sharedSurface?.cardBackground).toBe(metrics.sharedSurface?.surface);
   expect(metrics.sharedSurface?.contained).toBe(true);
   expect(metrics.sharedSurface?.scrollWidth).toBeLessThanOrEqual((metrics.sharedSurface?.clientWidth ?? 0) + 1);
@@ -2362,12 +2272,104 @@ test('four group call participants can turn their cameras on independently', asy
       return preview.top >= body.top && preview.bottom <= body.bottom;
     });
     expect(previewFits, 'The entire camera tile should fit above the group call controls').toBe(true);
-    for (const page of pages.slice(1)) await page.getByRole('button', {name: 'Join with video'}).click();
-    await expectCameraFrame(lateJoiner, 'Camera A');
-    for (const [index, page] of pages.entries()) {
-      for (const [peerIndex, person] of people.entries()) await expectCameraFrame(page, peerIndex === index ? 'You' : person.name);
-      await expect(page.locator('.group-presentation')).toHaveCount(0);
+    for (const theme of ['light', 'dark'] as const) {
+      await owner.setViewportSize({width: 699, height: 828});
+      await setTheme(owner, theme);
+      await expect.poll(() => owner.locator('.group-call-content').evaluate(body => {
+        const video = body.querySelector('video');
+        const frame = video?.getBoundingClientRect();
+        const bar = document.querySelector('.group-call-actions')?.getBoundingClientRect();
+        const box = body.getBoundingClientRect();
+        return !!video && !!frame && !!bar && getComputedStyle(video).objectFit === 'contain' &&
+          frame.height > box.height * .8 && frame.top >= box.top && frame.bottom <= bar.top &&
+          bar.bottom <= innerHeight && body.scrollWidth <= body.clientWidth;
+      })).toBe(true);
+      await owner.screenshot({path: testInfo.outputPath(`single-camera-${theme}-699.png`)});
     }
+    await owner.setViewportSize({width: 1440, height: 900});
+    // The owner's first remote frame only proves one direction of one peer
+    // connection. Require the current mesh to stream both ways before adding
+    // the next set of negotiations.
+    for (const [index, page] of pages.slice(1).entries()) {
+      await page.getByRole('button', {name: 'Join with video'}).click();
+      const joined = pages.slice(0, index + 2);
+      await Promise.all(joined.map(async (viewer, viewerIndex) => {
+        for (const [peerIndex, person] of people.slice(0, joined.length).entries()) {
+          await expectCameraFrame(viewer, peerIndex === viewerIndex ? 'You' : person.name);
+        }
+        await expect(viewer.locator('.group-presentation')).toHaveCount(0);
+      }));
+    }
+    for (const theme of ['light', 'dark'] as const) {
+      await setTheme(owner, theme);
+      for (const [width, height, gridWidth, gridHeight] of [[1090, 826, 396, 674], [1440, 826, 614, 660],
+        [699, 826, 682, 679], [390, 844, 373, 698]]) {
+        await owner.setViewportSize({width, height});
+        const grid = owner.locator('.group-call-camera-focused .camera-tiles');
+        await expect(owner.locator('.stage-messages-toggle')).toHaveAttribute('aria-expanded', String(width > 760));
+        if (width > 760) {
+          await expect(owner.getByRole('textbox', {name: 'Message', exact: true})).toHaveAttribute('placeholder', 'Message…');
+          const more = owner.getByRole('button', {name: 'More group call actions'});
+          await more.click();
+          const menu = owner.getByRole('dialog', {name: 'Group call actions'});
+          await expect(menu.getByRole('button', {name: 'Hide chats'})).toBeVisible();
+          await expect(menu.getByRole('button', {name: 'Focus call'})).toBeVisible();
+          if (width === 1090) {
+            await menu.getByRole('button', {name: 'Calls', exact: true}).click();
+            await expect(owner.getByRole('region', {name: 'Recent calls'})).toBeVisible();
+            await expect(owner.getByRole('button', {name: /Return to group call/})).toHaveCount(1);
+            await owner.getByRole('button', {name: /Return to group call/}).click();
+            await expect(grid.locator('figure')).toHaveCount(4);
+            await owner.getByRole('button', {name: 'Minimize group call'}).click();
+            await owner.getByRole('button', {name: 'More chat actions'}).click();
+            await owner.getByRole('dialog', {name: 'Chat actions'}).getByRole('button', {name: 'Profile & settings'}).click();
+            await expect(owner.locator('app-profile')).toBeVisible();
+            await expect(owner.getByRole('button', {name: /Return to group call/})).toHaveCount(1);
+            await owner.getByRole('button', {name: 'Edit profile', exact: true}).click();
+            const editProfile = owner.getByRole('dialog', {name: 'Edit profile'});
+            const picker = editProfile.locator('.picture-picker');
+            await expect(picker.getByText('Choose picture')).toBeVisible();
+            expect(await picker.evaluate(el => el.getBoundingClientRect().height >= 44 && el.scrollWidth <= el.clientWidth)).toBe(true);
+            await owner.screenshot({path: testInfo.outputPath(`profile-edit-during-call-${theme}-${width}.png`)});
+            await owner.keyboard.press('Escape');
+            await owner.getByRole('button', {name: /Return to group call/}).click();
+            await expect(grid.locator('figure')).toHaveCount(4);
+            await more.click();
+          }
+          await owner.keyboard.press('Escape');
+          await expect(more).toBeFocused();
+          await owner.mouse.move(0, 0);
+        }
+        await expect(grid.locator('figure')).toHaveCount(4);
+        await expect.poll(() => grid.evaluate((el, size) => {
+          const box = el.getBoundingClientRect();
+          const bar = document.querySelector('.group-call-actions')!.getBoundingClientRect();
+          const rail = document.querySelector('.conversation-rail')!.getBoundingClientRect();
+          const thread = document.querySelector('.call-thread')!.getBoundingClientRect();
+          const toolbar = document.querySelector('.video-toolbar')!.getBoundingClientRect();
+          const fits = Math.abs(box.width - size.gridWidth) < 12 && Math.abs(box.height - size.gridHeight) < 18 &&
+            Math.abs(toolbar.height - (innerWidth > 760 ? 74 : 67)) <= 2 &&
+            (innerWidth <= 760 || (rail.width >= 280 && rail.right <= box.left && thread.left >= box.right)) &&
+            document.documentElement.scrollWidth <= innerWidth && box.bottom <= bar.top && bar.bottom <= innerHeight &&
+            [...el.querySelectorAll('figure')].every(tile => {
+              const rect = tile.getBoundingClientRect();
+              const name = tile.querySelector('figcaption')!.getBoundingClientRect();
+              return name.bottom <= rect.bottom && name.top >= rect.top && rect.bottom <= box.bottom + 1;
+            });
+          return fits ? 'fits' : JSON.stringify({box, bar, rail, thread, toolbar, width: document.documentElement.scrollWidth});
+        }, {gridWidth, gridHeight}), `${theme} ${width}×${height}`).toBe('fits');
+        await owner.screenshot({path: testInfo.outputPath(`grove-group-${theme}-${width}x${height}.png`)});
+        if (width <= 760) {
+          await owner.getByRole('button', {name: 'Show messages', exact: true}).click();
+          await expect.poll(() => grid.evaluate(el => el.getBoundingClientRect().height)).toBeCloseTo(width === 699 ? 226 : 234, -1);
+          await expect(owner.locator('.call-thread')).toBeInViewport({ratio: 1});
+          await owner.screenshot({path: testInfo.outputPath(`grove-split-${theme}-${width}x${height}.png`)});
+          await owner.getByRole('button', {name: 'Focus call', exact: true}).click();
+        }
+      }
+    }
+    await owner.setViewportSize({width: 1440, height: 900});
+    await expect(owner.locator('.stage-messages-toggle')).toHaveAttribute('aria-expanded', 'true');
     for (const [page, artifact] of [[owner, 'desktop-dark'], [lateJoiner, 'mobile-light']] as const) {
       const bounds = await page.locator('app-call-camera-tiles').evaluate(element => {
         const column = element.getBoundingClientRect();
@@ -2381,13 +2383,38 @@ test('four group call participants can turn their cameras on independently', asy
         expect(tile.right).toBeLessThanOrEqual(bounds.column.right + 1);
       }
       await page.screenshot({path: testInfo.outputPath(`group-cameras-${artifact}.png`)});
+      const settings = page.getByRole('button', {name: 'More call options', exact: true});
+      await expect(page.locator('.group-call-roster')).toBeHidden();
+      await expect(page.locator('.group-call-support')).toBeHidden();
+      if (page === lateJoiner) {
+        await expect(page.locator('.group-call-card .zwei-call-frame-header')).toBeHidden();
+        await expect(page.getByRole('button', {name: 'Minimize group call'})).toBeInViewport();
+        const row = await page.locator('.group-call-actions button:visible').evaluateAll(nodes =>
+          nodes.map(node => node.getBoundingClientRect().toJSON()).sort((a, b) => a.left - b.left));
+        expect(row).toHaveLength(6);
+        for (const [index, control] of row.entries()) {
+          expect(control.width).toBeGreaterThanOrEqual(44);
+          expect(control.height).toBeGreaterThanOrEqual(44);
+          expect(control.left).toBeGreaterThanOrEqual(index ? row[index - 1].right : 0);
+          expect(control.right).toBeLessThanOrEqual(390);
+          expect(Math.abs(control.top - row[0].top)).toBeLessThanOrEqual(2);
+        }
+      }
+      await settings.click();
+      await expect(settings).toHaveAttribute('aria-expanded', 'true');
+      await expect(page.getByRole('button', {name: 'Copy support reference'}).first()).toBeVisible();
+      await expect(page.locator('.group-call-devices [role=combobox]').first()).toBeInViewport();
+      await page.screenshot({path: testInfo.outputPath(`group-devices-${artifact}.png`)});
+      await page.keyboard.press('Escape');
+      await expect(settings).toHaveAttribute('aria-expanded', 'false');
+      await expect(settings).toBeFocused();
       const focus = page.getByRole('button', {name: 'Focus You', exact: true});
       await focus.click();
       await expect(page.locator('.camera-tiles figure:visible')).toHaveCount(1);
       await focus.click();
       await expect(page.locator('.camera-tiles figure:visible')).toHaveCount(4);
       const toolbar = page.locator('.video-toolbar');
-      if (page === lateJoiner) await toolbar.getByText('Messages').click();
+      if (page === lateJoiner) await page.getByRole('button', {name: 'Show messages', exact: true}).click();
       const draft = page.locator('.composer textarea');
       await draft.fill('During the call');
       const camera = page.locator('.camera-tiles video').first();
@@ -2404,9 +2431,9 @@ test('four group call participants can turn their cameras on independently', asy
           return rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1;
         });
       })).toBe(true);
-      await toolbar.getByText('Focus video').click();
+      await page.getByRole('button', {name: 'Focus call', exact: true}).click();
       await expect(draft).toBeHidden();
-      await toolbar.getByText('Messages').click();
+      await page.getByRole('button', {name: 'Show messages', exact: true}).click();
       await expect(draft).toHaveValue('During the call');
       expect(await camera.evaluate((node: HTMLVideoElement, original) => node.srcObject === original, stream)).toBe(true);
       await stream.dispose();
@@ -2433,12 +2460,16 @@ test('four group call participants can turn their cameras on independently', asy
         await restore.click();
         await setKeyboardViewport(page, null);
         await expectCameraFrame(page, 'You');
-        await toolbar.getByText('Messages').click();
+        await page.getByRole('button', {name: 'Show messages', exact: true}).click();
         await expect(draft).toHaveValue('During the call');
-        await toolbar.getByText('Focus video').click();
+        await page.getByRole('button', {name: 'Focus call', exact: true}).click();
       }
     }
     const focused = owner.getByRole('button', {name: 'Focus Camera D', exact: true});
+    for (const page of pages) {
+      await expect(page.locator('.group-call-panel')).not.toContainText('A participant connection failed');
+      await expect(page.locator('.camera-tiles video')).toHaveCount(4);
+    }
     await focused.click();
     for (const page of pages) await page.getByRole('button', {name: 'Turn camera off'}).click();
     for (const page of [owner, lateJoiner]) await expect(page.locator('.camera-tiles video')).toHaveCount(0);
@@ -2455,6 +2486,13 @@ test('four group call participants can turn their cameras on independently', asy
       await body.evaluate(element => { element.scrollTop = 0; });
       await expect(page.locator('.video-toolbar')).toBeVisible();
       await expect(page.locator('.camera-tiles .camera-off:visible')).toHaveCount(4);
+      for (const avatar of await page.locator('.camera-off:visible app-avatar').all()) {
+        expect(await avatar.evaluate(el => {
+          const box = el.getBoundingClientRect();
+          const tile = el.parentElement!.getBoundingClientRect();
+          return box.width >= 24 && box.height >= 24 && box.top >= tile.top - 1 && box.bottom <= tile.bottom + 1;
+        })).toBe(true);
+      }
       const fits = await page.locator('.group-call-content').evaluate(body => {
         const viewport = body.getBoundingClientRect();
         const footer = body.closest('.group-call-card')?.querySelector('.zwei-call-frame-footer')?.getBoundingClientRect();
@@ -2471,6 +2509,8 @@ test('four group call participants can turn their cameras on independently', asy
       });
       expect(fits, artifact).toBe(true);
       await page.screenshot({path: testInfo.outputPath(`group-cameras-off-${artifact}.png`)});
+      const more = page.getByRole('button', {name: 'More call options'});
+      await more.click();
       const chips = body.locator('.group-call-participants span');
       await expect(chips).toHaveCount(4);
       for (const label of [body.locator('.camera-off').first(), chips.first()]) {
@@ -2503,13 +2543,14 @@ test('four group call participants can turn their cameras on independently', asy
       expect(layout.controlsFit, context).toBe(true);
       expect(layout.startFits, context).toBe(true);
       await body.evaluate(element => { element.scrollTop = 0; });
+      await more.click();
     }
     await setTheme(owner, 'dark');
     await setTheme(lateJoiner, 'light');
     for (const page of pages) await page.getByRole('button', {name: 'Turn camera on'}).click();
     await expectCameraFrame(owner, 'Camera D');
     await departing.setViewportSize({width: 390, height: 844});
-    await departing.locator('.video-toolbar').getByText('Messages').click();
+    await departing.getByRole('button', {name: 'Show messages', exact: true}).click();
     await departing.locator('.composer textarea').click();
     await expect(departing.locator('.composer textarea')).toBeFocused();
     await setKeyboardViewport(departing, 448);
@@ -2526,21 +2567,52 @@ test('four group call participants can turn their cameras on independently', asy
       await expect(page.locator('app-call-camera-tiles video')).toHaveCount(3);
       const content = page.locator('.group-call-content');
       await content.evaluate(element => { element.scrollTop = 0; });
-      const layout = await content.evaluate(element => {
+      const measurePresentation = () => content.evaluate(element => {
         const viewport = element.getBoundingClientRect();
         const footer = element.closest('.group-call-card')?.querySelector('.zwei-call-frame-footer')?.getBoundingClientRect();
         const media = Array.from(element.querySelectorAll('.group-call-presentation, app-call-camera-tiles figure'));
+        const screen = element.querySelector('video.group-presentation')!;
+        const video = screen.getBoundingClientRect();
+        const strip = element.querySelector('.camera-tiles')!.getBoundingClientRect();
+        const actions = document.querySelector('.group-call-actions')!.getBoundingClientRect();
         return {
+          filled: video.height > 44 && getComputedStyle(screen).objectFit === 'contain' &&
+            media[0].getBoundingClientRect().top <= viewport.top + 1 &&
+            strip.top >= video.bottom && strip.top - video.bottom <= 12 &&
+            strip.bottom <= actions.top && actions.top - strip.bottom <= 12,
           mediaFits: media.length === 4 && media.every(tile => {
             const rect = tile.getBoundingClientRect();
             return rect.top >= viewport.top - 1 && rect.bottom <= viewport.bottom + 1 &&
               rect.left >= viewport.left - 1 && rect.right <= viewport.right + 1;
           }),
-          footerFits: !!footer && footer.top >= viewport.bottom - 1 && footer.bottom <= window.innerHeight,
+          footerFits: !!footer && footer.top >= viewport.bottom - 1 && footer.bottom <= window.innerHeight &&
+            actions.bottom <= footer.bottom + 1 && actions.top >= footer.top - 1 &&
+            [...document.querySelectorAll('.group-call-actions button')].filter(button => button.checkVisibility()).every(button => {
+              const rect = button.getBoundingClientRect();
+              return rect.width >= 44 && rect.height >= 44 && rect.left >= 0 && rect.right <= innerWidth &&
+                rect.top >= actions.top - 1 && rect.bottom <= actions.bottom + 1;
+            }),
         };
       });
-      expect(layout, artifact).toEqual({mediaFits: true, footerFits: true});
-      await page.screenshot({path: testInfo.outputPath(`three-group-cameras-and-presentation-${artifact}.png`)});
+      const capturePresentation = async (label: string) => {
+        await expect.poll(measurePresentation, {message: label}).toEqual({filled: true, mediaFits: true, footerFits: true});
+        await page.screenshot({path: testInfo.outputPath(`three-group-cameras-and-presentation-${label}.png`)});
+      };
+      await capturePresentation(artifact);
+      if (page === lateJoiner) {
+        const original = page.viewportSize()!;
+        await page.getByRole('button', {name: 'Show messages', exact: true}).click();
+        await capturePresentation('mobile-split');
+        await page.getByRole('button', {name: 'Focus call', exact: true}).click();
+        await page.setViewportSize({width: 699, height: 390});
+        await capturePresentation('short');
+        await page.getByRole('button', {name: 'Show messages', exact: true}).click();
+        await capturePresentation('short-split');
+        await page.getByRole('button', {name: 'Focus call', exact: true}).click();
+        await page.setViewportSize(original);
+      }
+      const more = page.getByRole('button', {name: 'More call options'});
+      await more.click();
       const quality = page.locator('.group-call-devices .call-quality-trigger');
       await quality.scrollIntoViewIfNeeded();
       const controlsFit = await quality.evaluate(control => {
@@ -2550,6 +2622,7 @@ test('four group call participants can turn their cameras on independently', asy
       });
       expect(controlsFit, `${artifact}: presentation quality remains reachable above the call actions`).toBe(true);
       await page.screenshot({path: testInfo.outputPath(`three-group-cameras-and-presentation-${artifact}-settings.png`)});
+      await more.click();
     }
     await owner.getByRole('button', {name: 'Turn camera off'}).click();
     await expect(lateJoiner.locator('app-call-camera-tiles').getByLabel('Camera A camera')).toHaveCount(0);
@@ -2558,8 +2631,10 @@ test('four group call participants can turn their cameras on independently', asy
     await assertGroupCallAudioConnected(lateJoiner);
     await owner.getByRole('button', {name: 'Stop presenting'}).click();
     await expect(focused).toHaveAttribute('aria-pressed', 'true');
-    owner.once('dialog', dialog => dialog.accept());
-    await owner.getByRole('button', {name: 'End group call for everyone'}).click();
+    await owner.getByRole('button', {name: 'Leave or end group call'}).click();
+    await owner.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+    await expect(owner.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await owner.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await expect(lateJoiner.locator('app-call-camera-tiles video')).toHaveCount(0);
     const terminalNotice = owner.locator('.chat-terminal-notice');
     await expect(terminalNotice).toContainText('Group call ended.');
@@ -2637,15 +2712,13 @@ for (const extended of [false, true]) {
         expectCameraFrame,
         async switchAccount(index) {
           const page = pages[0];
-          await page.getByRole('button', {name: 'Account menu'}).click();
-          await page.getByRole('menuitem', {name: 'Sign out'}).click();
+          await signOutWorkspace(page);
           await expect(page).toHaveURL(/\/login$/);
           await login(page, emails[index % 2]);
           await waitForPresenceReady(page);
-          await page.getByRole('button', {name: 'Account menu'}).click();
-          await page.getByRole('menuitem', {name: 'Profile'}).click();
+          await showAccount(page);
           await expect(page.getByText(emails[index % 2], {exact: true}).first()).toBeVisible();
-          await page.getByRole('link', {name: 'Back to chats'}).click();
+          await page.getByRole('navigation', {name: 'Workspace'}).getByRole('button', {name: 'Chats'}).click();
           await waitForPresenceReady(page);
         },
       } : undefined);
@@ -2697,7 +2770,7 @@ test('direct call offers and answers connect in the browser UI', async ({browser
     await alice.getByRole('button', {name: 'Start audio call'}).click();
     await expect(alice.getByText('Ringing...')).toBeVisible();
     await expect(bob.getByText('Incoming audio call.')).toBeVisible();
-    // Notification avatars track the selected conversation header, while the full call profile remains larger.
+    // Outgoing strips reuse the chat identity; incoming notifications still identify the caller.
     for (const theme of ['dark', 'light'] as const) {
       await Promise.all([setTheme(alice, theme), setTheme(bob, theme)]);
       for (const viewport of [{width: 2560, height: 1440}, {width: 1440, height: 900}, {width: 1024, height: 900}, {width: 390, height: 844}, {width: 320, height: 844}]) {
@@ -2712,9 +2785,8 @@ test('direct call offers and answers connect in the browser UI', async ({browser
           });
           expect(avatarGeometry.notification, `${theme}/${viewport.width}px notification avatar missing`).toBeDefined();
           expect(avatarGeometry.conversation, `${theme}/${viewport.width}px conversation avatar missing`).toBeDefined();
-          expect(Math.abs((avatarGeometry.notification?.width ?? 0) - (avatarGeometry.conversation?.width ?? 0)), `${theme}/${viewport.width}px avatar width mismatch: ${JSON.stringify(avatarGeometry)}`).toBeLessThanOrEqual(1);
-          expect(Math.abs((avatarGeometry.notification?.height ?? 0) - (avatarGeometry.conversation?.height ?? 0)), `${theme}/${viewport.width}px avatar height mismatch: ${JSON.stringify(avatarGeometry)}`).toBeLessThanOrEqual(1);
-          expect(avatarGeometry.notification?.width).toBe(42);
+          const size = page === alice ? 0 : 42;
+          expect(avatarGeometry.notification).toEqual({width: size, height: size});
           await page.screenshot({path: testInfo.outputPath(`direct-call-notification-avatar-${page === alice ? 'outgoing' : 'incoming'}-${theme}-${viewport.width}.png`), fullPage: false, timeout: 15_000});
         }
       }
@@ -2772,6 +2844,18 @@ test('direct call offers and answers connect in the browser UI', async ({browser
     const returnToCamera = alice.getByRole('button', {name: /Return to call with Bob, your camera is on/});
     await expect(returnToCamera).toBeVisible();
     await expectCameraFrame(bob, 'Alice');
+    await alice.getByRole('button', {name: 'Call controls', exact: true}).click();
+    const minimized = alice.getByRole('dialog', {name: 'Call controls'});
+    const cameraChoice = minimized.getByLabel('Camera for next start');
+    await expect(cameraChoice.locator('option').nth(1)).toBeAttached();
+    await cameraChoice.selectOption({index: 1});
+    await expectCameraFrame(bob, 'Alice');
+    await minimized.getByRole('button', {name: 'Turn camera off'}).click();
+    await expect(bob.getByLabel('Alice camera', {exact: true})).toBeHidden();
+    await minimized.getByRole('button', {name: 'Turn camera on'}).click();
+    await expectCameraFrame(bob, 'Alice');
+    await alice.screenshot({path: testInfo.outputPath('minimized-camera-choice.png')});
+    await minimized.getByRole('button', {name: 'Close'}).click();
     await returnToCamera.click();
     await bob.screenshot({path: testInfo.outputPath('direct-camera-desktop-dark.png')});
     await bob.setViewportSize({width: 390, height: 844});
@@ -3156,6 +3240,8 @@ test('direct call offers and answers connect in the browser UI', async ({browser
     const unsupportedPage = await unsupportedContext.newPage();
     await register(unsupportedPage, uniqueEmail('no-screen-capture'), 'No Screen Capture');
     await unsupportedPage.evaluate(() => Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {configurable: true, value: undefined}));
+    await bob.setViewportSize({width: 1440, height: 900});
+    await bob.locator('app-workspace-navigation').getByRole('button', {name: 'Profile'}).click();
     await endCall.click();
     await expect(alice.locator('app-call-terminal-notice')).toBeVisible();
     await expect(alice.locator('app-direct-call-surface')).toHaveCount(0);
@@ -3163,6 +3249,10 @@ test('direct call offers and answers connect in the browser UI', async ({browser
     await expect(bob.getByRole('status', {name: 'Call status', exact: true})).toContainText('Call ended.');
     await expect(bob.locator('app-direct-call-surface')).toHaveCount(0);
     await expect(bob.getByText('Call ended.', {exact: true})).toHaveCount(1);
+    await expect(bob.locator('.identity')).toBeVisible();
+    await expect(bob.locator('.conversation-rail .call-terminal-notice').getByRole('button', {name: 'Copy support reference'})).toBeVisible();
+    await bob.screenshot({path: testInfo.outputPath('profile-remote-ended.png')});
+    await bob.locator('app-workspace-navigation').getByRole('button', {name: 'Chats'}).click();
     const terminalSupportReference = alice.locator('.call-terminal-notice').getByRole('button', {name: 'Copy support reference'});
     await expect(terminalSupportReference).toBeVisible();
     await terminalSupportReference.click();
@@ -3400,8 +3490,9 @@ test('favorites stay independent when archiving unpins a synchronized chat', asy
           await setTheme(owner,theme);
           const row = owner.locator(section==='People' ? '.contact-row' : '.conversation-row').first();
           await expect(row).toBeVisible();
+          await row.hover();
           expect(await row.evaluate(el => {
-            const buttons = Array.from(el.querySelectorAll('button'), b => b.getBoundingClientRect());
+            const buttons = Array.from(el.querySelectorAll('button'), b => b.getBoundingClientRect()).filter(b => b.width || b.height);
             return el.scrollWidth <= el.clientWidth + 1 && buttons.every((b,i) => b.width >= 44 && b.height >= 44 &&
               b.right <= innerWidth && (i === 0 || buttons[i-1].right <= b.left + 1));
           })).toBe(true);
@@ -3411,9 +3502,20 @@ test('favorites stay independent when archiving unpins a synchronized chat', asy
         }
       }
     }
-    await owner.getByRole('button',{name:'Create group'}).click();
+    await owner.getByRole('button',{name:'Start a conversation'}).click();
+    const start = owner.getByRole('dialog',{name:'Start a conversation'});
+    await expect(start.getByRole('button',{name:'Message Willow Contact'})).toBeVisible();
+    await expect(start).not.toContainText(email);
+    await owner.screenshot({path:testInfo.outputPath('start-existing-contact.png')});
+    await start.getByRole('button',{name:'New group'}).click();
     await owner.getByLabel('Group name').fill('Pine group');
+    await owner.getByRole('checkbox', {name:'Willow Contact'}).check();
+    await expect(owner.locator('.initial-members')).toContainText('2 of 16');
+    await owner.screenshot({path:testInfo.outputPath('new-group-with-contact.png')});
     await owner.locator('.group-create-card').getByRole('button',{name:'Create group'}).click();
+    await expect(owner.locator('.group-members li')).toHaveCount(2);
+    await expect(owner.locator('.group-members')).toContainText('Willow Contact');
+    await owner.locator('.group-manager-heading button').click();
     await owner.getByRole('button',{name:'Pin Pine group'}).click();
     await expect(owner.locator('.person-option').first()).toHaveAttribute('aria-label','Pine group');
     await owner.getByRole('button',{name:'Groups',exact:true}).click();
@@ -3434,6 +3536,103 @@ test('favorites stay independent when archiving unpins a synchronized chat', asy
   }
 });
 
+test('recipient isolation across chat switches and mobile Back', async ({browser}, testInfo) => {
+  const sender = await browser.newPage();
+  const a = await browser.newPage();
+  const b = await browser.newPage();
+  try {
+    await register(sender, uniqueEmail('draft'), 'Draft Sender');
+    for (const [peer, name] of [[a, 'First Peer'], [b, 'Second Peer']] as const) {
+      const email = uniqueEmail('draft-peer');
+      await register(peer, email, name);
+      await sender.getByPlaceholder('Name or email').fill(email);
+      await sender.locator('.search-result').filter({hasText: name}).click();
+      await expect(sender.locator('.group-title-row h2')).toHaveText(name);
+    }
+    const row = (page: Page, name: string) => page.locator('.person-option').filter({hasText: name});
+    const input = sender.locator('textarea[name=message]');
+    await row(sender, 'First Peer').click();
+    await expect(sender.locator('.group-title-row h2')).toHaveText('First Peer');
+    await expect(input).toHaveValue('');
+    await input.fill('first private');
+    await expect(input).toHaveValue('first private');
+    await input.selectText();
+    await input.press('Control+b');
+    await expect(input).toHaveValue('**first private**');
+    await row(sender, 'Second Peer').click();
+    await expect(input).toHaveValue('');
+    await input.press('Control+z');
+    await expect(input).toHaveValue('');
+    await input.fill('second private');
+    await row(sender, 'First Peer').click();
+    await expect(input).toHaveValue('**first private**');
+    await sender.setViewportSize({width: 390, height: 844});
+    await sender.getByRole('button', {name: 'Back to chats'}).click();
+    await row(sender, 'Second Peer').click();
+    await expect(input).toHaveValue('second private');
+    const more = sender.getByRole('button', {name: 'More chat actions'});
+    await more.press('Enter');
+    const sheet = sender.getByRole('dialog', {name: 'Chat actions'});
+    await expect(sheet).toBeInViewport({ratio: 1});
+    await sheet.getByRole('button', {name: 'Pin chat'}).click();
+    await more.click();
+    await sheet.getByRole('button', {name: 'Unpin chat'}).click();
+    await more.click();
+    await sheet.getByRole('button', {name: 'Calls'}).click();
+    await sender.getByRole('button', {name: 'Close Calls'}).click();
+    await expect(input).toHaveValue('second private');
+    await sender.getByRole('button', {name: 'Contact details'}).click();
+    await expect(sender.getByRole('region', {name: 'Contact details'})).toBeVisible();
+    await sender.keyboard.press('Escape');
+    await expect(sender.getByRole('button', {name: 'Contact details'})).toBeFocused();
+    await sender.screenshot({path: testInfo.outputPath('restored-second.png')});
+    await input.press('Enter');
+    await expect(input).toHaveValue('');
+    await sender.getByRole('button', {name: 'Back to chats'}).click();
+    await row(sender, 'First Peer').click();
+    await expect(input).toHaveValue('**first private**');
+    await input.press('Enter');
+    for (const [peer, own, foreign] of [[a, 'first private', 'second private'], [b, 'second private', 'first private']] as const) {
+      await row(peer, 'Draft Sender').click();
+      await expect(peer.getByText(own, {exact: true}).last()).toBeVisible();
+      await expect(peer.getByText(foreign, {exact: true})).toHaveCount(0);
+    }
+  } finally { await Promise.all([sender, a, b].map(page => page.close())); }
+});
+
+test('appearance preview renders every wallpaper and readable sent color in both themes', async ({page}, testInfo) => {
+  await register(page, uniqueEmail('appearance-preview'), 'Preview Person');
+  await page.getByRole('navigation', {name: 'Workspace'}).getByRole('button', {name: 'Profile', exact: true}).click();
+  const preview = page.locator('app-browser-settings .preview');
+  const sent = preview.locator('.preview-sent');
+  for (const [style, pattern] of [['Plain', /^none$/], ['Mist', /linear-gradient/], ['Dots', /radial-gradient/]] as const) {
+    await page.getByRole('button', {name: style, exact: true}).click();
+    await expect(preview).toHaveCSS('background-image', pattern);
+  }
+  for (const theme of ['Dark', 'Light']) {
+    await page.getByRole('button', {name: theme, exact: true}).click();
+    await expect(page.locator('html')).toHaveClass(new RegExp(`${theme.toLowerCase()}-theme`));
+    const surfaces = new Set<string>();
+    for (const color of ['Mint', 'Sky', 'Sand', 'Stone', 'Lilac']) {
+      const choice = page.getByRole('button', {name: color, exact: true});
+      if (await choice.getAttribute('aria-pressed') !== 'true') await choice.click();
+      await expect(sent).toHaveAttribute('data-bubble', color);
+      const fill = await choice.locator('span').evaluate(node => getComputedStyle(node).backgroundColor);
+      await expect(sent).toHaveCSS('background-color', fill);
+      surfaces.add(fill);
+      expect((await measureRenderedTextContrastAtSurface(sent)).ratio).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(surfaces.size).toBe(5);
+    for (const width of [390, 1024, 1440, 2560]) {
+      await page.setViewportSize({width, height: width === 390 ? 844 : 960});
+      await preview.scrollIntoViewIfNeeded();
+      await expect(preview).toBeInViewport({ratio: 1});
+      expect(await preview.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      await page.screenshot({path: testInfo.outputPath(`appearance-${theme}-${width}.png`)});
+    }
+  }
+});
+
 test('private identity, invisible presence and appearance follow the account', async ({browser}, testInfo) => {
   test.setTimeout(150_000);
   const owner = await browser.newPage();
@@ -3446,9 +3645,22 @@ test('private identity, invisible presence and appearance follow the account', a
     await other.goto('/login');
     await login(other, email);
     await Promise.all([owner, peer, other].map(page => waitForLiveConnection(page)));
-    await owner.getByRole('navigation', {name: 'Workspace'}).getByRole('button', {name: 'Me', exact: true}).click();
-    const edit = owner.locator('summary').filter({hasText: 'Edit profile'});
-    await edit.click();
+    await owner.getByRole('navigation', {name: 'Workspace'}).getByRole('button', {name: 'Profile', exact: true}).click();
+    const status = owner.getByRole('button', {name: 'Edit availability'});
+    const identityPatches: unknown[] = [];
+    owner.on('request', request => {
+      if (request.method() === 'PATCH' && request.url().endsWith('/identity')) identityPatches.push(request.postDataJSON());
+    });
+    await status.click();
+    const picker = owner.getByRole('dialog', {name: 'Availability'});
+    await expect(picker.getByRole('button', {name: 'Online'})).toHaveAttribute('aria-pressed', 'true');
+    await picker.getByRole('button', {name: 'Invisible'}).click();
+    await expect(status).toContainText('Invisible');
+    expect(identityPatches).toEqual([{availability: 'invisible'}]);
+    const edit = owner.getByRole('dialog', {name: 'Edit profile'});
+    const pencil = owner.getByRole('button', {name: 'Edit profile', exact: true});
+    await pencil.click();
+    await expect(owner.getByLabel('Display name', {exact: true})).toBeFocused();
     const png = await owner.evaluate(() => {
       const canvas = document.createElement('canvas');
       canvas.width = 120; canvas.height = 80;
@@ -3463,15 +3675,27 @@ test('private identity, invisible presence and appearance follow the account', a
     await upload.setInputFiles({name: 'portrait.png', mimeType: 'image/png', buffer: Buffer.from(png,'base64')});
     await expect(owner.locator('app-avatar.edit img')).toBeVisible();
     await owner.getByLabel('Display name', {exact: true}).fill('Mint Person');
-    await owner.getByLabel('Bio', {exact: true}).fill('Shared with contacts only');
-    await owner.locator('select[name=status]').selectOption('invisible');
+    await owner.getByLabel('Bio', {exact: true}).fill('Shared with\ncontacts only');
+    await expect(edit).toContainText('Line breaks are saved as spaces');
+    await owner.route('**/identity', route => route.request().method() === 'PATCH' ? route.fulfill({status: 503}) : route.continue());
+    await edit.getByRole('button', {name: 'Save profile'}).click();
+    await expect(edit.getByRole('alert')).toBeVisible();
+    await expect(edit.locator('textarea')).toHaveValue('Shared with\ncontacts only');
+    await owner.unroute('**/identity');
     await owner.getByRole('button', {name: 'Save profile'}).click();
-    await expect(edit).toContainText('Invisible');
-    await owner.getByText('Chat appearance', {exact: true}).click();
+    await expect(edit).toBeHidden();
+    expect(identityPatches.at(-1)).toEqual({display_name: 'Mint Person', bio: 'Shared with contacts only'});
+    await expect(status).toContainText('Invisible');
+    await expect(owner.getByRole('group', {name: 'Appearance'})).toBeVisible();
     await owner.getByRole('button', {name: 'Lilac'}).click();
     await owner.getByRole('button', {name: 'Mist', exact: true}).click();
     await expect(other.locator('html')).toHaveAttribute('data-bubble','Lilac',{timeout: 22000});
     await expect(other.locator('html')).toHaveAttribute('data-background','Mist');
+    await setTheme(other, 'dark');
+    await owner.getByRole('button', {name: 'Dark', exact: true}).click();
+    const example = owner.locator('app-browser-settings .preview');
+    const wallpaper = await example.evaluate(el => getComputedStyle(el).backgroundImage);
+    const bubble = await example.locator('.preview-sent').evaluate(el => getComputedStyle(el).backgroundColor);
     const request = peer.waitForResponse(response => response.url().endsWith('/api/chat/pictures') && response.request().method() === 'POST');
     await peer.getByPlaceholder('Name or email').fill(email);
     await expect(peer.locator('.search-result')).toContainText('Mint Person');
@@ -3483,22 +3707,63 @@ test('private identity, invisible presence and appearance follow the account', a
     await expect(card).toContainText('Shared with contacts only');
     await expect.poll(() => card.locator('img').evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(512);
     await peer.getByRole('button', {name: 'Contact details'}).click();
-    await owner.getByText('Chat appearance', {exact: true}).click();
-    await edit.click();
-    await owner.locator('select[name=status]').selectOption('dnd');
-    await owner.locator('select[name=duration]').selectOption({label: '30 minutes'});
+    await peer.getByPlaceholder('Write a message…').fill('Check appearance');
+    await peer.getByPlaceholder('Write a message…').press('Enter');
+    await other.locator('.person-option[aria-label="Identity Peer"]').click();
+    await other.getByPlaceholder('Write a message…').fill('See you tomorrow!');
+    await other.getByPlaceholder('Write a message…').press('Enter');
+    const delivered = other.locator('.message-own .message-content').filter({hasText: 'See you tomorrow!'});
+    await expect(delivered).toHaveCSS('background-color', bubble);
+    await expect(other.locator('main.chat-panel')).toHaveCSS('background-image', wallpaper);
+    expect((await measureRenderedTextContrastAtSurface(delivered.locator('p span').first())).ratio).toBeGreaterThanOrEqual(4.5);
+    await other.screenshot({path: testInfo.outputPath('appearance-thread-dark.png')});
+    const priorWrites = identityPatches.length;
+    const quiet = owner.getByRole('dialog', {name: 'Silence alerts'});
     for (const width of [390, 1024, 1440, 2560]) {
       await owner.setViewportSize({width,height:width===390 ? 844 : 960});
       for (const theme of ['light','dark'] as const) {
         await setTheme(owner,theme);
-        await edit.scrollIntoViewIfNeeded();
-        const editor = owner.locator('app-browser-settings details').first();
-        expect(await editor.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
-        expect((await measureRenderedTextContrastAtSurface(edit)).ratio).toBeGreaterThanOrEqual(4.5);
+        await pencil.click();
+        await edit.getByLabel('Display name').fill('Draft Person');
+        await edit.locator('textarea').fill('A wrapping biography with a second line\nthat will become a space.');
+        await expect(edit.locator('app-avatar')).toHaveCount(1);
+        await expect(edit.locator('summary')).toHaveCount(0);
+        await expect(edit.getByRole('button', {name: 'Save profile'})).toBeInViewport({ratio: 1});
+        expect(await edit.evaluate(el => {
+          const parts = ['input[name=display]', 'textarea', 'app-avatar', 'footer'].map(selector => el.querySelector(selector)!.getBoundingClientRect());
+          return el.scrollWidth <= el.clientWidth + 1 && parts.every((r,i) => r.width > 0 && r.left >= 0 && r.right <= innerWidth && (!i || r.top >= parts[i-1].bottom));
+        })).toBe(true);
+        expect((await measureRenderedTextContrastAtSurface(edit.locator('h2'))).ratio).toBeGreaterThanOrEqual(4.5);
         await owner.screenshot({path:testInfo.outputPath(`identity-${theme}-${width}.png`)});
+        await edit.getByRole('button', {name: 'Cancel'}).click();
+        await expect(pencil).toBeFocused();
+        await expect(owner.locator('.identity strong')).toHaveText('Mint Person');
+        await status.click();
+        await expect(picker.getByRole('button', {name: 'Invisible'})).toHaveAttribute('aria-pressed', 'true');
+        await owner.screenshot({path:testInfo.outputPath(`availability-${theme}-${width}.png`)});
+        await picker.getByRole('button', {name: 'Do not disturb'}).click();
+        await expect(quiet.getByRole('button', {name: 'Until I turn it off'})).toBeInViewport({ratio: 1});
+        await owner.screenshot({path:testInfo.outputPath(`quiet-${theme}-${width}.png`)});
+        await quiet.getByRole('button', {name: 'Back'}).click();
+        await owner.keyboard.press('Escape');
+        await expect(status).toBeFocused();
       }
     }
-    await owner.getByRole('button', {name: 'Save profile'}).click();
+    expect(identityPatches).toHaveLength(priorWrites);
+    await status.click();
+    await picker.getByRole('button', {name: 'Do not disturb'}).click();
+    const saved = owner.waitForResponse(r => r.url().endsWith('/identity') && r.request().method() === 'PATCH');
+    await quiet.getByRole('button', {name: '30 minutes'}).click();
+    const expiry = (await (await saved).json()).dnd_until;
+    expect(identityPatches.at(-1)).toEqual({availability: 'dnd', minutes: 30});
+    await expect(status.locator('time')).toHaveAttribute('datetime', expiry);
+    await pencil.click();
+    await expect(edit.getByLabel('Display name')).toHaveValue('Mint Person');
+    await edit.getByLabel('Bio', {exact: true}).fill('New bio');
+    await edit.getByRole('button', {name: 'Save profile'}).click();
+    await expect(edit).toBeHidden();
+    expect(identityPatches.at(-1)).toEqual({bio: 'New bio'});
+    await expect(status.locator('time')).toHaveAttribute('datetime', expiry);
     await expect(peer.locator('.chat-presence')).toHaveText('Do not disturb', {timeout: 20000});
     await peer.getByRole('button', {name: 'Start audio call'}).click();
     await expect(owner.getByRole('button', {name: 'Accept', exact: true})).toBeVisible();
@@ -3527,6 +3792,11 @@ test('call history persists missed calls and clears the badge on sibling devices
     await expect(recipient.locator('.past-event.missed')).toContainText('Missed call', {timeout: 48_000});
     await expect(sibling.locator('.missed-count')).toHaveText('1', {timeout: 12_000});
     await recipient.getByRole('navigation', {name: 'Workspace'}).getByRole('button', {name: /^Calls/}).click();
+    await expect(recipient.locator('.past-call.missed')).toContainText('History Caller');
+    const filters = recipient.getByRole('group', {name: 'Filter calls'});
+    await filters.getByRole('button', {name: 'Groups'}).click();
+    await expect(recipient.locator('.past-call')).toHaveCount(0);
+    await filters.getByRole('button', {name: 'Missed'}).click();
     await expect(recipient.locator('.past-call.missed')).toContainText('History Caller');
     await expect(sibling.locator('.missed-count')).toHaveCount(0, {timeout: 12_000});
     await reloadSession(recipient);
@@ -3566,6 +3836,10 @@ test('call history persists missed calls and clears the badge on sibling devices
         await setTheme(recipient, theme);
         await checkNotice(callsNotice);
         await expect(row).toBeInViewport({ratio: 1});
+        await expect(row).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+        await expect(row.locator('.call-outcome')).toHaveCSS('text-decoration-line', 'none');
+        expect((await measureRenderedTextContrastAtSurface(row.locator('.call-outcome'))).ratio).toBeGreaterThanOrEqual(4.5);
+        expect((await measureRenderedTextContrastAtSurface(row.locator('time'))).ratio).toBeGreaterThanOrEqual(4.5);
         expect(await row.evaluate(element => {
           const buttons = [...element.querySelectorAll('button')].map(button => button.getBoundingClientRect());
           return element.scrollWidth <= element.clientWidth + 1 && buttons.every((box, i) =>
@@ -3596,6 +3870,10 @@ test('call history persists missed calls and clears the badge on sibling devices
     await expect(caller.getByText('Incoming audio call.')).toBeVisible();
     await caller.getByRole('button', {name: 'Decline'}).click();
     await expect(recipient.locator('.past-event').filter({hasText: 'Declined'})).toHaveCount(1, {timeout: 12_000});
+    const callback = recipient.locator('.past-event.missed').getByRole('button', {name: 'Call back History Caller'});
+    await callback.press('Enter');
+    await expect(caller.getByText('Incoming audio call.')).toBeVisible();
+    await caller.getByRole('button', {name: 'Decline'}).click();
     await expect(caller.locator('.missed-count')).toHaveCount(0);
   } finally {
     await Promise.allSettled([caller.close(), recipient.close(), sibling.close()]);
@@ -3623,6 +3901,12 @@ test('direct no-answer timeout converges to terminal call UI', async ({browser},
 
     await caller.getByRole('button', {name: 'Start audio call'}).click();
     await expect(caller.getByText('Ringing...')).toBeVisible();
+    const ringing = caller.locator('.outgoing-call-strip');
+    await expect(ringing.locator('.call-presentation-avatar')).toBeHidden();
+    await expect(ringing.locator('.call-presentation-copy strong')).toBeHidden();
+    await expect(ringing.getByRole('button', {name: 'Cancel', exact: true})).toBeVisible();
+    expect(await ringing.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().height <= 56)).toBe(true);
+    await caller.screenshot({path: testInfo.outputPath('compact-outgoing-ringing.png')});
     await expect(recipient.getByText('Incoming audio call.')).toBeVisible();
     await expect.poll(() => caller.locator('.call-terminal-notice').getByText('No answer.', {exact: true}).isVisible(), {timeout: 45_000}).toBe(true);
 
@@ -3864,7 +4148,7 @@ test('GIPHY media is click-to-load, profile opt-in persists, and disabled policy
           const i=image.getBoundingClientRect(); const b=bubble.getBoundingClientRect(); const h=history.getBoundingClientRect(); const c=composer.getBoundingClientRect();
           return {imageLeft:i.left,imageRight:i.right,imageBottom:i.bottom,imageWidth:i.width,imageHeight:i.height,bubbleLeft:b.left,bubbleRight:b.right,bubbleBottom:b.bottom,
             historyClientBottom:h.top+history.clientHeight,historyBottom:h.bottom,composerTop:c.top,documentWidth:document.documentElement.scrollWidth,clientWidth:document.documentElement.clientWidth,
-            bubbleBackground:getComputedStyle(bubble).backgroundColor};
+            bubbleBackground:getComputedStyle(image.closest('.message-content')!).backgroundColor};
         });
         expect(geometry).not.toBeNull();
         expect(geometry!.imageLeft).toBeGreaterThanOrEqual(geometry!.bubbleLeft);
@@ -3891,8 +4175,7 @@ test('GIPHY media is click-to-load, profile opt-in persists, and disabled policy
     await expect(shareMedia.getByRole('button', {name: 'Load GIPHY media'})).toHaveCount(0);
     expect(mediaRequests).toHaveLength(1);
 
-    await alice.getByRole('button', {name: 'Account menu'}).click();
-    await alice.getByRole('menuitem', {name: 'Profile'}).click();
+    await visitProfileRoute(alice);
     await alice.getByRole('checkbox', {name: 'Automatically load approved GIPHY images and GIFs'}).check();
     await expect(alice.getByRole('checkbox', {name: 'Automatically load approved GIPHY images and GIFs'})).toBeChecked();
     await alice.screenshot({path: testInfo.outputPath('giphy-profile-preference-mobile.png')});
@@ -4179,16 +4462,17 @@ test('searches, stages, cancels, and sends GIPHY URLs in direct and group chats'
         const requestsBeforeOpening = searchRequests;
         const keyRequestsBeforeOpening = giphyKeyRequests;
         const pickerTrigger = sender.getByRole('button', {name: 'Open GIPHY picker'});
-        await expect(pickerTrigger).toHaveText('✦');
-        await expect(sender.locator('.composer').getByRole('button', {name: 'GIF', exact: true})).toHaveCount(0);
+        await expect(pickerTrigger).toHaveText('GIF');
+        await expect(sender.locator('.composer button').filter({hasText: /^GIF$/})).toHaveCount(1);
         const composerGeometry = await sender.locator('.composer').evaluate(element => {
           const controls = Array.from(element.querySelectorAll<HTMLElement>('.composer-picker-trigger, button[aria-label="Send message"]'));
-          return controls.map(control => {
+          return controls.filter(control => control.checkVisibility()).map(control => {
             const rect = control.getBoundingClientRect();
             return {label: control.getAttribute('aria-label'), left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom};
           });
         });
-        expect(composerGeometry, `${theme}/${viewport.width} composer trigger/send geometry`).toHaveLength(3);
+        expect(composerGeometry.map(control => control.label), `${theme}/${viewport.width} composer trigger/send geometry`)
+          .toEqual(['Formatting', 'Open emoji picker', ...(viewport.width > 760 ? ['Mention someone'] : []), 'Open GIPHY picker', 'Send message']);
         for (let index = 0; index < composerGeometry.length; index++) {
           const control = composerGeometry[index];
           expect(control.left, `${theme}/${viewport.width} ${control.label} left containment ${JSON.stringify(composerGeometry)}`).toBeGreaterThanOrEqual(0);
@@ -4316,7 +4600,7 @@ test('searches, stages, cancels, and sends GIPHY URLs in direct and group chats'
         expect(geometry.top).toBeGreaterThanOrEqual(0); expect(geometry.bottom).toBeLessThanOrEqual(viewport.height + 1);
         expect(geometry.bottom).toBeLessThanOrEqual(geometry.triggerTop + 1);
         expect(geometry.contrast).toBeGreaterThanOrEqual(4.5);
-        expect(geometry.surface).toBe(theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(38, 53, 70)');
+        expect(geometry.surface).toBe(theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(32, 44, 42)');
         expect(geometry.text).toBe(theme === 'light' ? 'rgb(23, 32, 51)' : 'rgb(241, 245, 249)');
         await sender.screenshot({path:testInfo.outputPath(`giphy-picker-${theme}-${viewport.width}.png`)});
         await sender.getByRole('button', {name: 'Preview Cat GIF', exact: true}).click();
@@ -4345,7 +4629,7 @@ test('searches, stages, cancels, and sends GIPHY URLs in direct and group chats'
             const color = (value: string) => value.match(/[\d.]+/g)?.slice(0, 3).map(Number) ?? [0, 0, 0];
             const luminance = (rgb: number[]) => rgb.map(value => value / 255).map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
             const foregroundColor = getComputedStyle(element).color;
-            const backgroundColor = getComputedStyle(element.closest('.message-bubble') as HTMLElement).backgroundColor;
+            const backgroundColor = getComputedStyle(element.closest('.message-content') as HTMLElement).backgroundColor;
             const foreground = luminance(color(foregroundColor));
             const background = luminance(color(backgroundColor));
             return {ratio: (Math.max(foreground, background) + .05) / (Math.min(foreground, background) + .05), foregroundColor, backgroundColor, own: element.closest('.message-bubble')?.classList.contains('message-own')};
@@ -4420,6 +4704,13 @@ test('searches, stages, cancels, and sends GIPHY URLs in direct and group chats'
     await emojiPickerTrigger.click();
     await expect(emojiPicker).toBeVisible();
     expect(await emojiPicker.locator('button').count()).toBeGreaterThanOrEqual(24);
+    expect(await emojiPicker.evaluate(panel => {
+      const buttons = Array.from(panel.querySelectorAll('button'));
+      return new Set(buttons.map(button => button.textContent)).size === buttons.length &&
+        buttons.every(button => button.textContent === button.querySelector('span')?.textContent &&
+          button.hasAttribute('aria-label') && button.offsetHeight >= 44 && button.offsetWidth >= 44) &&
+        panel.scrollHeight <= panel.clientHeight + 1;
+    })).toBe(true);
     await expect(emojiPicker.locator('button span').first()).toHaveCSS('font-size', '28px');
     await sender.getByRole('button', {name:'Insert Fire'}).click();
     const composer = sender.getByPlaceholder('Write a message…');
@@ -4495,7 +4786,7 @@ test('searches, stages, cancels, and sends GIPHY URLs in direct and group chats'
         const color = (value: string) => value.match(/[\d.]+/g)?.slice(0, 3).map(Number) ?? [0, 0, 0];
         const luminance = (rgb: number[]) => rgb.map(value => value / 255).map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
         const foregroundColor = getComputedStyle(element).color;
-        const backgroundColor = getComputedStyle(element.closest('.message-bubble') as HTMLElement).backgroundColor;
+        const backgroundColor = getComputedStyle(element.closest('.message-content') as HTMLElement).backgroundColor;
         const foreground = luminance(color(foregroundColor));
         const background = luminance(color(backgroundColor));
         return {ratio: (Math.max(foreground, background) + .05) / (Math.min(foreground, background) + .05), foregroundColor, backgroundColor, own: element.closest('.message-bubble')?.classList.contains('message-own')};
@@ -4516,7 +4807,7 @@ test('searches, stages, cancels, and sends GIPHY URLs in direct and group chats'
         const color = (value: string) => value.match(/[\d.]+/g)?.slice(0, 3).map(Number) ?? [0, 0, 0];
         const luminance = (rgb: number[]) => rgb.map(value => value / 255).map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
         const foregroundColor = getComputedStyle(element).color;
-        const backgroundColor = getComputedStyle(element.closest('.message-bubble') as HTMLElement).backgroundColor;
+        const backgroundColor = getComputedStyle(element.closest('.message-content') as HTMLElement).backgroundColor;
         const foreground = luminance(color(foregroundColor));
         const background = luminance(color(backgroundColor));
         return {ratio: (Math.max(foreground, background) + .05) / (Math.min(foreground, background) + .05), foregroundColor, backgroundColor, own: element.closest('.message-bubble')?.classList.contains('message-own')};
@@ -4599,7 +4890,7 @@ test('register, create conversation, and deliver a message', async ({ browser },
    await register(bob, bobEmail, bobDisplayName);
    await register(charlie, charlieEmail, 'Charlie');
    await Promise.all([waitForLiveConnection(alice), waitForLiveConnection(bob), waitForLiveConnection(charlie)]);
-   await expect(alice.getByRole('button', { name: 'Account menu' })).toBeVisible();
+   await expect(workspaceProfile(alice)).toBeVisible();
     await expect(alice.locator('.conversation-rail')).toBeVisible();
     await expect(alice.getByText(/is typing/)).not.toBeVisible();
     await expect(alice.locator('.call-panel')).toHaveCount(0);
@@ -4673,12 +4964,11 @@ test('register, create conversation, and deliver a message', async ({ browser },
         expect(geometry.result.right, context).toBeLessThanOrEqual(geometry.results.right + 1);
        expect(geometry.result.top, context).toBeGreaterThanOrEqual(0);
        expect(geometry.result.bottom, context).toBeLessThanOrEqual(viewport.height + 1);
-        expect(geometry.borderStyle, context).toBe('solid');
-        expect(Number.parseFloat(geometry.border), context).toBeGreaterThan(0);
+        expect(geometry.borderStyle, context).toBe('none');
+        expect(Number.parseFloat(geometry.border), context).toBe(0);
         expect(Number.parseFloat(geometry.outlineBorder), context).toBeGreaterThan(0);
-         expect(geometry.surface, context).toBe(theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(38, 53, 70)');
-         const searchBorderColor = await alice.locator('.search-results').evaluate(element => getComputedStyle(element).borderTopColor);
-         expect(searchBorderColor, context).toBe(theme === 'light' ? 'rgb(220, 227, 239)' : 'rgb(42, 57, 74)');
+         expect(geometry.surface, context).toBe(theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(32, 44, 42)');
+         await expect(alice.locator('.search-results')).toHaveCSS('box-shadow', 'none');
         const searchAdornment = alice.locator('.search-field zwei-icon');
         const searchAdornmentBox = await searchAdornment.boundingBox();
         expect(searchAdornmentBox, context).not.toBeNull();
@@ -4833,13 +5123,13 @@ test('register, create conversation, and deliver a message', async ({ browser },
           await expect(outgoingCard).toBeVisible();
           const outgoingSurface = await measureCallNotificationSurface(alice, '.call-card');
           const context = `${theme}/${viewport.width}px outgoing-call notification: ${JSON.stringify(outgoingSurface)}`;
-          const expectedSurface = theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(32, 44, 59)';
+          const expectedSurface = theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(32, 44, 42)';
           expect(outgoingSurface.panelSurface, context).toBe(expectedSurface);
           expect(outgoingSurface.cardSurface, context).toBe(expectedSurface);
           expect(outgoingSurface.actionSurface, context).toBe(expectedSurface);
-          expectCallNotificationLayout(outgoingSurface, context, viewport);
+          expectCallNotificationLayout(outgoingSurface, context, viewport, true);
           expect(outgoingSurface.buttons, context).toHaveLength(1);
-          if (viewport.width === 390) expectLongCallProfileNameTruncated(outgoingSurface, context);
+          await expect(outgoingCard.locator('.call-presentation-copy strong')).toBeHidden();
           const cancelContrast = await measureRenderedTextContrastAtSurface(outgoingCard.getByRole('button', {name: 'Cancel'}));
           expect(cancelContrast.ratio, `${context} Cancel contrast: ${JSON.stringify(cancelContrast)}`).toBeGreaterThanOrEqual(4.5);
           await expect(alice.locator('.message-history')).toBeVisible();
@@ -5130,7 +5420,9 @@ test('register, create conversation, and deliver a message', async ({ browser },
           expect(directCardContract.sharedPadding).toBe('clamp(22px, 4vw, 42px)');
           expect(directCardContract.sharedRadius).toBe('28px');
       expect(directCardContract.radius).toBe('28px');
-          expect(Number.parseFloat(directCardContract.width)).toBe(720);
+          const shareColumn = await alice.locator('.stage-column').boundingBox();
+          expect(Number.parseFloat(directCardContract.width)).toBeGreaterThanOrEqual(shareColumn!.width - 48);
+          expect(Number.parseFloat(directCardContract.width)).toBeLessThanOrEqual(shareColumn!.width);
           await expect(alice.getByRole('button', {name: 'Expand shared screen'})).toBeVisible();
         await alice.getByRole('button', {name: 'Expand shared screen'}).click();
         await expect(alice.getByRole('button', {name: 'Exit fullscreen'})).toBeVisible();
@@ -5211,6 +5503,8 @@ test('register, create conversation, and deliver a message', async ({ browser },
          await expect(bob.locator('.call-sharing-indicator')).not.toBeVisible();
          await alice.getByRole('button', {name: 'Share screen'}).click();
          await expect(alice.locator('.call-screen-stage')).toBeVisible();
+         await alice.getByRole('button', {name: 'Call devices'}).click();
+         await expect(alice.locator('.call-card')).toHaveCSS('width', '720px');
          await expect(screenAudioCheckbox).toBeChecked();
          await expect(screenAudioCheckbox).toBeDisabled();
          await expect(bob.locator('.call-screen-stage')).toBeVisible({timeout: 10_000});
@@ -5243,6 +5537,15 @@ test('register, create conversation, and deliver a message', async ({ browser },
             return pixel[0] > 100 && pixel[0] > pixel[2] + 40;
           }), {timeout: 10_000}).toBeTruthy();
          await bob.screenshot({path: testInfo.outputPath('call-screen-share-restarted-remote-dark.png'), fullPage: false});
+         const stageMessages = alice.locator('.video-toolbar').getByRole('button', {name: 'Messages'});
+         await expect(stageMessages).toBeVisible();
+         await expect(alice.locator('.call-devices')).toBeHidden();
+         await alice.screenshot({path: testInfo.outputPath('share-compact.png')});
+         await stageMessages.click();
+         await expect(alice.getByPlaceholder('Write a message…')).toBeVisible();
+         await expect(alice.locator('.call-screen-main')).toBeVisible();
+         await alice.locator('.video-toolbar').getByRole('button', {name: 'Focus video'}).click();
+         await alice.getByRole('button', {name: 'Call devices'}).click();
          const desktopCallControls = [
            alice.getByLabel('Microphone input', {exact: true}),
            alice.getByLabel('Speaker output', {exact: true}),
@@ -5371,6 +5674,13 @@ test('register, create conversation, and deliver a message', async ({ browser },
         expect(await alice.locator('.call-panel').evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBeTruthy();
         await alice.screenshot({path: testInfo.outputPath('call-active-dark.png'), fullPage: false});
        await bob.getByRole('button', {name: 'Minimize call'}).click();
+       const quick = bob.getByRole('dialog', {name: 'Call controls'});
+       await bob.getByRole('button', {name: 'Call controls', exact: true}).click();
+       await quick.getByRole('button', {name: 'Mute microphone', exact: true}).click();
+       await quick.getByRole('button', {name: 'Unmute microphone'}).click();
+       await expect(quick.getByRole('button', {name: 'Turn camera on'})).toBeVisible();
+       await bob.keyboard.press('Escape');
+       await expect(quick).toBeHidden();
        const incomingDuringCall = `incoming-during-call-${Date.now()}`;
       await bob.getByPlaceholder('Write a message…').fill(incomingDuringCall);
       await bob.getByRole('button', {name: 'Send message'}).click();
@@ -5636,8 +5946,7 @@ test('register, create conversation, and deliver a message', async ({ browser },
       expect(darkThemeColors.panel).not.toBe(darkThemeColors.card);
       expect(darkThemeColors.action).toBe(darkThemeColors.card);
     expect(darkThemeColors.scrollTrack).not.toBe(darkThemeColors.scrollThumb);
-    await alice.getByRole('button', {name: 'Account menu'}).click();
-    await alice.getByRole('menuitem', {name: 'Switch to light theme'}).click();
+    await workspaceTheme(alice, 'light');
        await expect(alice.locator('html')).toHaveClass(/light-theme/);
         const lightThemeColors = await callThemeColors(alice);
       expect(lightThemeColors.panel).not.toBe('rgba(0, 0, 0, 0)');
@@ -5654,7 +5963,7 @@ test('register, create conversation, and deliver a message', async ({ browser },
       expect(lightThemeColors.actionText).toBe('rgb(23, 32, 51)');
       expect(lightThemeColors.device).toBe('rgb(255, 255, 255)');
       expect(lightThemeColors.scrollThumb).not.toBe(darkThemeColors.scrollThumb);
-         await expect(alice.getByRole('menuitem', {name: 'Switch to light theme'})).not.toBeVisible();
+         await expect(alice.locator('app-header .topbar')).toHaveCount(0);
          await expect(alice.locator('.cdk-overlay-backdrop-showing')).toHaveCount(0);
          await alice.setViewportSize({width: 390, height: 844});
          await qualitySelect.click();
@@ -5871,8 +6180,7 @@ test('register, create conversation, and deliver a message', async ({ browser },
       await expect(bob.locator('.call-diagnostics')).not.toBeAttached();
    await bob.locator('.person-option').filter({hasText: 'Alice'}).click();
 
-   await bob.getByRole('button', {name: 'Account menu'}).click();
-  await bob.getByRole('menuitem', {name: 'Profile'}).click();
+   await visitProfileRoute(bob);
   await expect(bob.getByRole('heading', {name: 'Profile'})).toBeVisible();
   await expect(alice.getByRole('heading', {name: 'Bob'})).toBeVisible();
   await expect(alice.getByText('Offline', {exact: true})).toBeVisible();
@@ -6615,13 +6923,13 @@ test('plays a background message sound without duplicating the visible message o
      await expect(bob.getByPlaceholder('Write a message…')).toBeEnabled();
      await expect(bob.getByText('No messages yet.', {exact: true})).toBeVisible();
 
-    await bob.getByRole('button', {name: 'Account menu'}).click();
-    await bob.getByRole('menuitem', {name: 'Profile'}).click();
+    await showAccount(bob);
+    await bob.getByRole('button', {name: 'Alerts', exact: true}).click();
     const notificationMode = bob.getByRole('radio', {name: /Notifications and sounds/});
     await notificationMode.click();
     await expect(notificationMode).toHaveAttribute('aria-checked', 'true');
     expect(await bob.evaluate(() => (window as Window & {__zweiAudioState: {tones: number; unlocks: number}}).__zweiAudioState.unlocks)).toBe(1);
-    await bob.getByRole('link', {name: 'Back to chats'}).click();
+    await bob.getByRole('navigation', {name: 'Workspace'}).getByRole('button', {name: 'Chats'}).click();
 
     await bob.evaluate(() => Object.defineProperty(document, 'hasFocus', {configurable: true, value: () => true}));
     const visibleMessage = `visible-${Date.now()}`;
@@ -6680,6 +6988,9 @@ test('contextual message actions preserve selection, edge navigation and swipe r
         else await received.getByRole('button', {name: 'Message actions'}).click();
         const sheet = dialog(page);
         await expect(sheet.getByRole('button', {name: 'Reply', exact: true})).toBeFocused();
+        await expect(sheet.getByRole('button', {name: 'Cancel', exact: true})).not.toHaveCSS(
+          'background-color', await sheet.getByRole('button', {name: 'Reply', exact: true}).evaluate(node => getComputedStyle(node).backgroundColor)
+        );
         const contrast = await measureRenderedTextContrastAtSurface(sheet.getByRole('button', {name: 'Reply', exact: true}));
         expect(contrast.ratio, `${theme}/${width} reply action`).toBeGreaterThanOrEqual(4.5);
         await expect(sheet.getByRole('button', {name: /Edit or delete/})).toHaveCount(page === author ? 1 : 0);
@@ -6698,6 +7009,10 @@ test('contextual message actions preserve selection, edge navigation and swipe r
       }
     }
     await peer.setViewportSize({width: 390, height: 844});
+    await received.locator('p').click({position: {x: 4, y: 5}});
+    await expect(dialog(peer)).toBeVisible();
+    await peer.keyboard.press('Escape');
+    await expect(dialog(peer)).toBeHidden();
     const draft = peer.getByPlaceholder('Write a message…');
     await draft.fill('Keep this draft');
     const preview = peer.locator('.reply-composer-preview');
@@ -6776,6 +7091,8 @@ test('replies survive delivery and reload and jump to the original', async ({bro
         const previewBox = await preview.boundingBox();
         const composerBox = await composer.boundingBox();
         expect(previewBox && composerBox).toBeTruthy();
+        expect(Math.abs(previewBox!.x - composerBox!.x)).toBeLessThanOrEqual(1);
+        expect(Math.abs(previewBox!.width - composerBox!.width)).toBeLessThanOrEqual(1);
         expect(previewBox!.x).toBeGreaterThanOrEqual(0);
         expect(previewBox!.x + previewBox!.width).toBeLessThanOrEqual(viewport.width);
         expect(previewBox!.y + previewBox!.height).toBeLessThanOrEqual(composerBox!.y + 1);
@@ -6848,6 +7165,10 @@ test('replies survive delivery and reload and jump to the original', async ({bro
         }
         await bob.screenshot({path: testInfo.outputPath(`reply-original-${theme}-${viewport.width}.png`)});
         await expect(quote).toBeVisible();
+        expect(await quote.evaluate(node => {
+          const style = getComputedStyle(node);
+          return parseFloat(style.borderInlineStartWidth) >= 3 && node.scrollWidth <= node.clientWidth + 1;
+        }), `contained quote with leading rule ${theme}/${viewport.width}`).toBe(true);
         const geometry = await quote.evaluate(element => {
           const rect = element.getBoundingClientRect();
           return {left: rect.left, right: rect.right, width: document.documentElement.clientWidth, scrollWidth: document.documentElement.scrollWidth};
@@ -6926,7 +7247,7 @@ test('pull refresh reloads the active Home view and Profile without reloading or
     expect(alice.url()).toBe(initialURL);
     await expect(alice.getByRole('button', {name: /Refresh(ing)? chats/})).toBeEnabled({timeout: 10_000});
     for (const theme of ['light', 'dark'] as const) {
-      for (const viewport of refreshViewports) await captureRefreshLayout(theme, 'home', viewport, '.people-list .pull-refresh-control');
+      for (const viewport of refreshViewports) await captureRefreshLayout(theme, 'home', viewport, '.rail-heading .pull-refresh-control');
     }
     await conversationRow.click();
     await expect(alice.getByPlaceholder('Write a message…')).toBeEnabled();
@@ -6950,8 +7271,7 @@ test('pull refresh reloads the active Home view and Profile without reloading or
     }
 
     await alice.getByRole('button', {name: 'Back to chats'}).click();
-    await alice.getByRole('button', {name: 'Account menu'}).click();
-    await alice.getByRole('menuitem', {name: 'Profile'}).click();
+    await visitProfileRoute(alice);
     await expect(alice.getByRole('heading', {name: 'Profile'})).toBeVisible();
     const profileRequest = alice.waitForRequest(request => request.method() === 'GET' && request.url().includes('/api/auth/me'));
     await alice.getByRole('button', {name: 'Refresh profile'}).click();
@@ -7071,8 +7391,7 @@ test('replays a message sent while the recipient is offline', async ({ browser }
   await bobSearchResult.click();
   await expect(bob.getByPlaceholder('Write a message…')).toBeEnabled({timeout: 10_000});
 
-  await bob.getByRole('button', {name: 'Account menu'}).click();
-  await bob.getByRole('menuitem', {name: 'Profile'}).click();
+  await visitProfileRoute(bob);
   await expect(bob.getByRole('heading', {name: 'Profile'})).toBeVisible();
   const offlineMessage = `offline-${Date.now()}`;
   await alice.getByPlaceholder('Write a message…').fill(offlineMessage);
@@ -7087,7 +7406,7 @@ test('replays a message sent while the recipient is offline', async ({ browser }
   await bobContext.close();
 });
 
-test('shares read and unread state across a user\'s browser devices', async ({ browser }) => {
+test('shares read and unread state across a user\'s browser devices', async ({ browser }, testInfo) => {
   const aliceEmail = uniqueEmail('global-alice');
   const bobEmail = uniqueEmail('global-bob');
   const aliceContext = await browser.newContext();
@@ -7123,6 +7442,73 @@ test('shares read and unread state across a user\'s browser devices', async ({ b
   await expect(aliceSecond.locator('.person-option').filter({hasText: 'Bob'})).toBeVisible();
   await expect(aliceSecond.locator('.person-option').filter({hasText: 'Bob'}).locator('.unread-count')).not.toBeVisible({timeout: 5_000});
 
+  const nav = alice.locator('app-workspace-navigation');
+  for (const section of ['People', 'Calls', 'Profile']) {
+    await nav.getByRole('button', {name: section}).click();
+    await expect(alice.locator('.message-history')).toBeHidden();
+    const text = `away-in-${section}`;
+    await bob.getByPlaceholder('Write a message…').fill(text);
+    await bob.getByRole('button', {name: 'Send message'}).click();
+    const receipt = bob.locator('.message-bubble').filter({hasText: text}).locator('.message-read');
+    await expect(secondConversation.locator('.unread-count')).toHaveText('1');
+    await expect(alice.locator('.message-bubble').filter({hasText: text})).toHaveCount(1);
+    await expect(receipt).toHaveCount(0);
+    await nav.getByRole('button', {name: 'Chats'}).click();
+    await expect(alice.locator('.message-bubble').filter({hasText: text})).toBeVisible();
+    await expect(receipt).toBeVisible();
+    await expect(secondConversation.locator('.unread-count')).toHaveCount(0);
+  }
+  await alice.getByPlaceholder('Write a message…').fill('See you tomorrow!');
+  await alice.getByRole('button', {name: 'Send message'}).click();
+  await expect(alice.locator('.message-own .message-read')).toBeVisible();
+  for (const theme of ['light', 'dark'] as const) {
+    await setTheme(alice, theme);
+    for (const width of [1280, 390]) {
+      await alice.setViewportSize({width, height: 844});
+      await expect(alice.locator('.sender-picture').first()).toBeVisible();
+      expect(await alice.locator('.composer').evaluate(node => {
+        const box = node.getBoundingClientRect();
+        const panel = node.closest('.chat-panel')!.getBoundingClientRect();
+        return box.width <= 760 && Math.abs(box.left + box.right - panel.left - panel.right) < 2;
+      })).toBe(true);
+      await alice.mouse.move(1, 1);
+      const neutral = theme === 'dark' ? 'rgb(32, 44, 42)' : 'rgb(255, 255, 255)';
+      await expect(alice.locator('.chat-header')).toHaveCSS('background-color', neutral);
+      for (const button of await alice.locator('.chat-header .call-button').all()) {
+        await expect(button).toHaveCSS('background-color', neutral);
+        await expect(button).toHaveCSS('border-top-color', neutral);
+      }
+      for (const selector of ['.message-own', ':not(.message-own)']) {
+        const row = alice.locator(`.message-bubble${selector}`).last();
+        const gap = await row.evaluate(node => node.querySelector('.message-meta')!.getBoundingClientRect().left -
+          node.querySelector('.message-sender')!.getBoundingClientRect().right);
+        expect(gap, `sender and time ${theme}/${width}/${selector}`).toBeCloseTo(6, 0);
+      }
+      await alice.screenshot({path: testInfo.outputPath(`populated-thread-${theme}-${width}.png`)});
+      if (width === 390) {
+        await expect(alice.locator('.topbar')).toHaveCount(0);
+      }
+      if (width === 390) await alice.getByRole('button', {name: 'Back to chats'}).click();
+      const row = alice.locator('.conversation-row').first();
+      expect(await row.evaluate(node => node.querySelector('.person-option')!.clientWidth >= node.clientWidth - 2)).toBe(true);
+      await alice.screenshot({path: testInfo.outputPath(`populated-list-${theme}-${width}.png`)});
+      await nav.getByRole('button', {name: 'Profile'}).click();
+      await expect(alice.locator('.availability')).toBeVisible();
+      await expect(alice.locator('.identity app-avatar')).toHaveCSS('width', '64px');
+      await expect(alice.locator('app-browser-settings .theme-choice zwei-icon')).toHaveCount(2);
+      const swatches = alice.locator('app-browser-settings button[data-bubble]');
+      await expect(swatches).toHaveCount(5);
+      expect(await swatches.evaluateAll(nodes => nodes.every(node => {
+        const disc = node.querySelector('span')!;
+        const box = disc.getBoundingClientRect();
+        return box.width === box.height && box.width >= 28 && getComputedStyle(disc).borderRadius === '50%' &&
+          box.bottom + 14 <= node.getBoundingClientRect().bottom && node.scrollWidth <= node.clientWidth;
+      }))).toBe(true);
+      await alice.screenshot({path: testInfo.outputPath(`identity-${theme}-${width}.png`)});
+      await nav.getByRole('button', {name: 'Chats'}).click();
+      if (width === 390) await row.locator('.person-option').click();
+    }
+  }
   await aliceContext.close();
   await aliceSecondContext.close();
   await bobContext.close();
@@ -7198,6 +7584,17 @@ test('measures visible Home rail and composer text contrast in light and dark th
       await setTheme(page, theme);
       await expect(searchLabel).toHaveText('Search chats and people');
       await expect(searchLabel).toBeVisible();
+      for (const width of [1024, 320, 390]) {
+        await page.setViewportSize({width, height: 844});
+        await expect.poll(() => searchLabel.evaluate(label => {
+          const field = label.closest('.search-field')!.getBoundingClientRect();
+          const compose = document.querySelector('.rail-heading .new-group-button')!.getBoundingClientRect();
+          const refresh = document.querySelector('.rail-heading .pull-refresh-control')!.getBoundingClientRect();
+          return label.scrollWidth <= label.clientWidth + 1 && field.right - label.getBoundingClientRect().right >= 12 &&
+            Math.abs(compose.top - refresh.top) < 2 && compose.left >= refresh.right && compose.bottom <= field.top + 1;
+        })).toBe(true);
+        await page.screenshot({path: testInfo.outputPath(`rail-${theme}-${width}.png`)});
+      }
       const unfocusedLabel = await measureRenderedTextContrastAtSurface(searchLabel);
       expect(unfocusedLabel.ratio, `${theme} unfocused search label contrast: ${JSON.stringify(unfocusedLabel)}`).toBeGreaterThanOrEqual(4.5);
       await searchInput.focus();
@@ -7530,7 +7927,8 @@ test('a departed member quarantines private group UI after a newer revision and 
     await Promise.all([waitForLiveConnection(owner), waitForLiveConnection(member)]);
     const ownerToken = await authenticatedToken(ownerContext, ownerEmail, 'departure-owner');
     const memberID = await userID(ownerContext, ownerToken, memberEmail);
-    await owner.getByRole('button', {name: 'Create group'}).click();
+    await owner.getByRole('button', {name: 'Start a conversation'}).click();
+    await owner.getByRole('button', {name: 'New group'}).click();
     await owner.getByLabel('Group name').fill('Departure quarantine group');
     const createResponse = owner.waitForResponse(response => response.url().endsWith('/api/chat/groups') && response.request().method() === 'POST');
     await owner.locator('.group-create-card').getByRole('button', {name: 'Create group'}).click();
@@ -7545,6 +7943,7 @@ test('a departed member quarantines private group UI after a newer revision and 
     await reloadSession(member);
     await waitForLiveConnection(member);
     await member.locator('.person-option').filter({hasText: 'Departure quarantine group'}).click();
+    await owner.locator('.group-manager-heading button').click();
     await owner.getByPlaceholder('Write a message…').fill('Private departure history');
     await owner.getByRole('button', {name: 'Send message'}).click();
     await expect(member.getByRole('region', {name: 'Message history'}).getByText('Private departure history')).toBeVisible();
@@ -7562,13 +7961,16 @@ test('a departed member quarantines private group UI after a newer revision and 
     await member.getByRole('button', {name: 'Join call'}).click();
     await Promise.all([owner, member].map(async page => {
       await expect(page.locator('.group-call-panel')).toContainText('2 participants in the group call.', {timeout: 10_000});
-      await expect(page.getByRole('button', {name: 'Leave call'})).toBeVisible();
-      await expect(page.getByRole('button', {name: 'End group call for everyone'})).toBeVisible();
+      await expect(page.getByRole('button', {name: 'Show messages', exact: true})).toBeVisible();
+      await expect(page.getByRole('button', {name: 'Leave or end group call'})).toBeVisible();
+    await page.getByRole('button', {name: 'More call options'}).click();
       await expect(page.locator('.group-call-support').getByRole('button', {name: 'Copy support reference'})).toBeVisible();
     }));
     await owner.waitForTimeout(2_000);
-    owner.once('dialog', dialog => dialog.accept());
-    await owner.getByRole('button', {name: 'End group call for everyone'}).click({force: true});
+    await owner.getByRole('button', {name: 'Leave or end group call'}).click({force: true});
+    await owner.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+    await expect(owner.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await owner.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await expect(owner.locator('.group-call-terminal .call-terminal-message')).toHaveText('Group call ended.');
     await expect(member.locator('.group-call-terminal .call-terminal-message')).toHaveText('Group call ended.');
     await expect(owner.locator('.group-call-terminal').getByRole('button', {name: 'Copy support reference'})).toBeVisible();
@@ -7584,6 +7986,7 @@ test('a departed member quarantines private group UI after a newer revision and 
     await Promise.all([owner, member].map(page => expect(page.locator('.group-call-panel')).toContainText('2 participants in the group call.', {timeout: 10_000})));
 
     // Demote while the member's own leave HTTP is held.
+    await member.getByRole('button', {name: 'Minimize group call'}).click();
     await member.getByRole('button', {name: 'Manage group'}).click();
     await expect(member.getByRole('button', {name: 'Leave group'})).toBeVisible();
     await member.route(`**/api/chat/groups/${groupID}/leave`, async route => {
@@ -7599,11 +8002,9 @@ test('a departed member quarantines private group UI after a newer revision and 
       } else await route.continue();
     });
     const leaveResponse = member.waitForResponse(response => response.url().endsWith(`/api/chat/groups/${groupID}/leave`) && response.request().method() === 'POST');
-    member.once('dialog', async dialog => {
-      expect(dialog.message()).toBe('Leave this group?');
-      await dialog.accept();
-    });
     await member.getByRole('button', {name: 'Leave group'}).click();
+    await expect(member.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await member.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await leavePending;
     const revisionResponse = member.waitForResponse(response => response.url().endsWith(`/api/chat/groups/${groupID}`) && response.request().method() === 'GET' && response.status() === 200);
     const demoted = await ownerContext.request.patch(memberURL, {headers: authHeaders, data: {role: 'member'}});
@@ -7773,7 +8174,8 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
 
      await expect(owner.getByText('Your messages, your space')).toBeVisible();
      await expect(owner.getByLabel('Message composer disabled until a conversation is selected')).toBeVisible();
-     await owner.getByRole('button', {name: 'Create group'}).click();
+     await owner.getByRole('button', {name: 'Start a conversation'}).click();
+     await owner.getByRole('button', {name: 'New group'}).click();
      const createCard = owner.locator('.group-create-card');
      const groupNameInput = createCard.getByLabel('Group name');
      const createButton = createCard.getByRole('button', {name: 'Create group'});
@@ -7788,7 +8190,7 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
            if (state === 'validation') {
              await createButton.click();
              await expect(createCard.getByRole('alert')).toHaveText('Enter a group name.');
-             await expect(owner.getByRole('heading', {name: 'Create a group'})).toBeVisible();
+             await expect(owner.getByRole('heading', {name: 'New group'})).toBeVisible();
            } else if (state === 'empty') {
              expect(await groupNameInput.evaluate(input => (input as HTMLInputElement).validity.valueMissing)).toBe(true);
            } else {
@@ -7843,9 +8245,10 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
             expect(geometry.borderStyle, context).toBe('solid');
             expect(Number.parseFloat(geometry.borderWidth), context).toBeGreaterThan(0);
             expect(Number.parseFloat(geometry.inputBorder), context).toBeGreaterThan(0);
-            expect(geometry.surface, context).toBe(theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(32, 44, 59)');
-            expect(geometry.inputSurface, context).toBe(theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(32, 46, 61)');
-            const expectedBorder = theme === 'light' ? 'rgb(207, 217, 232)' : 'rgb(48, 70, 94)';
+            expect(geometry.surface, context).toBe(theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(32, 44, 42)');
+            expect(geometry.inputSurface, context).toBe(theme === 'light' ? 'rgb(244, 246, 239)' : 'rgb(23, 31, 30)');
+            const expectedBorder = theme === 'light' ? 'rgb(54, 121, 91)' : 'rgb(166, 229, 196)';
+            await expect(createCard.locator('button[type=submit]')).toHaveCSS('background-color', 'rgb(166, 229, 196)');
             const borderColors = await createCard.evaluate(card => ({
               card: getComputedStyle(card).borderTopColor,
               input: getComputedStyle(card.querySelector('input') ?? card).borderTopColor,
@@ -7876,6 +8279,7 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
               await createCard.getByRole('button', {name: 'Cancel'}).click();
               await expect(createCard).toHaveCount(0);
               await owner.locator('.new-group-button').click();
+              await owner.getByRole('button', {name: 'New group'}).click();
               await expect(createCard.getByRole('alert')).toHaveCount(0);
            }
          }
@@ -7904,7 +8308,7 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
     await expect(ownerOnlyRow.locator('.member-actions')).toHaveCount(0);
     expect((await ownerOnlyRow.boundingBox())?.height ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(70);
      await expect(owner.getByText('No messages yet.', {exact: true})).toBeVisible();
-    await expect(owner.getByLabel('Message composer')).toBeVisible();
+    await expect(owner.locator('.composer')).toBeHidden();
     for (const theme of ['dark', 'light'] as const) {
       for (const viewport of [{width: 1440, height: 900}, {width: 390, height: 844}]) {
         await owner.setViewportSize(viewport);
@@ -7965,11 +8369,11 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
     await owner.setViewportSize({width: 2560, height: 1440});
     await setTheme(owner, 'dark');
     await owner.screenshot({path: testInfo.outputPath('group-selected-dark-desktop.png'), fullPage: false});
-    await owner.getByRole('button', {name: 'Account menu'}).click();
-    await owner.getByRole('menuitem', {name: 'Switch to light theme'}).click();
+    await workspaceTheme(owner, 'light');
     await expect(owner.locator('html')).toHaveClass(/light-theme/);
-    await owner.getByRole('button', {name: 'Create group'}).click();
-    const groupCreation = owner.getByRole('heading', {name: 'Create a group'});
+    await owner.getByRole('button', {name: 'Start a conversation'}).click();
+    await owner.getByRole('button', {name: 'New group'}).click();
+    const groupCreation = owner.getByRole('heading', {name: 'New group'});
     await expect(groupCreation).toBeVisible();
     await expect(owner.getByLabel('Message composer')).toHaveCount(0);
     const lightGroupButton = await owner.locator('.new-group-button').evaluate(element => {
@@ -7991,9 +8395,9 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
       const input = element.querySelector('input');
       return {card: getComputedStyle(element).backgroundColor, panel: panel ? getComputedStyle(panel).backgroundColor : '', input: input ? getComputedStyle(input).backgroundColor : '', text: getComputedStyle(element).color};
     });
-    expect(lightCreationSurface.panel).toBe('rgb(246, 248, 252)');
+    expect(lightCreationSurface.panel).toBe('rgb(244, 246, 239)');
     expect(lightCreationSurface.card).toBe('rgb(255, 255, 255)');
-    expect(lightCreationSurface.input).toBe('rgb(255, 255, 255)');
+    expect(lightCreationSurface.input).toBe('rgb(244, 246, 239)');
     expect(lightCreationSurface.text).toBe('rgb(23, 32, 51)');
     await owner.screenshot({path: testInfo.outputPath('group-create-light-desktop.png'), fullPage: false});
     await owner.setViewportSize({width: 390, height: 844});
@@ -8012,6 +8416,7 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
     await expect(owner.getByRole('heading', {name: 'Browser acceptance group'})).toBeVisible();
     await openGroupSettings(owner);
     await owner.screenshot({path: testInfo.outputPath('group-manager-light-desktop.png'), fullPage: false});
+    await owner.locator('.group-manager-heading button').click();
     const firstGroupMessage = `group-message-${Date.now()}`;
     await owner.getByPlaceholder('Write a message…').fill(firstGroupMessage);
     await owner.getByRole('button', {name: 'Send message'}).click();
@@ -8125,19 +8530,27 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
       expect(await ownerMemberRow.locator('.member-action-button').evaluateAll(buttons => buttons.every(button => (button as HTMLButtonElement).disabled))).toBe(true);
       const loadingStatus = owner.locator('.group-settings-loading');
       await expect(loadingStatus).toHaveText('Saving group settings…');
-      await setTheme(owner, 'light');
-      await openGroupSettings(owner);
+      // Keep the pending settings panel open while changing its theme.
+      const settings = owner.getByRole('region', {name: 'Group settings'});
+      const switchSettingsTheme = async (theme: 'light' | 'dark') => {
+        const html = owner.locator('html');
+        if (!(await html.evaluate((el, name) => el.classList.contains(`${name}-theme`), theme))) {
+          await owner.keyboard.press('Alt+Shift+t');
+        }
+        await expect(html).toHaveClass(new RegExp(`\\b${theme}-theme\\b`));
+        await expect(settings).toBeVisible();
+        await expect(owner.locator('.group-settings-panel')).toHaveAttribute('aria-busy', 'true');
+      };
+      await switchSettingsTheme('light');
       const lightLoadingContrast = await measureRenderedTextContrast(loadingStatus);
       expect(lightLoadingContrast.ratio, `light loading status contrast: ${JSON.stringify(lightLoadingContrast)}`).toBeGreaterThanOrEqual(4.5);
       await owner.setViewportSize({width: 1440, height: 900});
       await owner.screenshot({path: testInfo.outputPath('group-member-actions-loading-disabled-light-1440.png'), fullPage: false});
-      await setTheme(owner, 'dark');
-      await openGroupSettings(owner);
+      await switchSettingsTheme('dark');
       const darkLoadingContrast = await measureRenderedTextContrast(loadingStatus);
       expect(darkLoadingContrast.ratio, `dark loading status contrast: ${JSON.stringify(darkLoadingContrast)}`).toBeGreaterThanOrEqual(4.5);
       await owner.screenshot({path: testInfo.outputPath('group-member-actions-loading-disabled-dark-1440.png'), fullPage: false});
-      await setTheme(owner, 'light');
-      await openGroupSettings(owner);
+      await switchSettingsTheme('light');
       await owner.setViewportSize({width: 2560, height: 1440});
     } finally {
       releaseRoleMutation();
@@ -8248,21 +8661,17 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
     await member.screenshot({path: testInfo.outputPath('group-settings-admin-dark-owner-target-hidden.png'), fullPage: false});
 
     const removedMemberRow = owner.locator('.group-members > li').filter({has: owner.locator('strong').filter({hasText: /^Removed$/})});
-    await owner.once('dialog', async dialog => {
-      expect(dialog.message()).toBe('Remove this member?');
-      await dialog.accept();
-    });
     const removeResponse = owner.waitForResponse(response => response.url().endsWith(`/api/chat/groups/${groupID}/members/${memberIDs.get(removedEmail)}`) && response.request().method() === 'DELETE');
     await removedMemberRow.getByRole('button', {name: 'Remove Removed'}).click();
+    await expect(owner.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await owner.locator('dialog.grove-confirm').locator('.confirm-action').click();
     expect((await removeResponse).status()).toBe(200);
     await expect(removedMemberRow).toHaveCount(0);
 
-    await owner.once('dialog', async dialog => {
-      expect(dialog.message()).toBe('Transfer ownership?');
-      await dialog.accept();
-    });
     const transferResponse = owner.waitForResponse(response => response.url().endsWith(`/api/chat/groups/${groupID}/ownership`) && response.request().method() === 'POST');
     await ownerMemberRow.getByRole('button', {name: 'Transfer ownership to Member'}).click();
+    await expect(owner.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await owner.locator('dialog.grove-confirm').locator('.confirm-action').click();
     expect((await transferResponse).status()).toBe(200);
     await expect(ownerMemberRow.locator('.member-identity small')).toHaveText('owner');
     await expect(owner.locator('.group-members > li').filter({has: owner.locator('strong').filter({hasText: /^Owner$/})}).locator('.member-identity small')).toHaveText('admin');
@@ -8277,23 +8686,9 @@ test('dismisses account and group panels when clicking outside', async ({page}, 
   const email = uniqueEmail('panel-dismissal');
   await register(page, email, 'Panel Owner');
   await waitForLiveConnection(page);
-  const accountTrigger = page.getByRole('button', {name: 'Account menu'});
-  const accountMenu = page.getByRole('menu');
-  const dismissAccountMenu = async () => {
-    // Click the page to the left of the menu (Material's transparent backdrop
-    // takes the click), not a menu item or the opening button.
-    await expect(page.locator('.cdk-overlay-backdrop-showing')).toBeVisible();
-    const box = await accountMenu.boundingBox();
-    if (!box) throw new Error('Account menu is missing its rendered bounds');
-    expect(box.x).toBeGreaterThan(1);
-    await page.mouse.click(box.x / 2, box.y + box.height / 2);
-    await expect(accountMenu).toBeHidden();
-    await expect(accountTrigger).toBeFocused();
-  };
-  await accountTrigger.click();
-  await expect(accountMenu).toBeVisible();
-  await dismissAccountMenu();
-
+  const accountTrigger = workspaceProfile(page);
+  await expect(accountTrigger).toBeVisible();
+  await expect(page.locator('app-header .topbar')).toHaveCount(0);
   const token = await authenticatedToken(page.context(), email, 'panel-dismissal');
   const created = await page.context().request.post(`${chatBase}/api/chat/groups`, {
     headers: {Authorization: `${token.token_type} ${token.access_token}`}, data: {name: 'Panel dismissal group', member_ids: []},
@@ -8318,9 +8713,17 @@ test('dismisses account and group panels when clicking outside', async ({page}, 
         await expect(trigger).toHaveAttribute('aria-expanded', 'true');
         await expect(panel).toBeInViewport();
         await page.screenshot({path: testInfo.outputPath(`${kind}-open-${theme}-${viewport.width}.png`)});
-        await composer.click();
+        if (kind === 'settings') {
+          await expect(page.locator('.composer')).toBeHidden();
+          await expect(page.locator('.settings-backdrop')).toBeVisible();
+          await page.keyboard.press('Escape');
+          await expect(trigger).toBeFocused();
+          await expect(composer).toBeVisible();
+        } else {
+          await composer.click();
+          await expect(composer).toBeFocused();
+        }
         await expect(panel).toBeHidden();
-        await expect(composer).toBeFocused();
         await expect(trigger).toHaveAttribute('aria-expanded', 'false');
         const {scrollWidth, clientWidth} = await page.evaluate(() => {
           const {scrollWidth, clientWidth} = document.documentElement;
@@ -8330,16 +8733,26 @@ test('dismisses account and group panels when clicking outside', async ({page}, 
 
         await trigger.click();
         await expect(panel).toBeVisible();
-        await accountTrigger.click();
-        await expect(accountMenu).toBeVisible();
+        if (kind === 'settings') {
+          await page.locator('.settings-backdrop').click({position: {x: 4, y: 80}});
+        } else {
+          await composer.click();
+        }
         await expect(panel).toBeHidden();
-        if (kind === 'members') await page.screenshot({path: testInfo.outputPath(`account-open-${theme}-${viewport.width}.png`)});
-        await dismissAccountMenu();
+        await expect(composer).toBeVisible();
+      }
+      if (viewport.width > 760) {
+        const draft = `Draft ${theme} ${viewport.width}`;
+        await composer.fill(draft);
+        await showAccount(page);
+        await checkAccountLayout(page, testInfo, `account-open-${theme}-${viewport.width}`);
+        await page.getByRole('navigation', {name: 'Workspace'}).getByRole('button', {name: 'Chats'}).click();
+        await expect(composer).toHaveValue(draft);
       }
     }
   }
-  await accountTrigger.click();
-  await page.getByRole('menuitem', {name: 'Sign out'}).click();
+  await page.getByRole('button', {name: 'Back to chats'}).click();
+  await signOutWorkspace(page);
   await expect(page).toHaveURL(/\/login$/);
   await expect(accountTrigger).toHaveCount(0);
 });
@@ -8374,6 +8787,15 @@ test('attributes group messages and system actions to their members', async ({br
     await expect(member.locator('.person-option').filter({hasText: 'Attribution group'})).toBeVisible({timeout: 10_000});
     await waitForLiveConnection(member);
     await member.locator('.person-option').filter({hasText: 'Attribution group'}).click();
+    const ordinaryMembers = member.getByRole('region', {name: 'Group members online status'});
+    await member.locator('.member-title').press('Enter');
+    await expect(ordinaryMembers).toBeVisible();
+    await expect(member.getByRole('button', {name: 'Manage group'})).toHaveCount(0);
+    await ordinaryMembers.getByRole('button', {name: 'Leave group'}).click();
+    await expect(member.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await member.keyboard.press('Escape');
+    await member.keyboard.press('Escape');
+    await expect(member.locator('.member-title')).toBeFocused();
     await expect(member.locator('.chat-presence')).toHaveText('2 members online', {timeout: 10_000});
     await expect(member.getByText('Owner added Member to the group.', {exact: true})).toBeVisible();
     await owner.locator('.group-manager-heading').getByRole('button', {name: 'Close group settings'}).click();
@@ -8391,7 +8813,7 @@ test('attributes group messages and system actions to their members', async ({br
         await expect(notice.locator('.message-sender')).toHaveCount(0);
         const colors = await notice.evaluate(element => ({surface: getComputedStyle(element).backgroundColor, text: getComputedStyle(element.querySelector('p')!).color, time: getComputedStyle(element.querySelector('time')!).color, left: element.getBoundingClientRect().left, right: element.getBoundingClientRect().right}));
         await expect(notice).toHaveCSS('align-self', 'center');
-        expect(colors.surface, `${theme}/${viewport.width} ${copy} theme surface`).toBe(theme === 'light' ? 'rgb(232, 241, 251)' : 'rgb(38, 57, 79)');
+        expect(colors.surface, `${theme}/${viewport.width} ${copy} flat system entry`).toBe('rgba(0, 0, 0, 0)');
         const textContrast = await measureRenderedTextContrast(notice.locator('p'));
         const timeContrast = await measureRenderedTextContrast(notice.locator('time'));
         expect(textContrast.ratio, `${theme}/${viewport.width} ${copy} contrast ${JSON.stringify({colors, textContrast})}`).toBeGreaterThanOrEqual(4.5);
@@ -8474,7 +8896,7 @@ test('attributes group messages and system actions to their members', async ({br
       await page.evaluate(() => window.localStorage.removeItem('zwei_selected_conversation'));
       await reloadSession(page);
       await expect(page).toHaveURL(/\/home$/);
-      await expect(page.getByRole('button', {name: 'Account menu'})).toBeVisible();
+      await expect(workspaceProfile(page)).toBeVisible();
       await expect(page.getByRole('heading', {name: 'Choose a conversation'})).toBeVisible();
       const unselectedComposer = page.locator('.composer textarea');
       await expect(unselectedComposer).toHaveAttribute('placeholder', 'Choose a chat to start messaging');
@@ -8507,6 +8929,16 @@ test('attributes group messages and system actions to their members', async ({br
       const panel = page.getByRole('region', {name: 'Group members online status'});
       await expect(panel.locator('.group-presence-heading small')).toHaveText('2 members online');
       await expect(panel.locator('.group-presence-state')).toHaveText(['Online', 'Online']);
+      await expect(panel.locator('summary')).toHaveCount(0);
+      expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth &&
+        [...el.querySelectorAll('li')].every(row => {
+          const avatar = row.querySelector('app-avatar')!.getBoundingClientRect();
+          const identity = row.querySelector('.group-presence-name')!.getBoundingClientRect();
+          const name = row.querySelector('.group-presence-name strong')!.getBoundingClientRect();
+          const role = row.querySelector('.group-presence-name small')!.getBoundingClientRect();
+          return avatar.right < identity.left && Math.abs(avatar.height - 32) < 1 &&
+            name.right < role.left && name.top < role.bottom && role.top < name.bottom;
+        }))).toBe(true);
       const viewport = await page.evaluate(() => ({scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth}));
       expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth + 1);
     }
@@ -8522,6 +8954,19 @@ test('attributes group messages and system actions to their members', async ({br
     await expect(memberPanel.locator('.group-presence-state')).toHaveText(['Online', 'Offline']);
     await member.screenshot({path: testInfo.outputPath('group-attribution-dark-390-owner-offline.png'), fullPage: false});
     await setTheme(member, 'light');
+    const title = member.locator('.member-title');
+    if (await memberPanel.isVisible()) await member.keyboard.press('Escape');
+    await expect(memberPanel).toBeHidden();
+    await title.press('Enter');
+    await expect(memberPanel).toBeVisible();
+    await expect(memberPanel.getByRole('button', {name: 'Manage group'})).toBeVisible();
+    await expect(memberPanel.locator('li > app-avatar')).toHaveCount(2);
+    await memberPanel.getByRole('button', {name: 'Leave group'}).click();
+    await expect(member.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await member.keyboard.press('Escape');
+    await member.keyboard.press('Escape');
+    await expect(title).toBeFocused();
+    await expect(memberPanel).toBeHidden();
     await member.getByRole('button', {name: 'Show group member online status'}).click();
     await assertChatPresenceContrast(member, 'light', '1 member online');
     await member.screenshot({path: testInfo.outputPath('group-attribution-light-390-owner-offline.png'), fullPage: false});
@@ -8577,7 +9022,12 @@ test('discovery separates scoped chat names from global People and launches call
       await setTheme(owner, theme);
       for (const [width, height] of [[1440, 900], [390, 844], [320, 640], [844, 390]]) {
         await owner.setViewportSize({width, height});
-        await search.focus();
+        const compose = owner.locator('.rail-heading .new-group-button');
+        await expect(compose).toBeVisible();
+        await expect(message).toBeVisible();
+        await compose.focus();
+        await owner.keyboard.press('Tab');
+        await expect(search).toBeFocused();
         for (const button of [message, audio, video]) {
           await owner.keyboard.press('Tab');
           await expect(button).toBeFocused();
@@ -8805,6 +9255,8 @@ test('contains group member, message, and rail lists across the required viewpor
     if (!(await owner.locator('.workspace.conversation-open').count())) await owner.locator('.person-option').filter({hasText: 'Browser acceptance group renamed'}).click();
     await owner.getByRole('button', {name: 'Manage group'}).click();
     await expect(owner.locator('.group-members li')).toHaveCount(12);
+    await owner.locator('.group-manager-heading button').click();
+    await expect(owner.locator('.composer')).toBeVisible();
     await owner.getByPlaceholder('Write a message…').fill(firstGroupMessage);
     await owner.getByRole('button', {name: 'Send message'}).click();
     await expect(owner.getByText(firstGroupMessage)).toBeVisible();
@@ -8971,9 +9423,10 @@ test('contains group member, message, and rail lists across the required viewpor
     await expect(owner.locator('.group-manager')).toBeVisible();
     await expect(deleteButton).toBeVisible();
     await expect(deleteButton).toBeInViewport();
-    await owner.once('dialog', dialog => dialog.accept());
     const deleteResponse = owner.waitForResponse(response => response.url().endsWith(`/api/chat/groups/${groupID}`) && response.request().method() === 'DELETE');
     await deleteButton.click();
+    await expect(owner.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await owner.locator('dialog.grove-confirm').locator('.confirm-action').click();
     expect((await deleteResponse).status()).toBe(204);
     await expect(owner.locator('.person-option').filter({hasText: 'Browser acceptance group renamed'})).toHaveCount(0);
     const deletedProjection = await ownerContext.request.get(`${chatBase}/api/chat/groups/${groupID}`, {headers: {Authorization: `${ownerToken.token_type} ${ownerToken.access_token}`}});
@@ -9150,8 +9603,10 @@ test('hands a three-person group call from A to B to C and lets C leave and rejo
     await setTheme(c, 'light');
     await Promise.all([a, b, c].map(assertGroupCallAudioConnected));
     await a.waitForTimeout(2_000);
-    a.once('dialog', dialog => dialog.accept());
-    await a.getByRole('button', {name: 'End group call for everyone'}).click();
+    await a.getByRole('button', {name: 'Leave or end group call'}).click();
+    await a.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+    await expect(a.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await a.locator('dialog.grove-confirm').locator('.confirm-action').click();
      await Promise.all([a, b, c].map(page => expect(page.locator('.group-call-terminal .call-terminal-message')).toHaveText('Group call ended.', {timeout: 10_000})));
     const firstEndPresentation = await Promise.all([a, b, c].map(page => page.evaluate(() => {
       const host = document.querySelector('app-home');
@@ -9177,6 +9632,7 @@ test('hands a three-person group call from A to B to C and lets C leave and rejo
     await a.getByRole('button', {name: 'Join call'}).click();
     await c.getByRole('button', {name: 'Join call'}).click();
     await Promise.all([a, b, c].map(page => expect(page.locator('.group-call-panel')).toContainText('3 participants in the group call.', {timeout: 10_000})));
+    await c.getByRole('button', {name: 'Leave or end group call'}).click();
     await c.getByRole('button', {name: 'Leave call'}).click();
     await expect(c.locator('.group-call-panel')).toHaveCount(0);
     await expect(c.locator('.group-call-terminal')).toContainText('You left the group call.');
@@ -9219,10 +9675,13 @@ test('hands a three-person group call from A to B to C and lets C leave and rejo
     await Promise.all([a, b, c].map(page => expect(page.locator('.group-call-panel')).toContainText('3 participants in the group call.', {timeout: 10_000})));
     await assertGroupCallAudioConnected(c);
     await c.screenshot({path: testInfo.outputPath('handoff-b-c-rejoined-dark-390.png'), fullPage: false});
+    await c.getByRole('button', {name: 'Minimize group call'}).click();
     await c.getByRole('button', {name: 'Back to chats'}).click();
     await c.locator('.person-option').filter({hasText: 'Person A'}).click();
-    b.once('dialog', dialog => dialog.accept());
-    await b.getByRole('button', {name: 'End group call for everyone'}).click();
+    await b.getByRole('button', {name: 'Leave or end group call'}).click();
+    await b.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+    await expect(b.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await b.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await Promise.all([a, b].map(page => expect(page.locator('.group-call-terminal')).toContainText('Group call ended.', {timeout: 10_000})));
     await expect(c.locator('.group-call-terminal')).toHaveCount(0);
     await c.getByRole('button', {name: 'Back to chats'}).click();
@@ -9244,8 +9703,10 @@ test('hands a three-person group call from A to B to C and lets C leave and rejo
     await Promise.all([a, b, c].map(page => expect(page.locator('.group-call-panel')).toContainText('3 participants in the group call.', {timeout: 10_000})));
     await Promise.all([a, b, c].map(assertGroupCallAudioConnected));
     await c.screenshot({path: testInfo.outputPath('handoff-c-active-dark-390.png'), fullPage: false});
-    c.once('dialog', dialog => dialog.accept());
-    await c.getByRole('button', {name: 'End group call for everyone'}).click();
+    await c.getByRole('button', {name: 'Leave or end group call'}).click();
+    await c.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+    await expect(c.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await c.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await Promise.all([a, b, c].map(page => expect(page.locator('.group-call-terminal')).toContainText('Group call ended.', {timeout: 10_000})));
     for (const page of [a, b, c]) await expect(page.getByText('Group call unavailable: user is already in a call')).toHaveCount(0);
   } finally {
@@ -9275,6 +9736,7 @@ test('ringing group call keeps quality accessible during manual support copy', a
       configurable: true, value: {writeText: async () => { throw new Error('clipboard denied'); }},
     }));
     await owner.getByRole('button', {name: 'Join or start group audio call'}).click();
+    await owner.getByRole('button', {name: 'More call options'}).click();
     const quality = owner.locator('.group-call-devices .call-quality-trigger');
     const manual = owner.getByLabel('Support reference, select and copy manually', {exact: true});
     for (const theme of ['dark', 'light'] as const) {
@@ -9300,7 +9762,7 @@ test('ringing group call keeps quality accessible during manual support copy', a
         expect(bounds.top, JSON.stringify(bounds)).toBeGreaterThanOrEqual(bounds.start - 1);
         expect(bounds.bottom, JSON.stringify(bounds)).toBeLessThanOrEqual(bounds.end + 1);
         await expect(manual).toBeInViewport({ratio: 1});
-        await expect(owner.getByRole('button', {name: 'Leave call'})).toBeInViewport({ratio: 1});
+        await expect(owner.getByRole('button', {name: 'Leave or end group call'})).toBeInViewport({ratio: 1});
         await quality.press('Enter');
         await expect(quality).toHaveAttribute('aria-expanded', 'true');
         await expect(owner.locator('.call-quality-listbox')).toBeInViewport({ratio: 1});
@@ -9383,7 +9845,7 @@ test('group invitation expires without ending and solo starter can stay or end',
     await expect(member.locator('.group-invitation-status')).toBeVisible({timeout: 10_000});
     await expect(member.getByRole('button', {name: 'Join call'})).toBeVisible();
     await owner.getByRole('button', {name: 'Minimize group call'}).click();
-    const prompt = owner.locator('.group-solo-prompt');
+    const prompt = owner.locator('.group-solo-prompt, .solo-strip');
     await expect(prompt).toBeVisible({timeout: 40_000});
     await expect(owner.locator('.group-invitation-status')).toHaveCount(0);
     await expect(member.locator('.group-invitation-status')).toHaveCount(0, {timeout: 5_000});
@@ -9401,7 +9863,7 @@ test('group invitation expires without ending and solo starter can stay or end',
         await expect(prompt.getByRole('button', {name: 'Stay in call'})).toBeFocused();
         const geometry = await prompt.evaluate(element => {
           const rect = (node: Element) => { const r = node.getBoundingClientRect(); return {left: r.left, right: r.right, top: r.top, bottom: r.bottom}; };
-          const buttons = Array.from(element.querySelectorAll('button')).map(rect);
+          const buttons = Array.from(element.querySelectorAll('button')).filter(button => button.checkVisibility()).map(rect);
           const banner = document.querySelector('app-minimized-call-banner');
           const focus = element.querySelector('button:focus-visible');
           return {prompt: rect(element), buttons, banner: banner && rect(banner), focusOutline: focus && getComputedStyle(focus).outlineStyle, scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth};
@@ -9412,7 +9874,10 @@ test('group invitation expires without ending and solo starter can stay or end',
         expect(geometry.prompt.right, context).toBeLessThanOrEqual(viewport.width + 1);
         expect(geometry.prompt.top, context).toBeGreaterThanOrEqual(0);
         expect(geometry.prompt.bottom, context).toBeLessThanOrEqual(viewport.height + 1);
-        expect(geometry.buttons).toHaveLength(2);
+        await expect(owner.locator('app-minimized-call-banner')).toHaveCount(1);
+        await expect(owner.locator('.group-solo-prompt')).toHaveCount(0);
+        await expect(prompt.getByRole('button', {name: 'Leave or end group call'})).toHaveCount(1);
+        expect(geometry.buttons).toHaveLength(viewport.width > 760 ? 6 : 4);
         for (const button of geometry.buttons) {
           expect(button.left, context).toBeGreaterThanOrEqual(geometry.prompt.left - 1);
           expect(button.right, context).toBeLessThanOrEqual(geometry.prompt.right + 1);
@@ -9421,12 +9886,12 @@ test('group invitation expires without ending and solo starter can stay or end',
         }
         const [a, b] = geometry.buttons;
         expect(a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top, context).toBe(false);
-        if (geometry.banner) expect(geometry.banner.bottom, context).toBeLessThanOrEqual(geometry.prompt.top + 1);
+        if (geometry.banner) expect(geometry.banner.bottom, context).toBeGreaterThanOrEqual(geometry.prompt.bottom - 1);
         expect(geometry.focusOutline, context).toBeTruthy();
         expect(geometry.focusOutline, context).not.toBe('none');
-        expect((await measureRenderedTextContrast(prompt.locator('p'))).ratio, context).toBeGreaterThanOrEqual(4.5);
+        expect((await measureRenderedTextContrastAtSurface(prompt.locator('small'))).ratio, context).toBeGreaterThanOrEqual(4.5);
         await owner.screenshot({path: testInfo.outputPath(`group-invitation-prompt-minimized-${theme}-${viewport.width}.png`)});
-        for (const name of ['Stay in call', 'End call']) {
+        for (const name of ['Stay in call', 'Leave or end group call']) {
           const contrast = await measureRenderedTextContrast(prompt.getByRole('button', {name}));
           expect(contrast.ratio, `${context} ${name} contrast: ${JSON.stringify(contrast)}`).toBeGreaterThanOrEqual(4.5);
         }
@@ -9457,24 +9922,81 @@ test('group invitation expires without ending and solo starter can stay or end',
     await member.getByRole('button', {name: 'Join call'}).click();
     await expect(prompt).toHaveCount(0, {timeout: 10_000});
     await expect(owner.locator('.group-call-panel')).toContainText('2 participants in the group call.', {timeout: 10_000});
-    owner.once('dialog', dialog => dialog.accept());
-    await owner.getByRole('button', {name: 'End group call for everyone'}).click();
+    await owner.getByRole('button', {name: 'Leave or end group call'}).click();
+    await owner.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+    await expect(owner.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await owner.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await expect(member.locator('.group-call-terminal')).toContainText('Group call ended.', {timeout: 10_000});
     await expect(owner.getByRole('button', {name: 'Join or start group audio call'})).toBeEnabled({timeout: 10_000});
 
     // A second room exercises Stay once, then a third exercises explicit End.
+    for (const theme of ['light', 'dark'] as const) {
+      await setTheme(owner, theme);
+      for (const width of [1440, 390]) {
+        await owner.setViewportSize({width, height: 844});
+        const more = owner.getByRole('button', {name: 'More chat actions'});
+        await more.click();
+        const sheet = owner.getByRole('dialog', {name: 'Chat actions'});
+        await expect(sheet).toBeInViewport({ratio: 1});
+        await expect(sheet.getByRole('button', {name: 'Manage group'})).toBeVisible();
+        expect(await sheet.evaluate(el => el.scrollWidth <= el.clientWidth &&
+          [...el.querySelectorAll(':scope > button')].every(row => row.querySelector('zwei-icon') &&
+            row.getBoundingClientRect().height >= 44 && getComputedStyle(row).borderTopWidth === '0px'))).toBe(true);
+        await owner.screenshot({path: testInfo.outputPath(`chat-actions-${theme}-${width}.png`)});
+        await owner.keyboard.press('Escape');
+        await expect(more).toBeFocused();
+      }
+    }
     await owner.getByRole('button', {name: 'Join or start group audio call'}).click();
     await expect(prompt).toBeVisible({timeout: 40_000});
+    for (const theme of ['light', 'dark'] as const) {
+      await setTheme(owner, theme);
+      for (const width of [1090, 1440, 390]) {
+        await owner.setViewportSize({width, height: 826});
+        await expect(owner.locator('.chat-header')).toBeHidden();
+        await expect(owner.locator('.group-call-participants app-avatar')).toBeVisible();
+        await expect(owner.locator('.group-call-devices')).toBeHidden();
+        await expect(owner.locator('.group-call-actions')).toBeInViewport({ratio: 1});
+        await owner.screenshot({path: testInfo.outputPath(`solo-audio-${theme}-${width}.png`)});
+      }
+    }
     await prompt.getByRole('button', {name: 'Stay in call'}).click();
     await expect(prompt).toHaveCount(0);
-    await expect(owner.getByRole('button', {name: 'End group call for everyone'})).toBeVisible();
-    owner.once('dialog', dialog => dialog.accept());
-    await owner.getByRole('button', {name: 'End group call for everyone'}).click();
+    await expect(owner.getByRole('button', {name: 'Leave or end group call'})).toBeVisible();
+    await owner.getByRole('button', {name: 'Leave or end group call'}).click();
+    await owner.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+    await expect(owner.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await owner.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await expect(owner.getByRole('button', {name: 'Join or start group audio call'})).toBeEnabled({timeout: 10_000});
-    await owner.getByRole('button', {name: 'Join or start group audio call'}).click();
+    await owner.setViewportSize({width: 1090, height: 826});
+    await owner.getByRole('button', {name: 'Start group video call'}).click();
     await expect(prompt).toBeVisible({timeout: 40_000});
-    owner.once('dialog', dialog => dialog.accept());
+    for (const theme of ['light', 'dark'] as const) {
+      await setTheme(owner, theme);
+      for (const width of [1090, 1440, 390]) {
+        await owner.setViewportSize({width, height: 826});
+        await expect(owner.locator('.group-call-card .zwei-call-frame-header')).toBeHidden();
+        await expect(owner.locator('.video-toolbar')).toBeVisible();
+        if (width > 760) await expect(owner.locator('.workspace')).toHaveClass(/stage-messages/);
+        await expect.poll(() => owner.locator('.group-call-content').evaluate(body => {
+          const video = body.querySelector('video');
+          const rect = video?.getBoundingClientRect();
+          const bar = document.querySelector('.group-call-actions')?.getBoundingClientRect();
+          return !!rect && !!bar && rect.height > body.clientHeight * .8 && rect.bottom <= bar.top &&
+            bar.bottom <= innerHeight && body.scrollWidth <= body.clientWidth;
+        })).toBe(true);
+        await owner.screenshot({path: testInfo.outputPath(`solo-video-${theme}-${width}.png`)});
+      }
+    }
     await prompt.getByRole('button', {name: 'End call'}).click();
+    const confirmation = owner.getByRole('dialog', {name: 'End this call for everyone?'});
+    await expect(confirmation).toBeVisible();
+    await owner.screenshot({path: testInfo.outputPath('solo-end-confirm.png')});
+    await owner.keyboard.press('Escape');
+    await expect(prompt.getByRole('button', {name: 'End call'})).toBeFocused();
+    await prompt.getByRole('button', {name: 'End call'}).click();
+    await expect(owner.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await owner.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await expect(prompt).toHaveCount(0);
     await expect(owner.locator('.group-call-terminal')).toContainText('Group call ended.');
   } finally {
@@ -9558,6 +10080,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     await expect(owner.locator('.group-call-participants')).toContainText('Group owner');
     await expect(owner.locator('.group-call-participants')).toContainText('Group member');
     await expect(owner.locator('app-call-profile')).toContainText('Deterministic media group');
+    await owner.getByRole('button', {name: 'More call options'}).click();
     await expect(owner.locator('app-call-participants')).toContainText('Group owner');
     for (const theme of ['light', 'dark'] as const) {
       for (const viewport of [{width: 2560, height: 1440}, {width: 1440, height: 900}, {width: 1024, height: 900}, {width: 390, height: 844}]) {
@@ -9665,8 +10188,15 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
 
     await member.getByRole('button', {name: 'Present screen'}).click();
     await expect(member.getByRole('button', {name: 'Stop presenting'})).toBeVisible();
+    await member.getByRole('button', {name: 'More call options'}).click();
     await expect(member.getByRole('checkbox', {name: 'Share audio'})).toBeDisabled();
+    await member.getByRole('button', {name: 'More call options'}).click();
     await expect(owner.locator('.group-presentation')).toBeVisible({timeout: 10_000});
+    const replace = owner.getByRole('button', {name: 'Present screen'});
+    await replace.click();
+    await owner.getByRole('dialog', {name: 'Replace the current presenter?'}).getByRole('button', {name: 'Cancel'}).click();
+    await expect(replace).toBeFocused();
+    await expect(owner.locator('.group-presentation')).toBeVisible();
     await expect.poll(async () => owner.locator('.group-presentation').evaluate(video => {
       const presentation = video as HTMLVideoElement;
       const track = presentation.srcObject?.getVideoTracks()[0];
@@ -9695,7 +10225,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     }));
     expect(groupSharingFrame.sharing).toBe(true);
     expect(groupSharingFrame.borderColor).not.toBe('');
-    expect(groupSharingFrame.shadow).toContain('24px 70px');
+    expect(groupSharingFrame.shadow).toBe('none');
     expect(groupSharingFrame.footerSurface).toBe(groupSharingFrame.frameSurface);
     expect(groupSharingFrame.actionSurface).toBe(groupSharingFrame.frameSurface);
     for (const theme of ['light', 'dark'] as const) {
@@ -9786,6 +10316,12 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     await assertRemotePresentationFrame('group-call-remote-presentation-restarted-dark');
     await member.getByRole('button', {name: 'Minimize group call'}).click();
     const minimizedWhileSharing = member.locator('.call-minimized-banner:not(.call-minimized-banner-rail):not(.call-minimized-banner-chat)');
+    await minimizedWhileSharing.getByRole('button', {name: 'Call controls'}).click();
+    const fastControls = member.getByRole('dialog', {name: 'Call controls'});
+    await fastControls.getByRole('button', {name: 'Mute microphone', exact: true}).click();
+    await fastControls.getByRole('button', {name: 'Unmute microphone'}).click();
+    await fastControls.getByRole('button', {name: 'Close'}).click();
+    await assertRemotePresentationFrame('group-call-after-minimized-mute');
     await expect(minimizedWhileSharing).toContainText('Sharing screen');
     await expect(member.locator('.group-presentation')).toBeHidden();
     const memberOtherGroup = member.locator('.person-option').filter({hasText: 'Another group conversation'});
@@ -9802,7 +10338,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
           const banner = element.getBoundingClientRect();
           const status = Array.from(element.querySelectorAll<HTMLElement>('.call-minimized-summary strong, .call-minimized-summary small'))
             .map(node => ({text: node.innerText, scrollWidth: node.scrollWidth, clientWidth: node.clientWidth, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight, rect: node.getBoundingClientRect()}));
-          const controls = Array.from(element.querySelectorAll<HTMLElement>('.call-minimized-summary, .support-reference-compact-button, .call-minimized-end'))
+          const controls = Array.from(element.querySelectorAll<HTMLElement>('.call-minimized-summary, .quick-call, .call-minimized-end'))
             .map(control => { const rect = control.getBoundingClientRect(); return {left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height}; });
           return {height: banner.height, left: banner.left, right: banner.right, scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth, controls, status, viewportHeight: innerHeight};
         });
@@ -9870,6 +10406,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     // Acceptance matrix: late join with a live share at 1440x900/dark, plus the
     // existing 2560/1440/1024/390 call-card layout checks in both themes and
     // light/dark presence contrast checks above.
+    await owner.getByRole('button', {name: 'More call options', expanded: true}).click();
     await member.getByRole('button', {name: 'Turn camera on'}).click();
     await expectCameraFrame(owner, 'Group member');
     await expect(owner.locator('.group-presentation')).toBeVisible();
@@ -9910,6 +10447,11 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
       for (const viewport of [{width: 1440, height: 900}, {width: 1024, height: 900}, {width: 390, height: 844}]) {
         await observer.setViewportSize(viewport);
         await setTheme(observer, theme);
+        const moreOptions = observer.getByRole('button', {name: 'More call options'});
+        if (await moreOptions.isVisible() && await moreOptions.getAttribute('aria-expanded') === 'false') {
+          await moreOptions.click();
+        }
+        await expect(observer.locator('.group-call-devices .call-quality-trigger')).toBeVisible();
         const scrollToControls = () => observer.locator('.group-call-content').evaluate(async element => {
           const content = element as HTMLElement;
           const before = {height: content.clientHeight, total: content.scrollHeight};
@@ -9929,7 +10471,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
             lastSelector: bounds('.group-call-devices .call-quality-trigger'),
             footer: bounds('.zwei-call-frame-footer'),
             actions: bounds('.group-call-active-controls'),
-            leave: bounds('.group-call-leave'),
+            leave: bounds('.stage-messages-toggle'),
           };
         });
         // A responsive stage resize can change the scroll range between frames.
@@ -9943,16 +10485,16 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
           expect(scrollGeometry.before).toEqual({height: scrollGeometry.clientHeight, total: scrollGeometry.scrollHeight});
         }).toPass({timeout: 3000});
         if (viewport.width === 390) {
-          expect(scrollGeometry.scrollHeight).toBeGreaterThan(scrollGeometry.clientHeight);
+          expect(scrollGeometry.lastSelector?.top).toBeGreaterThanOrEqual((scrollGeometry.content?.top ?? 0) - 1);
           expect(scrollGeometry.scrollTop + scrollGeometry.clientHeight).toBeGreaterThanOrEqual(scrollGeometry.scrollHeight - 1);
           expect(scrollGeometry.lastSelector?.bottom).toBeLessThanOrEqual((scrollGeometry.content?.bottom ?? 0) + 1);
           expect(scrollGeometry.lastSelector?.bottom).toBeLessThanOrEqual((scrollGeometry.footer?.top ?? 0) + 1);
           expect(scrollGeometry.actions?.bottom).toBeLessThanOrEqual((scrollGeometry.footer?.bottom ?? 0) + 1);
           expect(scrollGeometry.leave?.bottom).toBeLessThanOrEqual((scrollGeometry.footer?.bottom ?? 0) + 1);
         }
-        const endCall = observer.getByRole('button', {name: 'End group call for everyone'});
+        const endCall = observer.getByRole('button', {name: 'Leave or end group call'});
         await endCall.hover();
-        const endCallTooltip = observer.locator('.mat-mdc-tooltip-panel .mat-mdc-tooltip-surface').filter({hasText: 'End group call for everyone'}).last();
+        const endCallTooltip = observer.locator('.mat-mdc-tooltip-panel .mat-mdc-tooltip-surface').filter({hasText: 'Leave or end group call'}).last();
         await expect(endCallTooltip).toBeVisible();
          await waitForReadableTooltip(endCallTooltip);
         const tooltipGeometry = await observer.evaluate(() => {
@@ -9965,7 +10507,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
           const intersects = (first: NonNullable<typeof tooltipRect>, second: {left: number; right: number; top: number; bottom: number} | undefined) => Boolean(second && first.left < second.right && first.right > second.left && first.top < second.bottom && first.bottom > second.top);
           const quality = bounds('.group-call-devices .call-quality-control');
           const actions = bounds('.group-call-active-controls');
-          const leave = bounds('.group-call-leave');
+          const leave = bounds('.stage-messages-toggle');
           return {
             tooltip: tooltipRect && {left: tooltipRect.left, right: tooltipRect.right, top: tooltipRect.top, bottom: tooltipRect.bottom},
             quality,
@@ -9990,6 +10532,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
       }
     }
 
+    await member.getByRole('button', {name: 'Leave or end group call'}).click();
     await member.getByRole('button', {name: 'Leave call'}).click();
     await expect(owner.locator('.group-call-panel')).toContainText('2 participants in the group call.', {timeout: 10_000});
     await expect(observer.locator('.group-call-panel')).toContainText('2 participants in the group call.', {timeout: 10_000});
@@ -10001,10 +10544,11 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     expect(remoteAudio).not.toBeNull();
     await owner.getByRole('button', {name: 'Minimize group call'}).click();
     const minimizedGroupCall = owner.locator('.call-minimized-banner:not(.call-minimized-banner-rail):not(.call-minimized-banner-chat)');
-        const minimizedEndCall = owner.getByRole('button', {name: 'End group call for everyone'});
+        const minimizedEndCall = owner.getByRole('button', {name: 'Leave or end group call'});
         await expect(minimizedGroupCall).toBeVisible();
-        await expect(minimizedEndCall).toHaveText('End group call');
-        await expect(minimizedEndCall).toHaveAttribute('title', 'End group call for everyone');
+        await expect(minimizedEndCall.locator('zwei-icon')).toBeVisible();
+        await expect(minimizedEndCall).toHaveAttribute('aria-haspopup', 'dialog');
+        await expect(minimizedEndCall).not.toHaveAttribute('title');
     await expect(owner.locator('audio[groupRemoteAudio]')).toHaveCount(1);
     await expect.poll(async () => remoteAudio?.evaluate(audio => audio.isConnected && !audio.paused), {timeout: 10_000}).toBe(true);
     const otherGroupOption = owner.locator('.person-option').filter({hasText: 'Another group conversation'});
@@ -10017,7 +10561,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
         await owner.setViewportSize(viewport);
         await setTheme(owner, theme);
         await expect(otherGroupOption).toHaveClass(/selected/);
-        await expect(minimizedGroupCall).toContainText('Group call in progress');
+        await expect(minimizedGroupCall).toContainText('Deterministic media group');
         const height = await minimizedGroupCall.evaluate(element => ({height: element.getBoundingClientRect().height, scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth}));
         expect(height.height, `${theme}/${viewport.width}px minimized other-conversation banner height`).toBeLessThanOrEqual(80);
         expect(height.scrollWidth).toBeLessThanOrEqual(height.clientWidth + 1);
@@ -10032,39 +10576,39 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
       for (const viewport of [{width: 2560, height: 1440}, {width: 1440, height: 900}, {width: 1024, height: 900}, {width: 390, height: 844}, {width: 320, height: 844}]) {
         await owner.setViewportSize(viewport);
         await setTheme(owner, theme);
-        const minimizedCopy = minimizedGroupCall.getByRole('button', {name: 'Copy support reference'});
-        await expect(minimizedCopy).toBeVisible();
+        const minimizedOptions = minimizedGroupCall.getByRole('button', {name: 'Call controls'});
+        await expect(minimizedOptions).toBeVisible();
          const bounds = await minimizedGroupCall.evaluate(element => {
            const rect = element.getBoundingClientRect();
            const restore = element.querySelector<HTMLElement>('.call-minimized-summary')?.getBoundingClientRect();
            const end = element.querySelector<HTMLElement>('.call-minimized-end')?.getBoundingClientRect();
-           const copy = element.querySelector<HTMLElement>('app-copy-support-reference button')?.getBoundingClientRect();
+           const options = element.querySelector<HTMLElement>('.quick-call')?.getBoundingClientRect();
            const status = Array.from(element.querySelectorAll<HTMLElement>('.call-minimized-summary strong, .call-minimized-summary small')).map(node => ({text: node.innerText, scrollWidth: node.scrollWidth, clientWidth: node.clientWidth, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight, rect: node.getBoundingClientRect().toJSON()}));
-             const copyButton = element.querySelector<HTMLElement>('app-copy-support-reference button');
+             const copyButton = element.querySelector<HTMLElement>('.quick-call');
              const header = element.closest('.chat-panel')?.querySelector<HTMLElement>('.chat-header')?.getBoundingClientRect();
              const panel = element.closest('.chat-panel')?.getBoundingClientRect();
-             return {rect: {left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom}, panelLeft: panel?.left, panelRight: panel?.right, headerBottom: header?.bottom, restore: restore && {left: restore.left, right: restore.right, top: restore.top, bottom: restore.bottom}, end: end && {left: end.left, right: end.right, top: end.top, bottom: end.bottom}, copy: copy && {left: copy.left, right: copy.right, top: copy.top, bottom: copy.bottom, width: copy.width, height: copy.height}, copyRadius: copyButton && getComputedStyle(copyButton).borderRadius, compactCopy: !!element.querySelector('.support-reference-compact'), status, scrollWidth: element.scrollWidth, clientWidth: element.clientWidth, documentScrollWidth: document.documentElement.scrollWidth, documentClientWidth: document.documentElement.clientWidth, viewportHeight: window.innerHeight};
+             return {rect: {left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom}, panelLeft: panel?.left, panelRight: panel?.right, headerBottom: header?.bottom, restore: restore && {left: restore.left, right: restore.right, top: restore.top, bottom: restore.bottom}, end: end && {left: end.left, right: end.right, top: end.top, bottom: end.bottom}, options: options && {left: options.left, right: options.right, top: options.top, bottom: options.bottom, width: options.width, height: options.height}, optionsRadius: copyButton && getComputedStyle(copyButton).borderRadius, compactOptions: !!element.querySelector('.quick-call'), status, scrollWidth: element.scrollWidth, clientWidth: element.clientWidth, documentScrollWidth: document.documentElement.scrollWidth, documentClientWidth: document.documentElement.clientWidth, viewportHeight: window.innerHeight};
          });
         expect(bounds.documentScrollWidth).toBeLessThanOrEqual(bounds.documentClientWidth + 1);
          expect(bounds.scrollWidth).toBeLessThanOrEqual(bounds.clientWidth + 1);
-         expect(bounds.status.map(item => item.text).join(' ')).toContain('Group call in progress');
+         expect(bounds.status.map(item => item.text).join(' ')).toContain('Deterministic media group');
          expect(bounds.status.map(item => item.text).join(' ')).toContain('2 participants in the group call.');
-         expect(bounds.compactCopy, 'Group-call copy control should use the compact presentation').toBeTruthy();
+         expect(bounds.compactOptions, 'Group-call options control should use the compact presentation').toBeTruthy();
            expect(bounds.rect.bottom - bounds.rect.top, `${theme}/${viewport.width}px minimized group-call banner should stay compact: ${JSON.stringify(bounds)}`).toBeLessThanOrEqual(80);
-          if (!bounds.restore || !bounds.copy || !bounds.end) throw new Error(`Minimized group call controls are missing: ${JSON.stringify(bounds)}`);
-          expect(bounds.copy.width).toBe(44);
-          expect(bounds.copy.height).toBe(44);
-          expect(bounds.copyRadius).toBe('50%');
+          if (!bounds.restore || !bounds.options || !bounds.end) throw new Error(`Minimized group call controls are missing: ${JSON.stringify(bounds)}`);
+          expect(bounds.options.width).toBe(44);
+          expect(bounds.options.height).toBe(44);
+          expect(bounds.optionsRadius).toBe('22px');
          expect(bounds.end.right - bounds.end.left).toBeGreaterThanOrEqual(44);
           expect(bounds.end.bottom - bounds.end.top).toBeGreaterThanOrEqual(44);
-           expect(Math.abs((bounds.restore.top + bounds.restore.bottom) / 2 - (bounds.copy.top + bounds.copy.bottom) / 2), `${theme}/${viewport.width}px group summary/copy row alignment: ${JSON.stringify(bounds)}`).toBeLessThanOrEqual(2);
-           expect(Math.abs((bounds.copy.top + bounds.copy.bottom) / 2 - (bounds.end.top + bounds.end.bottom) / 2), `${theme}/${viewport.width}px group copy/End row alignment: ${JSON.stringify(bounds)}`).toBeLessThanOrEqual(2);
+           expect(Math.abs((bounds.restore.top + bounds.restore.bottom) / 2 - (bounds.options.top + bounds.options.bottom) / 2), `${theme}/${viewport.width}px group summary/copy row alignment: ${JSON.stringify(bounds)}`).toBeLessThanOrEqual(2);
+           expect(Math.abs((bounds.options.top + bounds.options.bottom) / 2 - (bounds.end.top + bounds.end.bottom) / 2), `${theme}/${viewport.width}px group copy/End row alignment: ${JSON.stringify(bounds)}`).toBeLessThanOrEqual(2);
          for (const item of bounds.status) {
            expect(item.scrollWidth, `${theme}/${viewport.width}px clipped group-call status: ${JSON.stringify(item)}`).toBeLessThanOrEqual(item.clientWidth + 1);
            expect(item.scrollHeight, `${theme}/${viewport.width}px vertically clipped group-call status: ${JSON.stringify(item)}`).toBeLessThanOrEqual(item.clientHeight + 1);
            expect(item.rect.left).toBeGreaterThanOrEqual(bounds.rect.left - 1);
            expect(item.rect.right).toBeLessThanOrEqual(bounds.rect.right + 1);
-           for (const control of [bounds.copy, bounds.end]) {
+           for (const control of [bounds.options, bounds.end]) {
              expect(control).toBeDefined();
              const overlaps = item.rect.left < (control?.right ?? 0) && item.rect.right > (control?.left ?? 0) && item.rect.top < (control?.bottom ?? 0) && item.rect.bottom > (control?.top ?? 0);
              expect(overlaps, `${theme}/${viewport.width}px group-call status overlaps an action: ${JSON.stringify({item, control})}`).toBeFalsy();
@@ -10078,7 +10622,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
         expect(bounds.rect.left - (bounds.panelLeft ?? bounds.rect.left), `${theme}/${viewport.width}px group minimized banner should leave at least 12px at the chat panel's left edge: ${JSON.stringify(bounds)}`).toBeGreaterThanOrEqual(12);
         expect((bounds.panelRight ?? bounds.rect.right) - bounds.rect.right, `${theme}/${viewport.width}px group minimized banner should leave at least 12px at the chat panel's right edge: ${JSON.stringify(bounds)}`).toBeGreaterThanOrEqual(12);
         expect(bounds.rect.bottom).toBeLessThanOrEqual(bounds.viewportHeight);
-        for (const control of [bounds.restore, bounds.copy, bounds.end]) {
+        for (const control of [bounds.restore, bounds.options, bounds.end]) {
           expect(control).toBeDefined();
           expect(control?.left).toBeGreaterThanOrEqual(bounds.rect.left - 1);
           expect(control?.right).toBeLessThanOrEqual(bounds.rect.right + 1);
@@ -10088,27 +10632,11 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
         const endContrast = await measureRenderedTextContrast(minimizedEndCall);
         expect(endContrast.ratio, `${theme}/${viewport.width}px minimized end label contrast: ${JSON.stringify(endContrast)}`).toBeGreaterThanOrEqual(4.5);
         await minimizedEndCall.hover();
-        const minimizedEndTooltip = owner.locator('.mat-mdc-tooltip-panel .mat-mdc-tooltip-surface').filter({hasText: 'End group call for everyone'}).last();
-        await expect(minimizedEndTooltip).toBeVisible();
-         const minimizedEndTooltipContrast = await waitForReadableTooltip(minimizedEndTooltip);
-        expect(minimizedEndTooltipContrast.ratio, `${theme}/${viewport.width}px minimized End tooltip contrast: ${JSON.stringify(minimizedEndTooltipContrast)}`).toBeGreaterThanOrEqual(4.5);
-        await expect(minimizedEndTooltip).toHaveCSS('background-color', 'rgb(241, 245, 249)');
-        await expect(minimizedEndTooltip).toHaveCSS('color', 'rgb(23, 32, 51)');
-        const minimizedTooltipBounds = await minimizedEndTooltip.boundingBox();
-        expect(minimizedTooltipBounds?.x).toBeGreaterThanOrEqual(0);
-        expect(minimizedTooltipBounds?.y).toBeGreaterThanOrEqual(0);
-        expect((minimizedTooltipBounds?.x ?? viewport.width) + (minimizedTooltipBounds?.width ?? viewport.width)).toBeLessThanOrEqual(viewport.width);
-        expect((minimizedTooltipBounds?.y ?? viewport.height) + (minimizedTooltipBounds?.height ?? viewport.height)).toBeLessThanOrEqual(viewport.height);
-        expect(minimizedTooltipBounds?.y).toBeGreaterThanOrEqual((bounds.end.bottom) - 1);
-        const tooltipOverlapsControl = (control: {left: number; right: number; top: number; bottom: number} | undefined) => !!minimizedTooltipBounds && !!control && minimizedTooltipBounds.x < control.right && minimizedTooltipBounds.x + minimizedTooltipBounds.width > control.left && minimizedTooltipBounds.y < control.bottom && minimizedTooltipBounds.y + minimizedTooltipBounds.height > control.top;
-        expect(tooltipOverlapsControl(bounds.restore), `${theme}/${viewport.width}px minimized tooltip overlaps restore control: ${JSON.stringify({minimizedTooltipBounds, bounds})}`).toBeFalsy();
-        expect(tooltipOverlapsControl(bounds.copy), `${theme}/${viewport.width}px minimized tooltip overlaps copy control: ${JSON.stringify({minimizedTooltipBounds, bounds})}`).toBeFalsy();
-        expect(tooltipOverlapsControl(bounds.end), `${theme}/${viewport.width}px minimized tooltip overlaps End control: ${JSON.stringify({minimizedTooltipBounds, bounds})}`).toBeFalsy();
-         await owner.screenshot({path: testInfo.outputPath(`group-call-minimized-end-tooltip-${theme}-${viewport.width}.png`), fullPage: false, timeout: 15_000});
-         await owner.mouse.move(0, 0);
-         await expect(minimizedEndTooltip, `${theme}/${viewport.width}px minimized End tooltip should dismiss when the pointer leaves`).not.toBeVisible();
+        const minimizedEndTooltip = owner.locator('.mat-mdc-tooltip-panel .mat-mdc-tooltip-surface').filter({hasText: 'Leave or end group call'}).last();
+        await expect(minimizedEndTooltip).toBeHidden();
+        await owner.mouse.move(0, 0);
         if (viewport.width === 390) {
-          for (const control of [owner.getByRole('button', {name: 'Return to group call'}), minimizedCopy, minimizedEndCall]) {
+          for (const control of [owner.getByRole('button', {name: 'Return to group call'}), minimizedOptions, minimizedEndCall]) {
             await control.focus();
             await owner.keyboard.press('Tab');
             await owner.keyboard.press('Shift+Tab');
@@ -10129,8 +10657,10 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     await owner.setViewportSize({width: 390, height: 844});
     await setTheme(owner, 'light');
     const minimizedNormalHeight = await minimizedGroupCall.evaluate(element => element.getBoundingClientRect().height);
-    await minimizedGroupCall.getByRole('button', {name: 'Copy support reference'}).click();
-    await expect(minimizedGroupCall.locator('.support-reference-feedback')).toContainText('Could not copy support reference');
+    await minimizedGroupCall.getByRole('button', {name: 'Call controls'}).click();
+    const quickControls = owner.getByRole('dialog', {name: 'Call controls'});
+    await quickControls.getByRole('button', {name: 'Copy support reference'}).click();
+    await expect(quickControls.locator('.support-reference-feedback')).toContainText('Could not copy support reference');
     const minimizedManualCopy = owner.getByLabel('Support reference, select and copy manually', {exact: true});
     await expect(minimizedManualCopy).toBeVisible();
     await expect(minimizedManualCopy).toHaveAttribute('tabindex', '0');
@@ -10138,27 +10668,14 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
       await setTheme(owner, theme);
       for (const viewport of [{width: 1440, height: 900}, {width: 390, height: 844}, {width: 320, height: 844}]) {
         await owner.setViewportSize(viewport);
-        const minimizedFailureGeometry = await minimizedGroupCall.evaluate(element => {
-          const rect = (selector: string) => element.querySelector<HTMLElement>(selector)?.getBoundingClientRect();
-          const banner = element.getBoundingClientRect();
-          const end = rect('.call-minimized-end');
-          const details = rect('.support-reference-details');
-          const manual = rect('.support-reference-manual');
-          return {banner: {left: banner.left, right: banner.right, top: banner.top, bottom: banner.bottom, height: banner.height}, end: end && {left: end.left, right: end.right, top: end.top, bottom: end.bottom}, details: details && {left: details.left, right: details.right, top: details.top, bottom: details.bottom}, manual: manual && {left: manual.left, right: manual.right, top: manual.top, bottom: manual.bottom}, scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth};
-        });
-         expect(minimizedFailureGeometry.banner.height, `${theme}/${viewport.width}px clipboard fallback must not expand the minimized banner`).toBeLessThanOrEqual(80);
-        if (theme === 'light' && viewport.width === 390) expect(minimizedFailureGeometry.banner.height, 'Clipboard fallback must not increase the mobile banner height').toBeLessThanOrEqual(minimizedNormalHeight + 1);
-        expect(minimizedFailureGeometry.scrollWidth).toBeLessThanOrEqual(minimizedFailureGeometry.clientWidth + 1);
-        expect(minimizedFailureGeometry.details?.left).toBeGreaterThanOrEqual(minimizedFailureGeometry.banner.left - 1);
-        expect(minimizedFailureGeometry.details?.right).toBeLessThanOrEqual(minimizedFailureGeometry.banner.right + 1);
-        expect(minimizedFailureGeometry.end).toBeDefined();
-        expect(minimizedFailureGeometry.details?.bottom).toBeLessThanOrEqual(viewport.height);
-        const failureOverlapsEnd = !!minimizedFailureGeometry.details && !!minimizedFailureGeometry.end && minimizedFailureGeometry.details.left < minimizedFailureGeometry.end.right && minimizedFailureGeometry.details.right > minimizedFailureGeometry.end.left && minimizedFailureGeometry.details.top < minimizedFailureGeometry.end.bottom && minimizedFailureGeometry.details.bottom > minimizedFailureGeometry.end.top;
-        expect(failureOverlapsEnd, `${theme}/${viewport.width}px clipboard fallback popover must not overlap End: ${JSON.stringify(minimizedFailureGeometry)}`).toBeFalsy();
-        expect(minimizedFailureGeometry.manual?.right).toBeLessThanOrEqual(minimizedFailureGeometry.banner.right + 1);
+        await expect(quickControls).toBeInViewport({ratio: 1});
+        await expect(minimizedManualCopy).toBeInViewport({ratio: 1});
+        expect(await quickControls.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth)).toBe(true);
+        if (viewport.width === 390) expect(await minimizedGroupCall.evaluate(el => el.getBoundingClientRect().height)).toBe(minimizedNormalHeight);
         await owner.screenshot({path: testInfo.outputPath(`group-call-minimized-copy-failure-${theme}-${viewport.width}.png`), fullPage: false, timeout: 15_000});
       }
     }
+    await quickControls.getByRole('button', {name: 'Close'}).click();
     await owner.setViewportSize({width: 1440, height: 900});
     await setTheme(owner, 'dark');
     await owner.getByRole('button', {name: 'Return to group call'}).click();
@@ -10187,7 +10704,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
         const railGeometry = await railGroupCall.evaluate(banner => {
           const bounds = banner.getBoundingClientRect();
           const rail = banner.closest('.conversation-rail')?.getBoundingClientRect();
-          const controls = Array.from(banner.querySelectorAll<HTMLElement>('button')).map(control => control.getBoundingClientRect());
+          const controls = Array.from(banner.querySelectorAll<HTMLElement>('button')).filter(button => button.checkVisibility()).map(control => control.getBoundingClientRect());
           return {bounds: bounds.toJSON(), rail: rail?.toJSON(), scrollWidth: banner.scrollWidth, clientWidth: banner.clientWidth,
             documentWidth: document.documentElement.scrollWidth, viewportWidth: document.documentElement.clientWidth,
             controls: controls.map(control => control.toJSON())};
@@ -10214,8 +10731,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     await expect(owner.locator('.call-minimized-banner-rail')).toHaveCount(0);
     await expect(owner.locator('.person-option').filter({hasText: 'Deterministic media group'})).toHaveClass(/selected/);
     // The last camera turning off no longer returns this room to audio-only
-    // layout. Check both edges of the restored video body's scrollport:
-    // offscreen device controls have layout boxes behind the fixed footer.
+    // layout. Verify both the grid and More against the fixed footer.
     const restoredBody = owner.locator('.group-call-content');
     for (const theme of ['light', 'dark'] as const) {
       for (const viewport of [{width: 1440, height: 900}, {width: 390, height: 844}]) {
@@ -10225,6 +10741,9 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
         await expect(restoredBody.locator('.camera-off')).toHaveCount(2);
         await expect(restoredBody.locator('video')).toHaveCount(0);
         for (const edge of ['top', 'end'] as const) {
+          const options = owner.getByRole('button', {name: 'More call options'});
+          if (edge === 'end') await options.click();
+          await expect(options).toHaveAttribute('aria-expanded', String(edge === 'end'));
           const layout = await restoredBody.evaluate((body, position) => {
             body.scrollTop = position === 'top' ? 0 : body.scrollHeight;
             const panel = body.closest('.group-call-panel')!;
@@ -10252,14 +10771,17 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
             count: edge === 'top' ? 2 : 1, visible: true, overlap: false, contained: true,
           });
           await owner.screenshot({path: testInfo.outputPath(`group-video-restored-${theme}-${viewport.width}-${edge}.png`)});
+          if (edge === 'end') await options.click();
         }
       }
     }
 
     // Keep the original audio-only card, restore and navigation contracts on
     // a fresh room. Only a call boundary should clear the video stage.
-    owner.once('dialog', dialog => dialog.accept());
-    await owner.getByRole('button', {name: 'End group call for everyone'}).click();
+    await owner.getByRole('button', {name: 'Leave or end group call'}).click();
+    await owner.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+    await expect(owner.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await owner.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await Promise.all([owner, observer].map(page => expect(page.locator('.group-call-terminal')).toContainText('Group call ended.')));
     await owner.getByRole('button', {name: 'Join or start group audio call'}).click();
     await observer.getByRole('button', {name: 'Join call', exact: true}).click();
@@ -10310,6 +10832,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
       }
     }
 
+    for (const theme of ['light', 'dark'] as const) await assertGroupCallLayout(owner, testInfo, theme, {width: 1090, height: 826});
     const dark = await assertGroupCallLayout(owner, testInfo, 'dark', {width: 1440, height: 900});
     const light = await assertGroupCallLayout(owner, testInfo, 'light', {width: 1440, height: 900});
     await assertGroupCallLayout(owner, testInfo, 'dark', {width: 2560, height: 1440});
@@ -10455,7 +10978,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     await owner.getByRole('button', {name: 'Back to chats'}).click();
     const mobileCallBanner = owner.locator('.call-minimized-banner-rail');
     const restoreGroupCall = owner.getByRole('button', {name: 'Return to group call'});
-    const endMinimizedGroupCall = owner.getByRole('button', {name: 'End group call for everyone'});
+    const endMinimizedGroupCall = owner.getByRole('button', {name: 'Leave or end group call'});
     await expect(mobileCallBanner).toBeVisible();
     await expect(restoreGroupCall).toBeVisible();
     await expect(endMinimizedGroupCall).toBeEnabled();
@@ -10464,12 +10987,14 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     await expect(owner.locator('.group-call-panel')).toBeVisible();
     await expect(mobileCallBanner).toHaveCount(0);
     await owner.screenshot({path: testInfo.outputPath('group-call-mobile-restored.png'), fullPage: false, timeout: 15_000});
-    await expect(owner.getByRole('button', {name: 'Back to chats'})).toBeVisible();
+    await owner.getByRole('button', {name: 'Minimize group call'}).click();
     await owner.getByRole('button', {name: 'Back to chats'}).click();
     await expect(mobileCallBanner).toBeVisible();
     await expect(owner.getByRole('button', {name: 'Return to group call'})).toBeVisible();
-    owner.once('dialog', dialog => dialog.accept());
-    await owner.getByRole('button', {name: 'End group call for everyone'}).click();
+    await owner.getByRole('button', {name: 'Leave or end group call'}).click();
+    await owner.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+    await expect(owner.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await owner.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await expect(owner.getByRole('button', {name: 'Return to group call'})).toHaveCount(0);
     await expect(owner.locator('.call-minimized-banner-rail')).toHaveCount(0);
     await owner.setViewportSize({width: 1440, height: 900});
@@ -10598,8 +11123,10 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     await expect(owner.locator('.group-call-panel')).toContainText('2 participants in the group call.', {timeout: 10_000});
     await Promise.all([member, owner].map(page => assertGroupCallAudioConnected(page)));
     await member.screenshot({path: testInfo.outputPath('group-call-second-room-active-dark-1440.png'), fullPage: false});
-    member.once('dialog', dialog => dialog.accept());
-    await member.getByRole('button', {name: 'End group call for everyone'}).click();
+    await member.getByRole('button', {name: 'Leave or end group call'}).click();
+    await member.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+    await expect(member.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await member.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await expect(owner.locator('.group-call-terminal')).toContainText('Group call ended.', {timeout: 10_000});
     await expect(member.locator('.group-call-terminal')).toContainText('Group call ended.', {timeout: 10_000});
 
@@ -10607,14 +11134,32 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
     await expect(member.getByRole('button', {name: 'Join call'})).toBeVisible({timeout: 10_000});
     await member.getByRole('button', {name: 'Join call'}).click();
     await expect(owner.locator('.group-call-panel')).toContainText('2 participants in the group call.', {timeout: 10_000});
-    owner.once('dialog', dialog => dialog.accept());
-    await owner.getByRole('button', {name: 'End group call for everyone'}).click();
+    await owner.getByRole('button', {name: 'Leave or end group call'}).click();
+    await owner.getByRole('dialog', {name: 'Leave or end group call?'}).getByRole('button', {name: 'End for everyone'}).click();
+    await expect(owner.locator('dialog.grove-confirm').getByRole('button', {name: 'Cancel'})).toBeFocused();
+    await owner.locator('dialog.grove-confirm').locator('.confirm-action').click();
     await expect(member.locator('.group-call-terminal')).toContainText('Group call ended.', {timeout: 10_000});
     await expect(owner.getByText('Group call unavailable: user is already in a call')).toHaveCount(0);
     await owner.setViewportSize({width: 390, height: 844});
     await setTheme(owner, 'light');
-    await owner.evaluate(() => Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {configurable: true, value: async () => Promise.reject(new DOMException('denied', 'NotAllowedError'))}));
+    await owner.evaluate(() => {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {configurable: true, value: () =>
+        new Promise((_, reject) => {
+          window.addEventListener('deny-microphone', () => reject(new DOMException('denied', 'NotAllowedError')), {once: true});
+          document.documentElement.dataset['microphoneRequested'] = 'true';
+        })});
+    });
     await owner.getByRole('button', {name: 'Join or start group audio call'}).click();
+    await expect(owner.locator('html')).toHaveAttribute('data-microphone-requested', 'true');
+    await owner.setViewportSize({width: 1440, height: 900});
+    await owner.locator('app-workspace-navigation').getByRole('button', {name: 'Profile'}).click();
+    await owner.evaluate(() => window.dispatchEvent(new Event('deny-microphone')));
+    await expect(owner.locator('.conversation-rail .group-call-terminal')).toContainText('Microphone permission was denied.');
+    await expect(owner.locator('.conversation-rail .group-call-terminal')).toBeVisible();
+    await expect(owner.locator('.identity')).toBeVisible();
+    await owner.screenshot({path: testInfo.outputPath('profile-call-failure.png')});
+    await owner.locator('app-workspace-navigation').getByRole('button', {name: 'Chats'}).click();
+    await owner.setViewportSize({width: 390, height: 844});
     await expect(owner.locator('.group-call-terminal')).toContainText('Microphone permission was denied.', {timeout: 5_000});
     expect(await owner.evaluate(() => ({width: window.innerWidth, height: window.innerHeight}))).toEqual({width: 390, height: 844});
     const groupCallErrorNotice = owner.locator('.group-call-terminal');
@@ -10645,12 +11190,58 @@ test('formats selected messages and restores code after reload', async ({browser
     const input = sender.getByRole('textbox', {name: 'Message'});
     await input.fill('hello *literal*');
     await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.setSelectionRange(0, 5); });
+    await sender.getByRole('button', {name: 'Formatting'}).click();
     await sender.getByRole('button', {name: 'Bold selection'}).click();
     await input.press('Enter');
     const delivered = recipient.locator('.message-bubble').filter({hasText: 'hello *literal*'});
     await expect(delivered.locator('.message-bold')).toHaveText('hello');
+    for (const theme of ['light', 'dark'] as const) {
+      await sender.setViewportSize({width: 1440, height: 900});
+      await setTheme(sender, theme);
+      for (const width of [2560, 1440, 1024, 390]) {
+        await sender.setViewportSize({width, height: width === 390 ? 844 : 900});
+        const nav = sender.getByRole('navigation', {name: 'Workspace'});
+        if (width === 390) {
+          await expect(nav).toBeHidden();
+          await sender.locator('app-home').evaluate(el => el.style.setProperty('--workspace-safe-bottom', '34px'));
+          expect(await sender.locator('form.composer').evaluate(form => innerHeight - form.getBoundingClientRect().bottom))
+            .toBeGreaterThanOrEqual(46);
+        } else {
+          await expect(nav).toBeInViewport();
+          await sender.getByRole('button', {name: 'Mention someone'}).click();
+          await expect(sender.getByRole('option', {name: 'Format recipient'})).toBeVisible();
+          await sender.keyboard.press('Escape');
+          await expect(sender.locator('.mention-picker')).toBeHidden();
+        }
+        for (const lines of [1, 2, 3, 5]) {
+          await input.fill(Array(lines).fill('Draft').join('\n'));
+          await expect(input).toHaveCSS('height', `${20 + Math.min(3, lines) * 22}px`);
+          expect(await input.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(lines > 3);
+        }
+        await input.fill('');
+        await expect(input).toHaveCSS('height', '42px');
+        for (const name of ['Formatting', 'Open emoji picker']) {
+          await sender.getByRole('button', {name}).click();
+          const picker = sender.locator('.composer-picker');
+          await expect(picker).toHaveCount(1);
+          await expect(picker).toBeInViewport({ratio: 1});
+          expect(await picker.evaluate(el => {
+            const box = el.getBoundingClientRect();
+            const form = el.closest('form')!.getBoundingClientRect();
+            return box.bottom <= form.top && box.left >= form.left && box.right <= form.right &&
+              form.bottom <= innerHeight && document.documentElement.scrollWidth <= innerWidth;
+          })).toBe(true);
+          await sender.screenshot({path: testInfo.outputPath(`compact-${theme}-${width}-${name}.png`)});
+          await input.click();
+          await expect(picker).toHaveCount(0);
+        }
+        await sender.locator('app-home').evaluate(el => el.style.removeProperty('--workspace-safe-bottom'));
+      }
+    }
+    await sender.setViewportSize({width: 1440, height: 900});
     await input.fill('line one\nhttps://example.test');
     await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
+    await sender.getByRole('button', {name: 'Formatting'}).click();
     await sender.getByRole('button', {name: 'Code selection'}).click();
     await sender.getByRole('button', {name: 'Send message'}).click();
     const code = recipient.locator('.message-bubble').filter({hasText: 'line one'});
@@ -10741,6 +11332,7 @@ test('preserves formatted links and exact code copy across direct and group chat
       for (const value of [order.first, order.second]) {
         await input.fill(value);
         await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
+        await sender.getByRole('button', {name: 'Formatting', exact: true}).click();
         await sender.getByRole('button', {name: 'Bold selection'}).click();
         await input.press('Enter');
       }
@@ -10751,8 +11343,15 @@ test('preserves formatted links and exact code copy across direct and group chat
         await expect(bubble).not.toHaveClass(/message-pending/);
       }
       order = undefined;
+      // Keep the compact timeline scrollable even on the 1440px-tall viewport.
+      for (let index = 0; index < 6; index++) {
+        await input.fill(`Earlier ${chat} note ${index}`);
+        await input.press('Enter');
+      }
+      await expect(recipient.locator('.message-bubble').filter({hasText: `Earlier ${chat} note 5`})).toBeVisible();
       await input.fill('one\ntwo');
       await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
+      await sender.getByRole('button', {name: 'Formatting', exact: true}).click();
       await sender.getByRole('button', {name: 'Bold selection'}).focus();
       await sender.keyboard.press('Enter');
       await expect(sender.locator('.send-status')).toContainText('cannot span multiple lines');
@@ -10762,6 +11361,7 @@ test('preserves formatted links and exact code copy across direct and group chat
       const text = `${url} note 😀`;
       await input.fill(text);
       await input.evaluate((element: HTMLTextAreaElement) => { const start = element.value.indexOf('note'); element.focus(); element.setSelectionRange(start, start + 4); });
+      await sender.getByRole('button', {name: 'Formatting', exact: true}).click();
       await sender.getByRole('button', {name: 'Bold selection'}).focus();
       await sender.keyboard.press('Enter');
       await input.press('Enter');
@@ -10770,10 +11370,14 @@ test('preserves formatted links and exact code copy across direct and group chat
       await expect(link).toHaveAttribute('href', url);
       await expect(linkMessage.locator('.message-bold')).toHaveText('note');
       await expect(linkMessage.locator('.message-emoji')).toHaveText('😀');
+      const preview = recipient.locator('.person-option.selected small[data-preview]');
+      await expect(preview).toHaveAttribute('data-preview', text);
+      await expect(preview).toHaveAttribute('aria-label', text);
 
       const inlineText = `inline-${chat}\\`;
       await input.fill(inlineText);
       await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
+      await sender.getByRole('button', {name: 'Formatting', exact: true}).click();
       await sender.getByRole('button', {name: 'Code selection'}).click();
       await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.setSelectionRange(2, 2); });
       await sender.keyboard.insertText('`');
@@ -10785,6 +11389,7 @@ test('preserves formatted links and exact code copy across direct and group chat
       const blockText = `block-${chat}\nend\\`;
       await input.fill(blockText);
       await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
+      await sender.getByRole('button', {name: 'Formatting', exact: true}).click();
       await sender.getByRole('button', {name: 'Code selection'}).click();
       await expectProtectedDelimiters(`\`\`\`${blockText}\`\`\``);
       await sender.getByRole('button', {name: 'Send message'}).click();
@@ -10796,6 +11401,7 @@ test('preserves formatted links and exact code copy across direct and group chat
       for (const edit of inlineEdits) {
         await input.fill(edit.value);
         await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
+        await sender.getByRole('button', {name: 'Formatting', exact: true}).click();
         await sender.getByRole('button', {name: edit.name}).click();
         await expectProtectedDelimiters(`${edit.delimiter}${edit.value}${edit.delimiter}`);
         await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.setSelectionRange(3, 3); });
@@ -10806,6 +11412,7 @@ test('preserves formatted links and exact code copy across direct and group chat
       }
       await input.fill('a*b');
       await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
+      await sender.getByRole('button', {name: 'Formatting', exact: true}).click();
       await sender.getByRole('button', {name: 'Italic selection'}).click();
       await expect(input).toHaveValue('*a\\*b*');
       await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.setSelectionRange(2, 3); });
@@ -10825,6 +11432,7 @@ test('preserves formatted links and exact code copy across direct and group chat
       await expect(replacementMessage.locator('p')).toHaveText(replacement);
       await input.fill('ab');
       await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
+      await sender.getByRole('button', {name: 'Formatting', exact: true}).click();
       await sender.getByRole('button', {name: 'Italic selection'}).click();
       await expect(input).toHaveValue('*ab*');
       await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
@@ -10835,6 +11443,7 @@ test('preserves formatted links and exact code copy across direct and group chat
       await expect(sharedPrefix.locator('p')).toHaveText('*abc\nx');
       await input.fill('hello @For');
       await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
+      await sender.getByRole('button', {name: 'Formatting', exact: true}).click();
       await sender.getByRole('button', {name: 'Italic selection'}).click();
       await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.setSelectionRange(element.value.length - 1, element.value.length - 1); });
       await sender.keyboard.insertText('m');
@@ -10846,6 +11455,7 @@ test('preserves formatted links and exact code copy across direct and group chat
 
       await input.fill('hello @For');
       await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.select(); });
+      await sender.getByRole('button', {name: 'Formatting', exact: true}).click();
       await sender.getByRole('button', {name: 'Code selection'}).click();
       await input.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.setSelectionRange(element.value.length - 1, element.value.length - 1); });
       await sender.keyboard.insertText('m');
@@ -10898,6 +11508,15 @@ test('preserves formatted links and exact code copy across direct and group chat
           await recipient.keyboard.press('Shift+Tab');
           await expect(copy).toBeFocused();
           await expect(copy).toHaveCSS('outline-style', 'solid');
+          await expect.poll(() => copy.evaluate(node => {
+            const box = node.getBoundingClientRect();
+            const style = getComputedStyle(node);
+            const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+            const history = node.closest('.message-history')!.getBoundingClientRect();
+            const composer = document.querySelector('.composer')!.getBoundingClientRect();
+            return box.top - ring >= history.top && box.bottom + ring <= Math.min(history.bottom, composer.top)
+              && box.left - ring >= history.left && box.right + ring <= history.right;
+          })).toBe(true);
           const bounds = await block.evaluate(element => {
             const rect = element.getBoundingClientRect();
             return {left: rect.left, right: rect.right, width: document.documentElement.clientWidth, overflow: document.documentElement.scrollWidth};
@@ -11098,7 +11717,11 @@ test('offers chat-scoped @mentions and renders only selected mentions in direct 
     // Keep passing visual artifacts for each theme and requested viewport while
     // the live picker and message controls are visible.
     for (const theme of ['light', 'dark'] as const) {
+      await owner.locator('.chat-header h2').click();
+      await expect(picker).toBeHidden();
       await setTheme(owner, theme);
+      await composer.fill('@');
+      await composer.fill('@Bo');
       for (const viewport of [{width: 2560, height: 1440}, {width: 1440, height: 900}, {width: 1024, height: 900}, {width: 390, height: 844}]) {
         await owner.setViewportSize(viewport);
         await expect(picker).toBeVisible();
@@ -11365,10 +11988,10 @@ test('offers chat-scoped @mentions and renders only selected mentions in direct 
     await groupComposer.press('ArrowDown');
     await expect(groupPicker.getByRole('option').nth(1)).toHaveAttribute('aria-selected', 'true');
     await groupComposer.press('Escape');
-    await groupComposer.fill('@Ch');
-    await expect(groupPicker.getByRole('option')).toHaveText([users[2].name]);
     await owner.setViewportSize({width: 390, height: 844});
     await setTheme(owner, 'light');
+    await groupComposer.fill('@Ch');
+    await expect(groupPicker.getByRole('option')).toHaveText([users[2].name]);
     const groupPickerGeometry = await owner.evaluate(() => {
       const form = document.querySelector<HTMLElement>('.composer');
       const picker = form?.querySelector<HTMLElement>('.mention-picker');
@@ -11387,6 +12010,12 @@ test('offers chat-scoped @mentions and renders only selected mentions in direct 
     expect(groupPickerGeometry.documentWidth).toBeLessThanOrEqual(groupPickerGeometry.viewportWidth + 1);
     await owner.screenshot({path: testInfo.outputPath('mention-group-picker-light-390.png'), fullPage: false});
     await setTheme(owner, 'dark');
+    // The narrow keyboard shortcut does not click outside the picker.
+    await expect(groupPicker).toBeVisible();
+    await owner.locator('.chat-header h2').click();
+    await expect(groupPicker).toBeHidden();
+    await groupComposer.fill('@');
+    await groupComposer.fill('@Ch');
     await expect(groupPicker).toBeVisible();
     const darkGroupPickerLayout = await owner.evaluate(() => ({scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth}));
     expect(darkGroupPickerLayout.scrollWidth).toBeLessThanOrEqual(darkGroupPickerLayout.clientWidth + 1);
@@ -11395,12 +12024,12 @@ test('offers chat-scoped @mentions and renders only selected mentions in direct 
     await groupComposer.press('Enter');
     await expect(groupComposer).toHaveValue(`@${users[2].name} `);
 
-    await charlie.getByRole('button', {name: 'Account menu'}).click();
-    await charlie.getByRole('menuitem', {name: 'Profile'}).click();
+    await showAccount(charlie);
+    await charlie.getByRole('button', {name: 'Alerts', exact: true}).click();
     const charlieNotificationMode = charlie.getByRole('radio', {name: /Notifications and sounds/});
     await charlieNotificationMode.click();
     await expect(charlieNotificationMode).toHaveAttribute('aria-checked', 'true');
-    await charlie.getByRole('link', {name: 'Back to chats'}).click();
+    await charlie.getByRole('navigation', {name: 'Workspace'}).getByRole('button', {name: 'Chats'}).click();
     await expect(charlie.locator('.chat-presence')).toHaveText(/^\d+ members? online$/, {timeout: 10_000});
     await charlie.evaluate(() => Object.defineProperty(document, 'hasFocus', {configurable: true, value: () => false}));
 
@@ -11457,8 +12086,7 @@ test('offers chat-scoped @mentions and renders only selected mentions in direct 
 
     await bob.setViewportSize({width: 390, height: 844});
     await bob.getByRole('button', {name: 'Back to chats'}).click();
-    await bob.getByRole('button', {name: 'Account menu'}).click();
-  await bob.getByRole('menuitem', {name: 'Profile'}).click();
+    await visitProfileRoute(bob);
     await expect(bob.getByRole('heading', {name: 'Profile'})).toBeVisible();
     await groupComposer.fill('@Bob');
     await expect(groupPicker.getByRole('option')).toHaveText([users[1].name]);

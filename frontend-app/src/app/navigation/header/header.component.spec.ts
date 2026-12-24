@@ -2,6 +2,7 @@ import {ComponentFixture, TestBed} from '@angular/core/testing';
 import {OverlayContainer} from '@angular/cdk/overlay';
 
 import {HeaderComponent} from './header.component';
+import {AccountActions} from '../account-actions.service';
 import {Profile} from '../../auth/profile.model';
 import {AppModule} from '../../app.module';
 import {AuthService} from '../../auth/auth.service';
@@ -28,6 +29,15 @@ describe('HeaderComponent', () => {
         component = fixture.componentInstance;
     });
 
+    it.each(['/home#calls', '/profile?tab=Account', '/admin'])('keeps logout recovery and scopes the toolbar on %s', route => {
+        vi.spyOn(TestBed.inject(Router), 'url', 'get').mockReturnValue(route);
+        component.logoutError = true;
+        fixture.detectChanges();
+        expect(!!fixture.nativeElement.querySelector('.topbar')).toBe(route === '/admin');
+        expect(fixture.nativeElement.querySelector('.header-logout-notice').textContent).toContain('Sign out could not be completed.');
+        expect(fixture.nativeElement.querySelector('.header-logout-notice button')).toBeNull();
+    });
+
     it('drops previous profiles on account change and ignores late responses after logout', () => {
         const auth = TestBed.inject(AuthService);
         const token = {access_token: 'a', token_type: 'Bearer', expires_in: 60};
@@ -48,6 +58,23 @@ describe('HeaderComponent', () => {
         second.next(profile);
         expect(component.profile).toBeUndefined();
         expect(first.observed || second.observed).toBe(false);
+    });
+
+    it('leaves the workspace when another tab ends the session without starting a second logout', () => {
+        const router = TestBed.inject(Router);
+        vi.spyOn(router, 'url', 'get').mockReturnValue('/home');
+        const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+        const auth = TestBed.inject(AuthService);
+        vi.spyOn(auth, 'profile').mockReturnValue(EMPTY);
+        const logout = vi.spyOn(auth, 'logout');
+        fixture.detectChanges();
+        auth.token.next({access_token: 'a', token_type: 'Bearer', expires_in: 60});
+        auth.token.next({access_token: 'b', token_type: 'Bearer', expires_in: 60});
+        expect(navigate).not.toHaveBeenCalled();
+        auth.token.next(null);
+        auth.token.next(null);
+        expect(navigate).toHaveBeenCalledExactlyOnceWith(['login']);
+        expect(logout).not.toHaveBeenCalled();
     });
 
     it('should create', () => {
@@ -81,6 +108,24 @@ describe('HeaderComponent', () => {
         revoke.complete();
         await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith(['login']));
         expect(unsubscribe).toHaveBeenCalledOnce();
+    });
+
+    it('requires a new Profile request to retry a failed sign-out without a workspace toolbar', () => {
+        vi.spyOn(TestBed.inject(Router), 'url', 'get').mockReturnValue('/home');
+        const logout = vi.spyOn(TestBed.inject(AuthService), 'logout')
+            .mockReturnValueOnce(throwError(() => new Error('offline')))
+            .mockReturnValueOnce(EMPTY);
+        fixture.detectChanges();
+        TestBed.inject(AccountActions).requestSignOut();
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('.topbar')).toBeNull();
+        expect(fixture.nativeElement.querySelector('.header-logout-notice').textContent).toContain('Sign out could not be completed.');
+        expect(fixture.nativeElement.querySelector('.header-logout-notice button')).toBeNull();
+        expect(logout).toHaveBeenCalledOnce();
+        TestBed.inject(AccountActions).requestSignOut();
+        fixture.detectChanges();
+        expect(logout).toHaveBeenCalledTimes(2);
+        expect(fixture.nativeElement.querySelector('.header-logout-notice')).toBeNull();
     });
 
     it('reports an uncleared cookie without offering a revoked-bearer retry', () => {

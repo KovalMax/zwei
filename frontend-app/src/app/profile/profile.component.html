@@ -1,21 +1,50 @@
+@if (!embedded && backRoute === '/home') {
+    <app-workspace-navigation section="me" (navigate)="navigateWorkspace($event)"></app-workspace-navigation>
+}
 <main class="profile-page" aria-labelledby="profile-title" [zweiSwipeBack]="true" (swipeBack)="embedded ? back.emit() : backLink.click()" [zweiPullToRefresh]="true" [pullToRefreshBusy]="refreshing || alertSaving || mediaSaving || pushSaving" (pullToRefresh)="refreshProfile()">
     <section class="profile-card">
         <div class="profile-navigation">
-            <a #backLink class="back-link" [hidden]="embedded" [routerLink]="backRoute"><zwei-icon name="arrow_back"></zwei-icon>{{ backLabel }}</a>
-            <button type="button" class="profile-refresh" *ngIf="embedded" (click)="back.emit()">Back to chats</button>
-            <button type="button" class="profile-refresh" [disabled]="refreshing || alertSaving || mediaSaving || pushSaving" (click)="refreshProfile()">{{ refreshing ? 'Refreshing…' : 'Refresh profile' }}</button>
+            <a #backLink class="back-link" [hidden]="embedded" [routerLink]="backRoute" [attr.aria-label]="backLabel" [title]="backLabel"><zwei-icon name="arrow_back"></zwei-icon></a>
+            @if (embedded) {
+                <button type="button" aria-label="Back to chats" (click)="back.emit()"><zwei-icon name="arrow_back"></zwei-icon></button>
+            }
+            <h1 id="profile-title">Profile &amp; settings</h1>
+            <button type="button" class="profile-refresh" aria-label="Refresh profile" [attr.aria-busy]="refreshing" [disabled]="refreshing || alertSaving || mediaSaving || pushSaving" (click)="refreshProfile()"><zwei-icon name="sync"></zwei-icon></button>
         </div>
         <app-notice *ngIf="refreshError" kind="error" message="Could not refresh your profile. Your current settings are unchanged." actionLabel="Retry" (action)="refreshProfile()"></app-notice>
-        <img class="profile-mark" src="assets/zwei-app-icon.svg" alt="">
-        <span class="eyebrow">Your account</span>
-        <h1 id="profile-title">Profile</h1>
+        @if (profile) {
+            <div class="identity">
+                <app-avatar aria-hidden="true" [id]="profile?.id" [initials]="profile?.display_name?.slice(0, 2) || 'ME'"></app-avatar>
+                <div>
+                    <strong>{{ profile.display_name }}</strong>
+                    <small>{{ profile.email }}</small>
+                    @if (settings?.account(); as account) {
+                        @if (account.bio) { <p>{{ account.bio }}</p> }
+                        <button class="availability" type="button" aria-haspopup="dialog" aria-label="Edit availability" (click)="editIdentity(true)">
+                            <span aria-hidden="true">⊙</span> {{ settings?.availability }}
+                            @if (settings?.current() === 'dnd' && account.dnd_until) {
+                                <time [attr.datetime]="account.dnd_until">until {{ account.dnd_until | date:'MMM d, HH:mm' }}</time>
+                            }
+                        </button>
+                    }
+                </div>
+                <button *ngIf="backRoute === '/home'" type="button" class="edit-identity" aria-label="Edit profile" [disabled]="!settings?.account()" (click)="editIdentity()">
+                    <zwei-icon name="pencil"></zwei-icon>
+                </button>
+            </div>
+            <div class="profile-tabs workspace-tabs" role="group" aria-label="Profile settings">
+                @for (label of tabs; track label) {
+                    <button *ngIf="label !== 'Calls' || backRoute === '/home'" type="button" [attr.aria-pressed]="tab === label" (click)="tab = label">{{ label }}</button>
+                }
+            </div>
+        }
         <div class="profile-loading" *ngIf="!profile && !error" role="status"><app-loading-spinner></app-loading-spinner> Loading profile…</div>
         <app-notice *ngIf="error" kind="error" message="We could not load your profile. Refresh and try again." actionLabel="Refresh profile" (action)="refreshProfile()"></app-notice>
-        <dl *ngIf="profile as loadedProfile" class="profile-details">
-            <div><dt>Display name</dt><dd>{{ loadedProfile.display_name }}</dd></div>
-            <div><dt>Email address</dt><dd>{{ loadedProfile.email }}</dd></div>
+        <app-browser-settings *ngIf="profile && backRoute === '/home'" [userID]="profile.id" [active]="active" [tab]="tab" (saved)="identitySaved($event)"></app-browser-settings>
+        <dl *ngIf="profile as loadedProfile" class="profile-details" [hidden]="tab !== 'Account'">
             <div><dt>Message retention</dt><dd>{{ loadedProfile.retention_period }}</dd></div>
         </dl>
+        @if (tab === 'Alerts') {
         <section *ngIf="profile" class="alert-settings" aria-labelledby="alert-settings-title">
             <h2 id="alert-settings-title">Alerts</h2>
             <p>Choose your account-wide alert preference. Browser permission and sound unlock apply only to this browser.</p>
@@ -40,16 +69,42 @@
             <p *ngIf="pushSaving" role="status">Updating this browser…</p>
             <app-notice *ngIf="pushError" kind="error" [message]="pushError"></app-notice>
         </section>
-        <section *ngIf="profile" class="alert-settings" aria-labelledby="media-settings-title">
+        }
+        <section *ngIf="profile && tab === 'Account'" class="alert-settings" aria-labelledby="media-settings-title">
             <h2 id="media-settings-title">Inline media</h2>
             <div class="media-disclosure-row">
                 <p>Choose whether approved GIPHY media loads automatically in messages.</p>
-                <button class="media-info-button" type="button" aria-label="GIPHY loading privacy details" matTooltip="When enabled, approved GIPHY images and GIFs in messages load automatically. Your browser contacts GIPHY, which may receive your IP address and request timing. Share-page links still require you to open GIPHY." matTooltipClass="profile-media-disclosure-tooltip" matTooltipPosition="above"><span aria-hidden="true">i</span></button>
+                <button class="media-info-button" type="button" aria-label="GIPHY loading privacy details"
+                        #privacy="matTooltip" aria-haspopup="dialog" (click)="privacy.hide(0); disclosure.showModal()" (keydown.escape)="privacy.hide(0)"
+                        matTooltip="When enabled, approved GIPHY images and GIFs in messages load automatically. Your browser contacts GIPHY, which may receive your IP address and request timing. Share-page links still require you to open GIPHY." matTooltipClass="profile-media-disclosure-tooltip" matTooltipPosition="above"><span aria-hidden="true">i</span></button>
             </div>
+                <dialog #disclosure class="confirm-sign-out" aria-labelledby="privacy-title"
+                        (keydown.escape)="$event.preventDefault(); $event.stopPropagation(); disclosure.close()">
+                    <h2 id="privacy-title">GIPHY loading privacy</h2>
+                    <p>{{ privacy.message }}</p>
+                    <button autofocus type="button" (click)="disclosure.close()">Close</button>
+                </dialog>
             <label class="media-preference"><input type="checkbox" [checked]="profile.auto_load_approved_media" [disabled]="refreshing || mediaSaving" (change)="setMediaAutoLoad(readChecked($event))"> Automatically load approved GIPHY images and GIFs</label>
             <p *ngIf="mediaSaving" role="status">Saving media preference…</p>
             <app-notice *ngIf="mediaSaveError" kind="error" message="Could not save this preference. Your previous setting was restored."></app-notice>
         </section>
-        <app-browser-settings *ngIf="profile && backRoute === '/home'" [userID]="profile.id" (saved)="identitySaved($event)"></app-browser-settings>
+        @if ((!profile || tab === 'Account') && backRoute === '/home') {
+            @if (pwa) {
+                <div class="profile-app-actions">
+                    @if (pwa.canInstall) { <button type="button" (click)="install()">Install Zwei</button> }
+                    <button type="button" (click)="pwa.refreshApp()">{{ pwa.updateAvailable ? 'Update available — Reload' : 'Refresh app' }}</button>
+                </div>
+            }
+            <button #logoutTrigger type="button" class="profile-sign-out" aria-haspopup="dialog" (click)="signOut.showModal()">Sign out all sessions</button>
+            <dialog #signOut class="confirm-sign-out" aria-labelledby="logout-heading" aria-describedby="logout-scope" (close)="logoutTrigger.focus()"
+                    (keydown.escape)="$event.preventDefault(); $event.stopPropagation(); signOut.close(); logoutTrigger.focus()">
+                <h2 id="logout-heading">Sign out all sessions?</h2>
+                <p id="logout-scope">You’ll be signed out of Zwei on this browser and all other devices. Any active call will disconnect.</p>
+                <footer>
+                    <button autofocus type="button" (click)="signOut.close()">Cancel</button>
+                    <button type="button" (click)="signOut.close(); actions?.requestSignOut()">Sign out all sessions</button>
+                </footer>
+            </dialog>
+        }
     </section>
 </main>
