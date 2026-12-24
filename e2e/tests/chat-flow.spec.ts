@@ -8530,19 +8530,27 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
       expect(await ownerMemberRow.locator('.member-action-button').evaluateAll(buttons => buttons.every(button => (button as HTMLButtonElement).disabled))).toBe(true);
       const loadingStatus = owner.locator('.group-settings-loading');
       await expect(loadingStatus).toHaveText('Saving group settings…');
-      await setTheme(owner, 'light');
-      await openGroupSettings(owner);
+      // Keep the pending settings panel open while changing its theme.
+      const settings = owner.getByRole('region', {name: 'Group settings'});
+      const switchSettingsTheme = async (theme: 'light' | 'dark') => {
+        const html = owner.locator('html');
+        if (!(await html.evaluate((el, name) => el.classList.contains(`${name}-theme`), theme))) {
+          await owner.keyboard.press('Alt+Shift+t');
+        }
+        await expect(html).toHaveClass(new RegExp(`\\b${theme}-theme\\b`));
+        await expect(settings).toBeVisible();
+        await expect(owner.locator('.group-settings-panel')).toHaveAttribute('aria-busy', 'true');
+      };
+      await switchSettingsTheme('light');
       const lightLoadingContrast = await measureRenderedTextContrast(loadingStatus);
       expect(lightLoadingContrast.ratio, `light loading status contrast: ${JSON.stringify(lightLoadingContrast)}`).toBeGreaterThanOrEqual(4.5);
       await owner.setViewportSize({width: 1440, height: 900});
       await owner.screenshot({path: testInfo.outputPath('group-member-actions-loading-disabled-light-1440.png'), fullPage: false});
-      await setTheme(owner, 'dark');
-      await openGroupSettings(owner);
+      await switchSettingsTheme('dark');
       const darkLoadingContrast = await measureRenderedTextContrast(loadingStatus);
       expect(darkLoadingContrast.ratio, `dark loading status contrast: ${JSON.stringify(darkLoadingContrast)}`).toBeGreaterThanOrEqual(4.5);
       await owner.screenshot({path: testInfo.outputPath('group-member-actions-loading-disabled-dark-1440.png'), fullPage: false});
-      await setTheme(owner, 'light');
-      await openGroupSettings(owner);
+      await switchSettingsTheme('light');
       await owner.setViewportSize({width: 2560, height: 1440});
     } finally {
       releaseRoleMutation();
