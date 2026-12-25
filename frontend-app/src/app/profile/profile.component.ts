@@ -1,4 +1,5 @@
-import {ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Inject, Input, OnInit, Optional, Output, signal, ViewChild} from '@angular/core';
+import {ChangeDetectionStrategy, ChangeDetectorRef, Component, DestroyRef, EventEmitter, inject, Inject, Input, OnInit, Optional, Output, signal, ViewChild} from '@angular/core';
+import {takeUntilDestroyed} from '@angular/core/rxjs-interop';
 import {CommonModule} from '@angular/common';
 import {Router, RouterLink} from '@angular/router';
 import {WorkspaceNavigationComponent, WorkspaceSection} from '../home/workspace-navigation.component';
@@ -9,7 +10,7 @@ import {AuthService} from '../auth/auth.service';
 import {Profile} from '../auth/profile.model';
 import {HostService} from '../auth/host.service';
 import {AlertMode, BrowserNotificationService} from '../notifications/notification.service';
-import {firstValueFrom} from 'rxjs';
+import {firstValueFrom, timer} from 'rxjs';
 import {PushEnrollmentService} from '../pwa/push-enrollment.service';
 import {BrowserSettingsComponent} from './browser-settings.component';
 import {AvatarComponent} from '../shared/avatar.component';
@@ -45,6 +46,8 @@ export class ProfileComponent implements OnInit {
     }
     public error = false;
     public refreshing = false;
+    public readonly refreshCue = signal(false);
+    private readonly destroyRef = inject(DestroyRef);
     public refreshError = false;
     public mediaSaving = false;
     public mediaSaveError = false;
@@ -166,8 +169,12 @@ export class ProfileComponent implements OnInit {
         return event.target instanceof HTMLInputElement && event.target.checked;
     }
 
-    public refreshProfile(): void {
-        if (this.refreshing || this.alertSaving || this.mediaSaving || this.pushSaving) return;
+    public refreshProfile(showCue = false): void {
+        if (this.refreshing || this.refreshCue() || this.alertSaving || this.mediaSaving || this.pushSaving) return;
+        if (showCue) {
+            this.refreshCue.set(true);
+            timer(550).pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => this.refreshCue.set(false));
+        }
         this.refreshing = true;
         this.refreshError = false;
         this.authService.profile().subscribe({
