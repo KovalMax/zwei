@@ -588,11 +588,13 @@
                         }
                         @if (actionable) {
                             <button class="copy-message" type="button" aria-label="Copy message" title="Copy message" (click)="canActOnMessage(message) && copyCode(message.body, 'Message')"><zwei-icon name="content_copy"></zwei-icon></button>
-                            <button class="message-more" type="button" aria-label="Message actions" aria-haspopup="dialog" (click)="actions.open()">•••</button>
                         }
                         </div>
                     </div>
                     <ng-container *ngTemplateOutlet="metadata"></ng-container>
+                    @if (actionable) {
+                        <button class="message-more" type="button" aria-label="Message actions" aria-haspopup="dialog" (click)="actions.open()">•••</button>
+                    }
                     </div>
                     @if (actionable && actions.opened()) {
                         <dialog zweiActionSheet class="receipt-dialog" [manageable]="manageable" (dismissed)="actions.close()"

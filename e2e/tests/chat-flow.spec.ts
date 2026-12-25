@@ -6979,6 +6979,16 @@ test('contextual message actions preserve selection, edge navigation and swipe r
     const sent = author.locator('.message-own:not(.message-pending)').filter({hasText: text});
     const received = peer.locator('.message-bubble').filter({hasText: text});
     await expect(received).toBeVisible();
+    await peer.getByRole('button', {name: 'Back to chats'}).click();
+    const rowActions = peer.getByRole('button', {name: 'Actions for Actions Author'});
+    await expect(rowActions).toBeVisible();
+    expect(await rowActions.evaluate(button => {
+      const action = button.getBoundingClientRect();
+      const date = button.closest('.conversation-row')!.querySelector('.conversation-time')!.getBoundingClientRect();
+      return date.width > 0 && date.right <= action.left + 2 &&
+        Math.abs((action.top + action.bottom - date.top - date.bottom) / 2) <= 3;
+    })).toBe(true);
+    await peer.getByRole('button', {name: 'Actions Author', exact: true}).click();
     const reply = sent.getByRole('button', {name: 'Reply to message'});
     await author.mouse.move(1, 1);
     await expect(reply).toHaveCSS('opacity', '0');
@@ -7000,6 +7010,11 @@ test('contextual message actions preserve selection, edge navigation and swipe r
           await expect(more).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
           await expect(more).toHaveCSS('font-size', '11px');
           await expect(more).toHaveCSS('height', '44px');
+          expect(await more.evaluate(button => {
+            const action = button.getBoundingClientRect();
+            const time = button.closest('.message-line')!.querySelector('time')!.getBoundingClientRect();
+            return action.left >= time.right && Math.abs((action.top + action.bottom - time.top - time.bottom) / 2) <= 2;
+          })).toBe(true);
           await more.click();
         }
         const sheet = dialog(page);
@@ -7293,7 +7308,9 @@ test('pull refresh reloads the active Home view and Profile without reloading or
     await visitProfileRoute(alice);
     await expect(alice.getByRole('heading', {name: 'Profile'})).toBeVisible();
     const profileRequest = alice.waitForRequest(request => request.method() === 'GET' && request.url().includes('/api/auth/me'));
-    await alice.getByRole('button', {name: 'Refresh profile'}).click();
+    const profileRefresh = alice.getByRole('button', {name: 'Refresh profile'});
+    await profileRefresh.click();
+    await expect(profileRefresh.locator('zwei-icon')).toHaveCSS('animation-duration', '0.5s');
     await profileRequest;
     expect(alice.url()).toContain('/profile');
     for (const theme of ['light', 'dark'] as const) {

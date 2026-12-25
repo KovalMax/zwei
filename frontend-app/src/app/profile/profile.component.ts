@@ -1,4 +1,4 @@
-import {ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Inject, Input, OnInit, Optional, Output, signal, ViewChild} from '@angular/core';
+import {ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Inject, Input, OnDestroy, OnInit, Optional, Output, signal, ViewChild} from '@angular/core';
 import {CommonModule} from '@angular/common';
 import {Router, RouterLink} from '@angular/router';
 import {WorkspaceNavigationComponent, WorkspaceSection} from '../home/workspace-navigation.component';
@@ -9,7 +9,7 @@ import {AuthService} from '../auth/auth.service';
 import {Profile} from '../auth/profile.model';
 import {HostService} from '../auth/host.service';
 import {AlertMode, BrowserNotificationService} from '../notifications/notification.service';
-import {firstValueFrom} from 'rxjs';
+import {firstValueFrom, Subscription, timer} from 'rxjs';
 import {PushEnrollmentService} from '../pwa/push-enrollment.service';
 import {BrowserSettingsComponent} from './browser-settings.component';
 import {AvatarComponent} from '../shared/avatar.component';
@@ -23,7 +23,7 @@ import {AccountActions} from '../navigation/account-actions.service';
     templateUrl: './profile.component.html',
     styleUrls: ['./profile.component.css']
 })
-export class ProfileComponent implements OnInit {
+export class ProfileComponent implements OnInit, OnDestroy {
     private readonly browserSettings = signal<BrowserSettingsComponent | undefined>(undefined);
     @ViewChild(BrowserSettingsComponent)
     protected set settings(value: BrowserSettingsComponent | undefined) { this.browserSettings.set(value); }
@@ -45,6 +45,8 @@ export class ProfileComponent implements OnInit {
     }
     public error = false;
     public refreshing = false;
+    public readonly refreshCue = signal(false);
+    private refreshCueTimer?: Subscription;
     public refreshError = false;
     public mediaSaving = false;
     public mediaSaveError = false;
@@ -166,8 +168,12 @@ export class ProfileComponent implements OnInit {
         return event.target instanceof HTMLInputElement && event.target.checked;
     }
 
-    public refreshProfile(): void {
-        if (this.refreshing || this.alertSaving || this.mediaSaving || this.pushSaving) return;
+    public refreshProfile(showCue = false): void {
+        if (this.refreshing || this.refreshCue() || this.alertSaving || this.mediaSaving || this.pushSaving) return;
+        if (showCue) {
+            this.refreshCue.set(true);
+            this.refreshCueTimer = timer(550).subscribe(() => this.refreshCue.set(false));
+        }
         this.refreshing = true;
         this.refreshError = false;
         this.authService.profile().subscribe({
@@ -192,5 +198,9 @@ export class ProfileComponent implements OnInit {
     public ngOnInit(): void {
         this.refreshProfile();
         void this.push?.reconcile().finally(() => this.changeDetector.markForCheck());
+    }
+
+    public ngOnDestroy(): void {
+        this.refreshCueTimer?.unsubscribe();
     }
 }
