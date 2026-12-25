@@ -613,7 +613,7 @@ for (const proof of ['live', 'expired'] as const) {
       for (const sibling of siblings) {
         const [refresh] = await Promise.all([waitForPost(sibling, `${auth}/api/auth/v3/refresh`), sibling.reload()]);
         expect(refresh.status()).toBe(200);
-        await expect(sibling.getByRole('button', {name: 'Account menu'})).toBeVisible();
+        await expect(workspaceProfile(sibling)).toBeVisible();
       }
       expect(await fixtureState()).toEqual({active: siblings.length, attached: siblings.length});
       expect(posts).toEqual([
