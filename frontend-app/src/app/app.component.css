@@ -6,6 +6,9 @@
 }
 
 .app-shell { background: var(--zwei-canvas); }
+@media (display-mode: standalone) {
+    .app-shell { box-sizing: border-box; padding-top: env(safe-area-inset-top, 0px); }
+}
 .app-content { flex: 1; min-height: 0; overflow: hidden; }
 .offline-banner { flex: 0 0 auto; margin: 0 24px; }
 

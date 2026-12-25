@@ -540,8 +540,10 @@
             <app-notice *ngIf="historyLoadError" kind="error" message="Could not load messages. Try again." actionLabel="Retry" (action)="retrySelectedHistoryLoad()"></app-notice>
             @if (changes?.failed()) { <app-notice kind="error" message="Message updates may be delayed." actionLabel="Retry" (action)="changes?.refresh()"></app-notice> }
             <app-notice *ngIf="historyPullError" kind="error" message="Could not refresh messages. Your current history is unchanged." actionLabel="Retry" (action)="refreshSelectedHistory()"></app-notice>
-            <button class="load-older" *ngIf="historyCursor" mat-stroked-button (click)="loadOlderMessages()" [disabled]="isHistoryLoading">
-                <zwei-icon *ngIf="isHistoryLoading" name="hourglass_top"></zwei-icon>{{ isHistoryLoading ? 'Loading…' : 'Load older messages' }}
+            <p *ngIf="olderHistoryError && historyCursor" class="older-history-error" role="status">Could not load older messages.</p>
+            <button class="load-older" *ngIf="historyCursor" type="button" (click)="loadOlderMessages()" [disabled]="isHistoryLoading">
+                @if (isHistoryLoading) { <zwei-icon name="hourglass_top"></zwei-icon> } @else { <zwei-icon class="older-history-chevron" name="expand_more"></zwei-icon> }
+                {{ isHistoryLoading ? 'Loading…' : olderHistoryError ? 'Retry older messages' : 'Load older messages' }}
             </button>
             <p class="history-loading-state" *ngIf="isHistoryLoading && !messages.length && !historyPullRefreshing" role="status" aria-live="polite"><app-loading-spinner aria-hidden="true"></app-loading-spinner>Loading messages…</p>
             @if (callHistory?.thread; as thread) {
