@@ -46,16 +46,6 @@ app-home .workspace .chat-panel .chat-header button.call-button.video-entry { ma
         opacity: 0;
     }
 }
-@media (hover: none) and (pointer: coarse) {
-    app-home .message-list .message-tools { order: 0; background: transparent; }
-    app-home .message-list .message-bubble .message-tools .message-more {
-        padding: 0; font-size: 11px; letter-spacing: 1px; color: var(--chat-muted);
-        background: transparent;
-    }
-    app-home .message-list .message-bubble .message-tools .message-more:is(:active, :focus-visible) {
-        color: var(--chat-text-strong); background: var(--zwei-brand-surface);
-    }
-}
 app-home .workspace .message-history .message-list .message-bubble:not(.message-system) {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -116,14 +106,35 @@ app-home .message-list .sender-picture {
 }
 app-home .message-list .message-tools {
     display: flex; align-items: center; flex: none; order: -1;
-    border-radius: 22px; background: var(--grove-panel);
+    background: transparent;
 }
+app-home .message-history .load-older {
+    display: inline-flex; align-items: center; gap: 6px; min-height: 44px;
+    margin-bottom: 8px; padding: 0 12px; border: 0; border-radius: 22px;
+    background: transparent; color: var(--chat-text-strong); font: 600 13px var(--zwei-font);
+    cursor: pointer;
+}
+app-home .message-history .load-older zwei-icon { width: 16px; height: 16px; flex-basis: 16px; }
+app-home .message-history .older-history-chevron { transform: rotate(180deg); }
+app-home .message-history .load-older:enabled:is(:hover, :active) { background: var(--zwei-brand-surface); }
+app-home .message-history .load-older:disabled { opacity: .7; cursor: default; }
+app-home .older-history-error { margin: 0; text-align: center; color: var(--chat-text-strong); font-size: 13px; }
 app-home .message-list .message-bubble .message-tools button {
     position: static; width: 44px; height: 44px; margin: 0; box-sizing: border-box; border-radius: 50%;
     background: transparent; border: 0; color: var(--zwei-brand-text);
 }
 app-home .message-list .message-bubble .message-tools button:is(:hover,:focus-visible) {
     background: var(--zwei-brand-surface);
+}
+@media (hover: none) and (pointer: coarse) {
+    app-home .message-list .message-tools { order: 0; }
+    app-home .message-list .message-bubble .message-tools .message-more {
+        padding: 0; font-size: 11px; letter-spacing: 0; color: var(--chat-muted);
+        background: transparent;
+    }
+    app-home .message-list .message-bubble .message-tools .message-more:is(:active, :focus-visible) {
+        color: var(--chat-text-strong); background: var(--zwei-brand-surface);
+    }
 }
 app-home .message-tools button, app-home .copy-code { scroll-margin-block: 12px; }
 app-home .message-tools button:focus-visible, app-home .copy-code:focus-visible { outline: 2px solid var(--zwei-focus); outline-offset: 2px; }

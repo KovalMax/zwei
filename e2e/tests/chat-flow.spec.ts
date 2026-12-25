@@ -7765,16 +7765,9 @@ test('keeps load older messages readable in both themes and responsive layouts',
         const geometry = await loadOlder.evaluate(button => {
           const bounds = button.getBoundingClientRect();
           const history = button.closest<HTMLElement>('.message-history');
-          const accentProbe = document.createElement('span');
-          accentProbe.style.borderTopColor = getComputedStyle(button).getPropertyValue('--chat-accent').trim();
-          document.body.append(accentProbe);
-          const accentColor = getComputedStyle(accentProbe).borderTopColor;
-          accentProbe.remove();
           return {
             left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom,
             color: getComputedStyle(button.querySelector('.mdc-button__label') || button).color,
-            borderColor: getComputedStyle(button).borderTopColor,
-            accentColor,
             history: history?.getBoundingClientRect().toJSON(),
             documentWidth: document.documentElement.scrollWidth, viewportWidth: document.documentElement.clientWidth,
             historyScrollWidth: history?.scrollWidth, historyClientWidth: history?.clientWidth,
@@ -7785,9 +7778,10 @@ test('keeps load older messages readable in both themes and responsive layouts',
         expect(geometry.left).toBeGreaterThanOrEqual((geometry.history?.left ?? 0) - 1);
         expect(geometry.right).toBeLessThanOrEqual((geometry.history?.right ?? 0) + 1);
         await alice.mouse.move(0, 0);
-        await expect(loadOlder).not.toHaveCSS('border-top-color', geometry.accentColor);
+        await expect(loadOlder).toHaveCSS('border-top-width', '0px');
+        await expect(loadOlder).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
         await loadOlder.hover();
-        await expect(loadOlder, `${theme}/${viewport.width}px load-older hover border`).toHaveCSS('border-top-color', geometry.accentColor);
+        await expect(loadOlder).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
         await loadOlder.focus();
         await alice.keyboard.press('Tab');
         await alice.keyboard.press('Shift+Tab');
@@ -7799,6 +7793,12 @@ test('keeps load older messages readable in both themes and responsive layouts',
       }
     }
     await alice.setViewportSize({width: 390, height: 844});
+    const olderURL = '**/api/chat/conversations/*/messages?before=*';
+    await alice.route(olderURL, route => route.fulfill({status: 503}));
+    await loadOlder.click();
+    await expect(alice.getByText('Could not load older messages.', {exact: true})).toBeVisible();
+    await expect(alice.getByText('Older message 22', {exact: true})).toBeVisible();
+    await alice.unroute(olderURL);
     let releaseResponse: (() => void) | undefined;
     let acknowledgeIntercept: (() => void) | undefined;
     const intercepted = new Promise<void>(resolve => { acknowledgeIntercept = resolve; });
@@ -7813,7 +7813,7 @@ test('keeps load older messages readable in both themes and responsive layouts',
       await route.continue();
     };
     await alice.route('**/api/chat/conversations/*/messages?**', historyRoute);
-    const clickRequest = loadOlder.click();
+    const clickRequest = alice.getByRole('button', {name: 'Retry older messages'}).click();
     await intercepted;
     const loadingButton = alice.getByRole('button', {name: 'Loading…'});
     await expect(loadingButton).toBeDisabled();

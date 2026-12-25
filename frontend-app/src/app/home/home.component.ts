@@ -179,6 +179,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     public historyCursor?: string;
     public isHistoryLoading = false;
     public historyLoadError = false;
+    public olderHistoryError = false;
     public historyPullRefreshing = false;
     public historyPullError = false;
     public pullRefreshing = false;
@@ -3551,6 +3552,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         }
         const pendingPush = pushPagination ?? (this.pendingPushMessageID ? {messageID: this.pendingPushMessageID, generation: this.pushIntentGeneration, requestedCursors: new Set<string>()} : undefined);
         if (before && pendingPush) pendingPush.requestedCursors.add(before);
+        this.olderHistoryError = false;
         this.isHistoryLoading = true;
         this.socketSubscriptions.add(this.conversationService.history(conversationID, before).pipe(finalize(() => {
             if (recoveryFallback) this.releaseOutgoingHistoryWait(historyLoadID);
@@ -3619,6 +3621,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                 if (!this.isCurrentHistoryLoad(historyLoadID, conversationID)) return;
                 if (this.historyPullRefreshing) this.historyPullError = true;
                 else if (!before) this.historyLoadError = true;
+                else if (!pendingPush) this.olderHistoryError = true;
                 this.historyPullRefreshing = false;
                 if (this.preserveHistoryScroll?.conversationID === conversationID) this.preserveHistoryScroll = undefined;
                 if (pendingPush && pendingPush.generation === this.pushIntentGeneration && this.pendingPushMessageID === pendingPush.messageID) {
@@ -3896,6 +3899,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     private resetTimeline(unread: number): void {
+        this.olderHistoryError = false;
         this.openingUnread = unread;
         this.openingSequence = undefined;
         this.awayFromLatest = false;
