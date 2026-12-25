@@ -85,7 +85,7 @@
                 <button type="button" class="thread-more" [attr.aria-label]="section === 'calls' ? 'Close Calls' : 'Close People'" (click)="changeSection('chats')">×</button>
             }
             <button *ngIf="section === 'chats' && !searchQuery.trim()" class="pull-refresh-control" type="button"
-                [disabled]="pullRefreshing || groupSnapshotLoading" [attr.aria-busy]="pullRefreshing" (click)="refreshChats()" [attr.aria-label]="pullRefreshing ? 'Refreshing chats…' : 'Refresh chats'"
+                [disabled]="pullRefreshing || refreshCue || groupSnapshotLoading" [class.refresh-cue]="refreshCue" [attr.aria-busy]="pullRefreshing || refreshCue" (click)="refreshChats()" [attr.aria-label]="pullRefreshing || refreshCue ? 'Refreshing chats…' : 'Refresh chats'"
                 matTooltip="Refresh chats" matTooltipPosition="below" matTooltipShowDelay="300">
                 <zwei-icon name="sync"></zwei-icon>
             </button>
@@ -337,6 +337,7 @@
                                     (click)="more.close(); organization.toggle('pins', chat.id)"><zwei-icon name="pin"></zwei-icon>{{ organization.pins().has(chat.id) ? 'Unpin chat' : 'Pin chat' }}</button>
                         }
                         <button type="button" [disabled]="archiveActionsPending.has(chat.id)" (click)="more.close(); toggleArchive(chat)"><zwei-icon [name]="archiveMode === 'active' ? 'archive_outline' : 'unarchive'"></zwei-icon>{{ archiveMode === 'active' ? 'Archive chat' : 'Restore chat' }}</button>
+                        <button type="button" [disabled]="isHistoryLoading" (click)="more.close(); refreshSelectedHistory()"><zwei-icon name="sync"></zwei-icon>Refresh messages</button>
                         @if (chat.kind === 'group' && canManageGroup()) {
                             <button type="button" (click)="$event.stopPropagation(); more.close(); toggleGroupManager()"><zwei-icon name="group"></zwei-icon>Manage group</button>
                         }
@@ -536,9 +537,10 @@
             <p>Choose a chat or search for someone to start a conversation.</p>
         </div>
         <section #messageHistory class="message-history" *ngIf="selectedConversation && !(selectedConversation.kind === 'group' && selectedConversation.accessNeedsVerification) && !isCreatingGroup" [class.call-surface-hidden]="threadHidden" aria-label="Message history" tabindex="-1" [zweiPullToRefresh]="!threadHidden" [pullToRefreshBusy]="historyPullRefreshing || isHistoryLoading" (pullToRefresh)="refreshSelectedHistory()" (scroll)="trackHistoryScroll(messageHistory)">
-            <button class="pull-refresh-control" type="button" [disabled]="historyPullRefreshing || isHistoryLoading" (click)="refreshSelectedHistory()" [attr.aria-label]="historyPullRefreshing ? 'Refreshing messages…' : 'Refresh messages'" title="Refresh messages"><zwei-icon name="sync"></zwei-icon></button>
             <app-notice *ngIf="historyLoadError" kind="error" message="Could not load messages. Try again." actionLabel="Retry" (action)="retrySelectedHistoryLoad()"></app-notice>
-            @if (changes?.failed()) { <app-notice kind="error" message="Message updates may be delayed." actionLabel="Retry" (action)="changes?.refresh()"></app-notice> }
+            @if (changes?.failed() || callHistory?.thread?.failed()) {
+                <app-notice kind="error" message="Some conversation updates could not load." actionLabel="Retry" (action)="retryConversationUpdates()"></app-notice>
+            }
             <app-notice *ngIf="historyPullError" kind="error" message="Could not refresh messages. Your current history is unchanged." actionLabel="Retry" (action)="refreshSelectedHistory()"></app-notice>
             <p *ngIf="olderHistoryError && historyCursor" class="older-history-error" role="status">Could not load older messages.</p>
             <button class="load-older" *ngIf="historyCursor" type="button" (click)="loadOlderMessages()" [disabled]="isHistoryLoading">
@@ -555,9 +557,6 @@
                 }
                 @if (thread.next()) {
                     <button type="button" mat-stroked-button [disabled]="thread.loading()" (click)="thread.load(true)">Older calls</button>
-                }
-                @if (thread.failed()) {
-                    <app-notice kind="error" message="Could not load call history." actionLabel="Retry" (action)="thread.load()"></app-notice>
                 }
             }
             @let entries = timeline;

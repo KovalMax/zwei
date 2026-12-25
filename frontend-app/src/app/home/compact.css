@@ -380,8 +380,7 @@ app-profile .profile-page .profile-card .profile-navigation h1 { font: 700 16px 
 app-profile .profile-page .profile-card .profile-navigation button.profile-refresh { padding: 0; background: transparent; border: 0; }
 app-home .workspace .conversation-rail .rail-heading { gap: 4px; padding-inline-start: 0; }
 app-home .workspace .conversation-rail .rail-heading h1 { margin-right: auto; }
-app-home .workspace .conversation-rail .rail-heading button,
-app-home .workspace .message-history button.pull-refresh-control {
+app-home .workspace .conversation-rail .rail-heading button {
     display: grid; place-items: center; min-width: 44px; width: 44px; height: 44px;
     padding: 0; margin: 0; background: transparent; border: none; color: var(--chat-muted);
 }
@@ -418,7 +417,7 @@ app-home .workspace .conversation-rail .rail-heading button:is(.new-group-button
 }
 app-home .workspace .conversation-rail .rail-heading .pull-refresh-control:disabled { opacity: .6; cursor: default; }
 @media (prefers-reduced-motion: no-preference) {
-    app-home .rail-heading .pull-refresh-control[aria-busy=true] zwei-icon { animation: refresh-chats-spin .8s linear infinite; }
+    app-home .rail-heading .pull-refresh-control.refresh-cue zwei-icon { animation: refresh-chats-spin .5s ease-in-out; }
     @keyframes refresh-chats-spin { to { transform: rotate(360deg); } }
 }
 app-home .conversation-rail .discovery-row .search-field .mdc-floating-label {
@@ -446,7 +445,7 @@ app-home .grove-confirm {
     background: transparent; color: var(--chat-muted); font: 600 .875rem/1.35 var(--zwei-font); cursor: pointer;
 }
 .workspace-tabs button[aria-pressed=true] { color: var(--chat-text-strong); }
-.workspace-tabs button[aria-pressed=true]::after {
+:is(.workspace-tabs button[aria-pressed=true], app-workspace-navigation button[aria-current=page])::after {
     content: ""; position: absolute; inset: auto 0 1px; margin-inline: auto; width: 24px; height: 3px;
     background: var(--zwei-brand-edge); border-radius: 3px;
 }
