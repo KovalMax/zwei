@@ -183,6 +183,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     public historyPullRefreshing = false;
     public historyPullError = false;
     public pullRefreshing = false;
+    public refreshCue = false;
     public pullRefreshError = false;
     public draft = '';
     public draftFormatted = false;
@@ -2544,6 +2545,13 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public refreshChats(): void {
+        if (!this.refreshCue) {
+            this.refreshCue = true;
+            this.socketSubscriptions.add(timer(550).subscribe(() => {
+                this.refreshCue = false;
+                this.changeDetector.markForCheck();
+            }));
+        }
         this.pullRefreshing = true;
         this.pullRefreshError = false;
         this.groupAccess.retryQuarantined();
@@ -2564,6 +2572,12 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (!this.selectedConversation || this.isHistoryLoading || (this.selectedConversation.kind === 'group' && this.selectedConversation.accessNeedsVerification)) return;
         this.historyLoadError = false;
         this.loadHistory();
+    }
+
+    public retryConversationUpdates(): void {
+        if (this.changes?.failed()) this.changes.refresh();
+        const calls = this.callHistory?.thread;
+        if (calls?.failed()) calls.load();
     }
 
     public retryConversationList(): void {

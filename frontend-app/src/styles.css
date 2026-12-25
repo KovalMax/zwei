@@ -387,6 +387,13 @@ html.dark-theme .admin-page th { background: #202c3b; }
 .light-theme .composer textarea, .light-theme .composer .mdc-floating-label { color: var(--chat-text) !important; }
 
 app-root { display: block; height: 100dvh; overflow: hidden; }
+@supports (-webkit-touch-callout: none) {
+    @media (display-mode: standalone) {
+        app-root :is(input:not([type]), input:is([type=text], [type=search], [type=email], [type=password], [type=tel], [type=url]), textarea, select) {
+            font-size: 16px;
+        }
+    }
+}
 
 .dark-theme .mat-mdc-menu-panel, .dark-theme .mat-mdc-menu-content { background: var(--chat-surface-raised) !important; color: var(--chat-text) !important; }
 .dark-theme .mat-mdc-menu-item, .dark-theme .mat-mdc-menu-item zwei-icon, .dark-theme .mat-mdc-menu-item[disabled] { color: var(--chat-text) !important; }

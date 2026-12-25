@@ -7262,6 +7262,11 @@ test('pull refresh reloads the active Home view and Profile without reloading or
     await listRequest;
     expect(alice.url()).toBe(initialURL);
     await expect(alice.getByRole('button', {name: /Refresh(ing)? chats/})).toBeEnabled({timeout: 10_000});
+    const refresh = alice.locator('.rail-heading .pull-refresh-control');
+    await refresh.click();
+    await expect(refresh).toHaveAttribute('aria-busy', 'true');
+    await expect(refresh.locator('zwei-icon')).toHaveCSS('animation-duration', '0.5s');
+    await expect(refresh).toBeEnabled();
     for (const theme of ['light', 'dark'] as const) {
       for (const viewport of refreshViewports) await captureRefreshLayout(theme, 'home', viewport, '.rail-heading .pull-refresh-control');
     }
@@ -7282,9 +7287,7 @@ test('pull refresh reloads the active Home view and Profile without reloading or
     await historyRequest;
     await expect(alice.getByPlaceholder('Write a message…')).toHaveValue(draft);
     expect(alice.url()).toBe(initialURL);
-    for (const theme of ['light', 'dark'] as const) {
-      for (const viewport of refreshViewports) await captureRefreshLayout(theme, 'history', viewport, '.message-history .pull-refresh-control');
-    }
+    await expect(alice.getByRole('button', {name: 'Refresh messages'})).toHaveCount(0);
 
     await alice.getByRole('button', {name: 'Back to chats'}).click();
     await visitProfileRoute(alice);
@@ -7735,10 +7738,27 @@ test('keeps load older messages readable in both themes and responsive layouts',
 
     await reloadSession(alice);
     await waitForLiveConnection(alice);
+    const changeFeed = `**/api/chat/conversations/${conversation.id}/changes?**`;
+    const callFeed = `**/api/chat/calls?conversation=${conversation.id}**`;
+    const failFeed = (route: import('@playwright/test').Route) => route.fulfill({status: 503});
+    await alice.route(changeFeed, failFeed);
+    await alice.route(callFeed, failFeed);
     await alice.getByRole('button', {name: 'History Peer', exact: true}).click();
     const loadOlder = alice.getByRole('button', {name: 'Load older messages'});
     await expect(loadOlder).toBeVisible();
     await expect(alice.getByText('Older message 22', {exact: true})).toBeVisible();
+    const updatesError = alice.getByRole('alert').filter({hasText: 'Some conversation updates could not load.'});
+    await expect(updatesError).toHaveCount(1);
+    await expect(updatesError).toBeVisible();
+    await alice.unroute(changeFeed, failFeed);
+    await alice.unroute(callFeed, failFeed);
+    const feedsRetried = Promise.all([
+      alice.waitForResponse(response => response.url().includes(`/conversations/${conversation.id}/changes?`) && response.ok()),
+      alice.waitForResponse(response => response.url().includes(`/api/chat/calls?conversation=${conversation.id}`) && response.ok()),
+    ]);
+    await updatesError.getByRole('button', {name: 'Retry'}).click();
+    await feedsRetried;
+    await expect(updatesError).toBeHidden();
     await expect(alice.getByText('Older message 21', {exact: true})).toHaveCount(0);
     const srgbProbe = await alice.evaluate(() => {
       const probe = document.createElement('span');
