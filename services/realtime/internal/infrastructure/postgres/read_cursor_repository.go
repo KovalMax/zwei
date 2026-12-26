@@ -15,7 +15,7 @@ func NewReadCursorRepository(db *pgxpool.Pool) *ReadCursorRepository {
 	return &ReadCursorRepository{db: db}
 }
 
-// Advance records the highest existing sequence read by a user in an authorized conversation.
+// Advance records the highest acknowledged committed sequence in an authorized conversation.
 func (r *ReadCursorRepository) Advance(ctx context.Context, userID, conversationID uuid.UUID, sequence int64) (application.ReadAdvance, error) {
 	var advance application.ReadAdvance
 	cursor := &advance.Cursor
@@ -72,13 +72,17 @@ func (r *ReadCursorRepository) Advance(ctx context.Context, userID, conversation
 	}
 	rows.Close()
 
-	// This is deliberately a second READ COMMITTED statement: if we waited on a
-	// sender's conversation lock, its committed message and unread increment are
-	// visible in this statement's snapshot.
-	err = tx.QueryRow(ctx, `WITH requested AS (
-		SELECT GREATEST($4 - 1, LEAST($3, COALESCE((
-			SELECT sequence FROM messages WHERE conversation_id = $2 AND sequence >= $4 ORDER BY sequence DESC LIMIT 1
-		), $4 - 1))) AS sequence
+	// The post-lock READ COMMITTED snapshot includes any send that committed
+	// during the lock wait. The allocator keeps its watermark after a purge,
+	// and max(sequence) also covers legacy rows above the allocator watermark.
+	// Keep unread_count based on persisted rows so list reads can apply expiry
+	// against the same snapshot as the count.
+	err = tx.QueryRow(ctx, `WITH high_watermark AS (
+		SELECT GREATEST(c.next_sequence - 1,
+			(SELECT max(sequence) FROM messages WHERE conversation_id = c.id)) AS sequence
+		FROM conversations c WHERE c.id = $2
+	), requested AS (
+		SELECT GREATEST($4 - 1, LEAST($3, sequence)) AS sequence FROM high_watermark
 	), advanced AS (
 		INSERT INTO user_read_cursors (user_id, conversation_id, last_read_sequence, unread_count)
 		SELECT $1, $2, requested.sequence, (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = $2 AND m.sender_id <> $1 AND m.sequence >= $4 AND m.sequence > requested.sequence)
