@@ -23,9 +23,14 @@ export type DirectCallSurfaceIntent =
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class DirectCallSurfaceComponent {
-    protected devicesExpanded = false;
+    protected avDevicesExpanded = false;
+    protected shareDevicesExpanded = false;
+    protected get devicesExpanded(): boolean {
+        return this.state?.screenShareStream || this.state?.remoteScreenStream
+            ? this.shareDevicesExpanded : this.avDevicesExpanded;
+    }
     @ViewChild('devices') set disclosure(button: ElementRef<HTMLButtonElement> | undefined) {
-        if (!button) this.devicesExpanded = false;
+        if (!button) this.shareDevicesExpanded = false;
     }
     @Input({required: true}) public state?: CallState;
     @Input() public profile?: CallPresentationProfile;
@@ -37,6 +42,7 @@ export class DirectCallSurfaceComponent {
     @Input() public outputSelectionSupported = false;
     @Input() public screenShareSupported = false;
     @Input() public full = false;
+    @Input() public cameraStage = false;
     @Input() public minimized = false;
     @Output() public readonly intent = new EventEmitter<DirectCallSurfaceIntent>();
 

@@ -12,7 +12,14 @@ app-home .call-minimized-summary > span { display: grid; min-width: 0; flex: 1; 
 app-home .call-minimized-summary strong, app-home .call-minimized-summary small { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 app-home .call-minimized-summary strong { font-size: 12px; }
 app-home .call-minimized-summary small { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; color: var(--chat-muted); font-variant-numeric: tabular-nums; line-height: 1.35; }
-app-home .call-minimized-summary:hover { background: color-mix(in srgb, var(--chat-accent) 12%, transparent); }
+app-home .call-minimized-summary:hover { background: var(--zwei-brand-surface); }
+app-home .call-minimized-banner:not(.group-strip) {
+    min-height: 54px; border-color: var(--chat-line); background: var(--grove-panel);
+}
+app-home .call-minimized-banner:not(.group-strip) .quick-call {
+    border: 0; border-radius: 50%; background: var(--grove-paper);
+}
+app-home .call-minimized-banner:not(.group-strip) .call-minimized-summary { align-items: center; gap: 6px; }
 app-home .call-minimized-end { grid-column: 3; grid-row: 1; min-width: 44px; min-height: 44px; box-sizing: border-box; padding: 0 10px; color: var(--chat-danger-text); font-size: 12px; font-weight: 700; white-space: nowrap; }
 app-home .call-minimized-banner > app-copy-support-reference { grid-column: 2; grid-row: 1; justify-self: center; min-width: 44px; }
 app-home .call-minimized-banner .support-reference-compact { position: static; display: block; width: 44px; }

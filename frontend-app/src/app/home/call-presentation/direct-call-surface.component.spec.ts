@@ -107,13 +107,16 @@ describe('DirectCallSurfaceComponent', () => {
         expect(fixture.nativeElement.querySelector('.call-quality-audio-row-feature .call-quality-trigger')).not.toBeNull();
     });
 
-    it('shows copy support reference only when the server supplied one on an ongoing call', () => {
+    it('shows the server support reference only while call devices are open', () => {
         const state: CallState = {
             phase: 'active', callID: 'call-1', conversationID: 'conversation-1', peerID: 'peer-1', role: 'caller',
             supportRef: 'server-ref-1', muted: false, screenShareQuality: '720p', screenShareAudioEnabled: false,
             screenShareAudioActive: false, screenShareTransition: false, statusLabel: 'Audio call connected.',
         };
         fixture.componentRef.setInput('state', state);
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('app-copy-support-reference button')).toBeNull();
+        fixture.nativeElement.querySelector('button[aria-label="Call devices"]').click();
         fixture.detectChanges();
         const copyButton = fixture.nativeElement.querySelector('app-copy-support-reference button') as HTMLButtonElement;
         expect(copyButton.getAttribute('aria-label')).toBe('Copy support reference');

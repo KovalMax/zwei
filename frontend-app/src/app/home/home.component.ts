@@ -422,6 +422,12 @@ export class HomeComponent implements OnInit, OnDestroy {
             !!(state.cameraStream || state.remoteCameraStream || state.screenShareStream || state.remoteScreenStream);
     }
 
+    public get directCameraStage(): boolean {
+        const state = this.call.state;
+        return this.videoStage && this.selectedConversation?.kind === 'direct' &&
+            !!(state.cameraStream || state.remoteCameraStream) && !state.screenShareStream && !state.remoteScreenStream;
+    }
+
     public get showingStageMessages(): boolean {
         const sharing = this.selectedConversation?.kind === 'direct' &&
             (this.call.state?.screenShareStream || this.call.state?.remoteScreenStream);
@@ -2094,11 +2100,23 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.groupMemberSearchRequest?.unsubscribe();
     }
 
-    public addGroupMember(): void {
+    public resetGroupMemberSearch(): void {
+        this.groupMemberQuery = '';
+        this.selectedGroupMember = undefined;
+        this.groupMemberResults = [];
+        this.groupMemberSearchState = 'idle';
+        this.groupMemberSearchGeneration++;
+        this.groupMemberSearchRequest?.unsubscribe();
+    }
+
+    public addGroupMember(dialog?: HTMLDialogElement): void {
         if (this.groupLoading) return;
         const group = this.selectedConversation; const user = this.selectedGroupMember;
         if (!group || group.kind !== 'group' || !user) { this.groupError = 'Choose a person from search results.'; return; }
-        this.mutateGroup(this.conversationService.addGroupMember(group.id, user.id), () => { this.groupMemberQuery = ''; this.selectedGroupMember = undefined; });
+        this.mutateGroup(this.conversationService.addGroupMember(group.id, user.id), () => {
+            this.resetGroupMemberSearch();
+            dialog?.close();
+        });
     }
     public renameGroup(): void {
         if (this.groupLoading) return;

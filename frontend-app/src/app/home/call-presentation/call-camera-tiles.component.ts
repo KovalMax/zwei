@@ -29,13 +29,14 @@ import {CallCameraTile} from '../call-presentation.model';
         .overlay-name { display: none; }
         .camera-tiles.compact { grid-template-columns: repeat(auto-fit, minmax(min(100%, 68px), 1fr)); }
         .camera-tiles:not(.compact) figure:only-child, .primary { grid-column: 1 / -1; }
-        .focused figure:not(.primary) { display: none; }
+        .camera-tiles.focused { grid-template-columns: minmax(0, 1fr); }
+        .camera-tiles.focused figure:not(.primary) { display: none; }
         figure { min-width: 0; margin: 0; overflow: hidden; border: 1px solid var(--chat-call-control-border); border-radius: 12px; background: var(--chat-surface-control); color: var(--chat-call-control-text); }
         video, .camera-off { display: block; width: 100%; aspect-ratio: 16 / 9; max-height: var(--call-camera-max-height, 240px); background: var(--chat-surface-control); }
         video { object-fit: contain; }
         .compact video, .compact .camera-off { max-height: 96px; }
-        .camera-off { display: flex; align-items: center; justify-content: center; gap: 4px; font-size: .75rem; }
-        .camera-off app-avatar { width: min(36%, 40px); height: auto; aspect-ratio: 1; border-radius: 50%;
+        .camera-off { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; font-size: .75rem; }
+        .camera-off app-avatar { flex: none; width: min(36%, 40px); height: auto; aspect-ratio: 1; border-radius: 50%;
             font: 800 17px var(--zwei-font); color: var(--zwei-brand-text); background: var(--zwei-brand-surface); }
         figcaption { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: .875rem; }
         .compact figcaption, figure:only-child figcaption { padding: 4px 8px; }
