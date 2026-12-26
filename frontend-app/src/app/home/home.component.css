@@ -173,6 +173,16 @@
     border-radius: 20px 0 0 20px; box-shadow: -8px 0 28px rgb(9 24 20 / 12%);
     padding-bottom: env(safe-area-inset-bottom, 0px);
 }
+@media (max-width: 760px) {
+    .chat-panel > .group-manager {
+        inset-block: calc(var(--chat-header-row-min-height, 72px) + 8px) max(12px, env(safe-area-inset-bottom));
+        inset-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right));
+        width: auto;
+        border-radius: 20px;
+        padding-bottom: 0;
+        box-shadow: var(--zwei-shadow-card);
+    }
+}
 .chat-panel > .group-manager .group-manager-heading { position: relative; z-index: 1; flex: 0 0 auto; }
 .chat-panel > .group-manager .group-settings-panel { min-height: 0; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; }
 :host-context(.light-theme) .chat-panel > .group-manager .group-manager-heading strong, :host-context(.light-theme) .chat-panel > .group-manager .group-settings-section h3, :host-context(.light-theme) .chat-panel > .group-manager .group-settings-section label, :host-context(.light-theme) .chat-panel > .group-manager .group-member-results strong { color:#172033; }

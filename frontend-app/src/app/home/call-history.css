@@ -5,6 +5,8 @@
 }
 .past-calls { flex: 1; min-height: 0; overflow: auto; padding-block: 8px; container-type: inline-size; }
 .past-call { display: flex; align-items: center; border-radius: 14px; padding-block: 5px; }
+.past-call > button:not(.past-detail), .call-mark { color: var(--zwei-brand-text); }
+.past-call > button:not(.past-detail) zwei-icon, .call-mark zwei-icon { width: 20px; height: 20px; }
 .past-call .past-detail {
     flex: 1; min-width: 0; grid-template-columns: auto minmax(0, 1fr);
     justify-items: start; text-align: start; gap: 2px 12px; padding: 5px 6px;
