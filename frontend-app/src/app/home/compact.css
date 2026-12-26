@@ -489,6 +489,8 @@ app-home .conversation-row .person-option .conversation-meta {
 }
 app-home .conversation-row .person-option :is(.conversation-time, .unread-count) { position: static; }
 app-home .group-member-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+/* Leave room for an above-positioned action tooltip on the first member row. */
+app-home .group-settings-section > .group-member-heading { margin-block-end: 12px; }
 app-home .workspace .group-manager .group-settings-panel .group-member-heading button.add-person-trigger {
     display: grid; place-items: center; width: 44px; height: 44px; padding: 0;
     background: transparent; color: var(--zwei-brand-text); border: 0; border-radius: 50%;
