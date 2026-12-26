@@ -603,9 +603,8 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
   await expect(manager).toBeVisible();
   await expect(panel).toBeVisible();
   await expect(manager.getByRole('textbox', {name: 'Name', exact: true})).toBeEnabled();
-  await expect(manager.getByRole('textbox', {name: 'Find a person', exact: true})).toBeEnabled();
+  await expect(manager.getByRole('button', {name: 'Add person', exact: true})).toBeEnabled();
   await expect(manager.getByRole('button', {name: 'Save name'})).toBeVisible();
-  await expect(manager.getByRole('button', {name: 'Add member'})).toBeVisible();
   // Acceptance matrix: top/end scroll positions in both themes at 1440x900 and 390x844.
   // The matrix is also exercised at the existing wider and tablet widths below.
   const assertSettingsBodyClearOfHeading = async (position: 'top' | 'end'): Promise<void> => {
@@ -613,8 +612,8 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
       const settings = element as HTMLElement;
       const card = settings.closest<HTMLElement>('.group-manager');
       const fixedHeading = card?.querySelector<HTMLElement>('.group-manager-heading');
-      const description = settings.querySelector<HTMLElement>('#group-members-settings + p');
-      if (!card || !fixedHeading || !description) throw new Error('Group settings heading or members description was not rendered');
+      const description = settings.querySelector<HTMLElement>('#group-members-settings');
+      if (!card || !fixedHeading || !description) throw new Error('Group settings or Members heading was not rendered');
       settings.scrollTop = requestedPosition === 'top' ? 0 : settings.scrollHeight;
       const headingRect = fixedHeading.getBoundingClientRect();
       const panelRect = settings.getBoundingClientRect();
@@ -714,8 +713,7 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
     };
     const memberSecondary = Array.from(managerElement.querySelectorAll<HTMLElement>('.group-members li small')).map(text => {
       const foreground = getComputedStyle(text).color;
-      const row = text.closest<HTMLElement>('li');
-      const background = row ? getComputedStyle(row).backgroundColor : '';
+      const background = getComputedStyle(panelElement).backgroundColor;
       const foregroundLuminance = luminance(foreground);
       const backgroundLuminance = luminance(background);
       return {text: text.textContent?.trim(), foreground, background, contrast: (Math.max(foregroundLuminance, backgroundLuminance) + .05) / (Math.min(foregroundLuminance, backgroundLuminance) + .05)};
@@ -768,7 +766,7 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
     expect(top.manager.color).toBe('rgb(23, 32, 51)');
     expect(top.heading).toBe('rgb(23, 32, 51)');
     expect(top.label).toBe('rgb(23, 32, 51)');
-    expect(top.member.background).toBe('rgb(244, 246, 239)');
+    expect(top.member.background).toBe('rgba(0, 0, 0, 0)');
     expect(top.member.color).toBe('rgb(23, 32, 51)');
     expect(top.trigger.background).toBe('rgb(255, 255, 255)');
     expect(top.trigger.color).toBe('rgb(22, 58, 44)');
@@ -776,7 +774,7 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
     expect(top.manager.background).toBe('rgb(32, 44, 42)');
     expect(top.heading).toBe('rgb(241, 245, 249)');
     expect(top.label).toBe('rgb(237, 242, 250)');
-    expect(top.member.background).toBe('rgb(23, 31, 30)');
+    expect(top.member.background).toBe('rgba(0, 0, 0, 0)');
   }
   await assertSettingsBodyClearOfHeading('top');
   await page.mouse.move(0, 0);
@@ -1182,7 +1180,7 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
   await memberScroller.evaluate(element => { element.scrollTop = 0; });
 
   await page.emulateMedia({reducedMotion: 'reduce'});
-  await manager.getByRole('textbox', {name: 'Find a person'}).focus();
+  await manager.getByRole('button', {name: 'Add person', exact: true}).focus();
   const reducedMotionStyle = await actionButtons[0].button.evaluate(button => ({animationName: getComputedStyle(button).animationName, transitionDuration: getComputedStyle(button).transitionDuration}));
   expect(reducedMotionStyle.animationName).toBe('none');
   expect(Number.parseFloat(reducedMotionStyle.transitionDuration)).toBeLessThanOrEqual(0.001);
@@ -1221,26 +1219,7 @@ async function assertGroupSettingsOverlay(page: Page, testInfo: import('@playwri
   expect(memberEnd.visibleRows.length).toBeGreaterThan(0);
   expect(memberEnd.visibleRows.at(-1)?.name, JSON.stringify({theme, viewport, memberEnd})).toBe(memberEnd.row.name);
   for (const row of memberEnd.visibleRows) {
-    expect(row.borderStyle, `${theme} ${viewport.width}px member row must have a complete visible border: ${JSON.stringify(row)}`).toBe('solid');
-    expect(row.border).not.toBe(row.surface);
-    expect(row.surface).not.toBe(memberEnd.panel.surface);
-  }
-  const memberBorderContrast = await manager.locator('.group-members li').evaluateAll(rows => rows.map(row => {
-    const parse = (value: string): number[] => value.match(/[\d.]+/g)?.slice(0, 3).map(Number) ?? [];
-    const luminance = (value: string): number => parse(value).map(channel => channel / 255).map(channel => channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4).reduce((sum, channel, index) => sum + channel * [.2126, .7152, .0722][index], 0);
-    const style = getComputedStyle(row);
-    const border = style.borderTopColor;
-    const surface = style.backgroundColor;
-    const borderLuminance = luminance(border);
-    const surfaceLuminance = luminance(surface);
-    return {row: row.querySelector('.member-identity')?.textContent?.trim(), border, surface, ratio: (Math.max(borderLuminance, surfaceLuminance) + .05) / (Math.min(borderLuminance, surfaceLuminance) + .05)};
-  }));
-  expect(memberBorderContrast.every(row => row.ratio >= 3), `${theme} ${viewport.width}px group member row border contrast: ${JSON.stringify(memberBorderContrast)}`).toBeTruthy();
-  const settingsSurface = await manager.locator('.group-settings-panel').evaluate(element => getComputedStyle(element).backgroundColor);
-  for (const row of memberEnd.visibleRows) {
-    expect(row.borderStyle, `${theme} ${viewport.width}px member row border: ${JSON.stringify(row)}`).toBe('solid');
-    expect(row.border, `${theme} ${viewport.width}px member row border must contrast with its row surface`).not.toBe(row.surface);
-    expect(row.surface, `${theme} ${viewport.width}px member row surface must differ from settings surface`).not.toBe(settingsSurface);
+    expect(row.surface, `${theme} ${viewport.width}px flat member row`).toBe('rgba(0, 0, 0, 0)');
   }
   const lastVisibleMemberRow = memberEnd.visibleRows.at(-1);
   expect(lastVisibleMemberRow?.fullyVisible, `${theme} ${viewport.width}px last member row must be fully visible at the list end: ${JSON.stringify(memberEnd.visibleRows)}`).toBeTruthy();
@@ -2795,6 +2774,9 @@ test('direct call offers and answers connect in the browser UI', async ({browser
     await bob.getByRole('button', {name: 'Accept'}).click();
     await expect(alice.getByText('Audio call connected.')).toBeVisible({timeout: 10_000});
     await expect(bob.getByText('Audio call connected.')).toBeVisible({timeout: 10_000});
+    await expect(alice.locator('.direct-audio-stage .call-card')).toHaveCSS('box-shadow', 'none');
+    await expect(alice.locator('.chat-header')).toBeHidden();
+    await expect(alice.locator('.direct-audio-participants')).toBeVisible();
     const camera = alice.getByRole('button', {name: 'Turn camera on'});
     await expect(camera).toBeEnabled();
     await expect(bob.locator('app-call-camera-tiles video')).toHaveCount(0);
@@ -2813,6 +2795,13 @@ test('direct call offers and answers connect in the browser UI', async ({browser
     await expect(bob.locator('.call-screen-stage')).toHaveCount(0);
     const toolbar = alice.locator('.video-toolbar');
     await expect(toolbar).toBeVisible();
+    await expect(alice.locator('.direct-camera-stage .zwei-call-frame-header')).toBeHidden();
+    const devices = alice.getByRole('button', {name: 'Call devices', exact: true});
+    await expect(alice.locator('.call-devices')).toBeHidden();
+    await devices.click();
+    await expect(alice.locator('.call-devices')).toBeVisible();
+    await devices.click();
+    await expect(alice.locator('.call-devices')).toBeHidden();
     if (await toolbar.getByText('Messages').isVisible()) await toolbar.getByText('Messages').click();
     await alice.locator('.composer textarea').fill('Live video message');
     await alice.locator('.composer textarea').press('Enter');
@@ -2821,13 +2810,39 @@ test('direct call offers and answers connect in the browser UI', async ({browser
     await expect(alice.locator('.conversation-rail')).toBeHidden();
     await toolbar.getByText('Show chats').click();
     await expect(alice.locator('.conversation-rail')).toBeVisible();
+    await bob.getByRole('button', {name: 'Turn camera on'}).click();
+    await expectCameraFrame(bob, 'You');
+    await bob.setViewportSize({width: 390, height: 844});
+    const focusRemote = bob.getByRole('button', {name: 'Focus Alice', exact: true});
+    await focusRemote.click();
+    await expect(focusRemote).toHaveAttribute('aria-pressed', 'true');
+    await expect(focusRemote).toHaveCSS('color', 'rgb(255, 255, 255)');
+    await expect(bob.getByLabel('Alice camera', {exact: true})).toBeInViewport({ratio: 0.99});
+    await expect(bob.getByLabel('You camera', {exact: true})).toBeHidden();
+    await focusRemote.click();
     for (const width of [2560, 1440, 1024, 390, 320]) {
       await bob.setViewportSize({width, height: width <= 390 ? 844 : 900});
       const peerVideo = bob.locator('.camera-tiles video').first();
       await expect(peerVideo).toBeInViewport({ratio: 0.99});
+      const tiles = await bob.locator('.direct-camera-stage .camera-tiles figure').evaluateAll(nodes =>
+        nodes.map(node => node.getBoundingClientRect().toJSON()));
+      expect(tiles).toHaveLength(2);
+      expect(tiles[1].width).toBeGreaterThanOrEqual(80);
+      expect(tiles[1].height / tiles[1].width).toBeLessThan(1.4);
+      expect(tiles[1].width).toBeLessThan(tiles[0].width / 2);
+      expect(tiles[1].left).toBeGreaterThan(tiles[0].left);
+      expect(tiles[1].top).toBeGreaterThan(tiles[0].top);
+      expect(tiles[1].right).toBeLessThan(tiles[0].right);
+      expect(tiles[1].bottom).toBeLessThan(tiles[0].bottom);
+      const controls = bob.locator('.direct-camera-stage .direct-call-control-row button');
+      const bounds = await controls.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().toJSON()));
+      expect(bounds, `direct call controls at ${width}px`).toHaveLength(5);
+      expect(bounds.every(box => Math.abs(box.width - 44) < 1 &&
+        Math.abs(box.height - 44) < 1 && Math.abs(box.top - bounds[0].top) < 1), JSON.stringify(bounds)).toBe(true);
       expect(await bob.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await bob.screenshot({path: testInfo.outputPath(`direct-video-${width}.png`)});
     }
+    await bob.getByRole('button', {name: 'Turn camera off'}).click();
     await bob.locator('.video-toolbar').getByText('Messages').click();
     await bob.locator('.composer textarea').click();
     await expect(bob.locator('.composer textarea')).toBeFocused();
@@ -2866,6 +2881,8 @@ test('direct call offers and answers connect in the browser UI', async ({browser
     await alice.getByRole('button', {name: 'Turn camera off'}).click();
     await expect(bob.locator('app-call-camera-tiles video')).toHaveCount(0);
     const supportReferenceButton = alice.getByRole('button', {name: 'Copy support reference'});
+    await expect(supportReferenceButton).toBeHidden();
+    await devices.click();
     await expect(supportReferenceButton).toBeVisible();
     const supportReferenceLayout = await supportReferenceButton.evaluate(button => {
       const bounds = button.getBoundingClientRect();
@@ -3019,19 +3036,14 @@ test('direct call offers and answers connect in the browser UI', async ({browser
             endBottom: end?.getBoundingClientRect().bottom,
             end: end ? {left: end.getBoundingClientRect().left, right: end.getBoundingClientRect().right, top: end.getBoundingClientRect().top, bottom: end.getBoundingClientRect().bottom, width: end.getBoundingClientRect().width, height: end.getBoundingClientRect().height} : undefined,
             actionRow: actionRow ? {left: actionRow.getBoundingClientRect().left, right: actionRow.getBoundingClientRect().right, center: actionRow.getBoundingClientRect().left + actionRow.getBoundingClientRect().width / 2} : undefined,
-            iconActions: iconActions.map(button => { const bounds = button.getBoundingClientRect(); return {width: bounds.width, height: bounds.height, radius: getComputedStyle(button).borderRadius}; }),
+            iconActions: iconActions.map(button => { const bounds = button.getBoundingClientRect(); return {right: bounds.right, width: bounds.width, height: bounds.height, radius: getComputedStyle(button).borderRadius}; }),
              collapse: collapse ? {left: collapse.getBoundingClientRect().left, right: collapse.getBoundingClientRect().right, top: collapse.getBoundingClientRect().top, bottom: collapse.getBoundingClientRect().bottom} : undefined,
              collapseIcon: collapseIcon ? {left: collapseIcon.getBoundingClientRect().left, right: collapseIcon.getBoundingClientRect().right, top: collapseIcon.getBoundingClientRect().top, bottom: collapseIcon.getBoundingClientRect().bottom} : undefined,
             collapseStyle: collapse ? {color: getComputedStyle(collapse).color, background: getComputedStyle(collapse).backgroundColor, borderColor: getComputedStyle(collapse).borderTopColor, borderStyle: getComputedStyle(collapse).borderTopStyle, radius: getComputedStyle(collapse).borderRadius} : undefined,
             viewportHeight: window.innerHeight,
           };
         });
-        const fullCallGutter = viewport.width <= 760 ? 12 : Math.min(36, Math.max(16, viewport.width * .02));
-        const fullCallVerticalPadding = viewport.width <= 760 ? 24 : fullCallGutter;
-        expect(metrics.panelPadding?.top).toBeCloseTo(fullCallVerticalPadding, 1);
-        expect(metrics.panelPadding?.bottom).toBeCloseTo(fullCallVerticalPadding, 1);
-        expect(metrics.panelPadding?.left).toBeCloseTo(fullCallGutter, 1);
-        expect(metrics.panelPadding?.right).toBeCloseTo(fullCallGutter, 1);
+        expect(metrics.panelPadding).toMatchObject({top: 0, bottom: 0, left: 0, right: 0});
         expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.viewportWidth + 1);
         expect(metrics.card).toBeDefined();
         expect(metrics.profileAvatar?.width).toBe(64);
@@ -3052,16 +3064,16 @@ test('direct call offers and answers connect in the browser UI', async ({browser
         }
         expect(metrics.endBottom).toBeDefined();
         expect(metrics.endBottom).toBeLessThanOrEqual(metrics.viewportHeight + 1);
-        expect(metrics.end?.width).toBeGreaterThanOrEqual(64);
-        expect(metrics.end?.height).toBeGreaterThanOrEqual(64);
+        expect(metrics.end?.width).toBe(44);
+        expect(metrics.end?.height).toBe(44);
         expect(metrics.iconActions).toHaveLength(3);
         for (const button of metrics.iconActions) {
-          expect(button.width).toBeGreaterThanOrEqual(48);
-          expect(button.height).toBeGreaterThanOrEqual(48);
+          expect(button.width).toBe(44);
+          expect(button.height).toBe(44);
           expect(button.radius).toBe('50%');
         }
         expect(metrics.actionRow).toBeDefined();
-        expect(Math.abs(((metrics.end?.left || 0) + (metrics.end?.right || 0)) / 2 - (metrics.actionRow?.center || 0))).toBeLessThanOrEqual(2);
+        expect(Math.abs((metrics.end?.right ?? 0) - (metrics.actionRow?.right ?? 0))).toBeLessThanOrEqual(2);
         expect(metrics.collapse).toBeDefined();
         expect((metrics.collapse?.right || 0) - (metrics.collapse?.left || 0)).toBeGreaterThanOrEqual(44);
         expect(metrics.collapseIcon).toBeDefined();
@@ -3071,7 +3083,7 @@ test('direct call offers and answers connect in the browser UI', async ({browser
         const iconCenterY = ((metrics.collapseIcon?.top || 0) + (metrics.collapseIcon?.bottom || 0)) / 2;
         expect(Math.abs(iconCenterX - collapseCenterX), `${theme}/${viewport.width}px direct minimize icon horizontal center`).toBeLessThanOrEqual(2);
         expect(Math.abs(iconCenterY - collapseCenterY), `${theme}/${viewport.width}px direct minimize icon vertical center`).toBeLessThanOrEqual(2);
-        expect(metrics.collapseStyle?.borderStyle).toBe('solid');
+        expect(metrics.collapseStyle?.borderStyle).toBe('none');
         expect(metrics.collapseStyle?.background).not.toBe('rgba(0, 0, 0, 0)');
         console.log(`DIRECT_MINIMIZE_RENDERED ${JSON.stringify({theme, viewport, style: metrics.collapseStyle, bounds: metrics.collapse})}`);
         await alice.screenshot({path: testInfo.outputPath(`direct-call-active-${theme}-${viewport.width}.png`), fullPage: false});
@@ -3914,6 +3926,11 @@ test('direct no-answer timeout converges to terminal call UI', async ({browser},
     await expect(ringing.locator('.call-presentation-avatar')).toBeHidden();
     await expect(ringing.locator('.call-presentation-copy strong')).toBeHidden();
     await expect(ringing.getByRole('button', {name: 'Cancel', exact: true})).toBeVisible();
+    expect(await ringing.evaluate(el => {
+      const status = el.querySelector('.call-presentation-copy span')!.getBoundingClientRect();
+      const cancel = el.querySelector('.call-actions button')!.getBoundingClientRect();
+      return Math.abs((status.top + status.bottom - cancel.top - cancel.bottom) / 2);
+    })).toBeLessThan(2);
     expect(await ringing.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().height <= 56)).toBe(true);
     await caller.screenshot({path: testInfo.outputPath('compact-outgoing-ringing.png')});
     await expect(recipient.getByText('Incoming audio call.')).toBeVisible();
@@ -3928,6 +3945,7 @@ test('direct no-answer timeout converges to terminal call UI', async ({browser},
     // Capture the terminal message before its five-second auto-dismissal. The
     // screenshots below deliberately retain the separate post-dismissal matrix.
     await setTheme(caller, 'light');
+    await expect(caller.locator('.direct-call-terminal')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
     await caller.screenshot({path: testInfo.outputPath('direct-call-no-answer-terminal-visible-mobile.png'), fullPage: false});
     await setTheme(caller, 'dark');
     await caller.screenshot({path: testInfo.outputPath('direct-call-no-answer-terminal-visible-dark-mobile.png'), fullPage: false});
@@ -5168,7 +5186,9 @@ test('register, create conversation, and deliver a message', async ({ browser },
          await expect(decline).toBeVisible();
           const incomingSurface = await measureCallNotificationSurface(bob, '.call-card-incoming');
           const context = `${theme}/${viewport.width}px incoming-call notification: ${JSON.stringify(incomingSurface)}`;
-          const expectedSurface = theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(32, 44, 59)';
+          const expectedSurface = theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(32, 44, 42)';
+          await expect(accept).toHaveCSS('border-radius', '22px');
+          await expect(decline).toHaveCSS('border-radius', '22px');
           expect(incomingSurface.panelSurface, context).toBe(expectedSurface);
           expect(incomingSurface.cardSurface, context).toBe(expectedSurface);
           expect(incomingSurface.actionSurface, context).toBe(expectedSurface);
@@ -7988,6 +8008,7 @@ test('a departed member quarantines private group UI after a newer revision and 
     const created = await createResponse;
     expect(created.status()).toBe(201);
     groupID = (await created.json() as {id: string}).id;
+    await owner.getByRole('button', {name: 'Add person', exact: true}).click();
     await owner.getByLabel('Find a person').fill(memberEmail);
     await owner.getByRole('option', {name: new RegExp(memberEmail)}).click();
     await owner.getByRole('button', {name: 'Add member'}).click();
@@ -8015,6 +8036,19 @@ test('a departed member quarantines private group UI after a newer revision and 
     await Promise.all([owner, member].map(async page => {
       await expect(page.locator('.group-call-panel')).toContainText('2 participants in the group call.', {timeout: 10_000});
       await expect(page.getByRole('button', {name: 'Show messages', exact: true})).toBeVisible();
+      await page.getByRole('button', {name: 'Show messages', exact: true}).click();
+      await expect(page.getByRole('region', {name: 'Message history'})).toBeVisible();
+      await expect(page.getByRole('textbox', {name: 'Message', exact: true})).toBeVisible();
+      await page.getByRole('button', {name: 'Focus call', exact: true}).click();
+      await expect(page.getByRole('region', {name: 'Message history'})).toBeHidden();
+      if (page === member) {
+        await page.setViewportSize({width: 390, height: 844});
+        await page.getByRole('button', {name: 'Group members', exact: true}).click();
+        const members = page.getByRole('region', {name: 'Group members online status'});
+        await expect(members).toBeInViewport({ratio: 1});
+        await members.getByRole('button', {name: 'Close member list'}).click();
+        await page.setViewportSize({width: 1440, height: 900});
+      }
       await expect(page.getByRole('button', {name: 'Leave or end group call'})).toBeVisible();
     await page.getByRole('button', {name: 'More call options'}).click();
       await expect(page.locator('.group-call-support').getByRole('button', {name: 'Copy support reference'})).toBeVisible();
@@ -8480,6 +8514,23 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
     for (const email of [memberEmail, removedEmail]) memberIDs.set(email, await userID(ownerContext, ownerToken, email));
     await setTheme(owner, 'dark');
     await openGroupSettings(owner);
+    const previousViewport = owner.viewportSize()!;
+    await owner.setViewportSize({width: 390, height: 844});
+    const settingsBounds = await owner.getByRole('region', {name: 'Group settings'}).boundingBox();
+    expect(settingsBounds?.x).toBeGreaterThanOrEqual(12);
+    expect(settingsBounds!.x + settingsBounds!.width).toBeLessThanOrEqual(378);
+    expect(settingsBounds!.y + settingsBounds!.height).toBeLessThanOrEqual(832);
+    await owner.screenshot({path: testInfo.outputPath('group-settings-mobile-gutters.png')});
+    await owner.setViewportSize(previousViewport);
+    expect(await owner.locator('.group-manager').evaluate(panel => {
+      const roster = panel.querySelector('.group-members')!.getBoundingClientRect();
+      const lastMember = panel.querySelector('.group-members li:last-child')!.getBoundingClientRect();
+      return roster.bottom - lastMember.bottom;
+    })).toBeLessThan(32);
+    const addPerson = owner.getByRole('button', {name: 'Add person', exact: true});
+    await expect(addPerson).toHaveCSS('border-top-width', '0px');
+    await expect(addPerson).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await addPerson.click();
     const memberSearch = owner.getByLabel('Find a person');
     await memberSearch.fill(memberEmail);
     await expect(owner.getByRole('option', {name: new RegExp(memberEmail)})).toBeVisible();
@@ -8535,7 +8586,8 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
       const id = memberIDs.get(email);
       if (!id) throw new Error(`missing member ID for ${email}`);
       const memberCount = await owner.locator('.group-members li').count();
-      await owner.getByLabel('Find a person').fill(email);
+      if (!(await memberSearch.isVisible())) await owner.getByRole('button', {name: 'Add person', exact: true}).click();
+      await memberSearch.fill(email);
       await expect(owner.getByRole('option', {name: new RegExp(email)})).toBeVisible();
       await owner.getByRole('option', {name: new RegExp(email)}).click();
       await owner.getByRole('button', {name: 'Add member'}).click();
@@ -8554,6 +8606,14 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
     expect(memberPresenceSnapshots.some(userIDs => userIDs.includes(ownerID)), `presence snapshot peer counts: ${memberPresenceSnapshots.map(userIDs => userIDs.length).join(',')}`).toBe(true);
     await expect(member.locator('.chat-presence')).toHaveText('2 members online', {timeout: 10_000});
     await expect(member.getByText('Owner added Member to the group.', {exact: true})).toBeVisible();
+    await member.getByRole('button', {name: 'More chat actions'}).click();
+    const memberMenu = member.getByRole('dialog', {name: 'Chat actions'});
+    await expect(memberMenu.getByRole('button', {name: 'Manage group'})).toHaveCount(0);
+    await memberMenu.getByRole('button', {name: 'Group settings', exact: true}).click();
+    const memberSettings = member.getByRole('region', {name: 'Group settings'});
+    await expect(memberSettings.getByRole('button', {name: 'Leave group'})).toBeVisible();
+    await expect(memberSettings.getByRole('button', {name: 'Add person'})).toHaveCount(0);
+    await memberSettings.getByRole('button', {name: 'Close group settings'}).click();
     const attributedGroupMessage = `group-attribution-${Date.now()}`;
     await member.getByPlaceholder('Write a message…').fill(attributedGroupMessage);
     await member.getByRole('button', {name: 'Send message'}).click();
@@ -8833,6 +8893,7 @@ test('attributes group messages and system actions to their members', async ({br
     await expect(owner.locator('.person-option').filter({hasText: 'Attribution group'})).toBeVisible({timeout: 10_000});
     await owner.locator('.person-option').filter({hasText: 'Attribution group'}).click();
     await owner.getByRole('button', {name: 'Manage group'}).click();
+    await owner.getByRole('button', {name: 'Add person', exact: true}).click();
     await owner.getByLabel('Find a person').fill(memberEmail);
     await owner.getByRole('option', {name: new RegExp(memberEmail)}).click();
     await owner.getByRole('button', {name: 'Add member'}).click();
@@ -8983,14 +9044,19 @@ test('attributes group messages and system actions to their members', async ({br
       await expect(panel.locator('.group-presence-heading small')).toHaveText('2 members online');
       await expect(panel.locator('.group-presence-state')).toHaveText(['Online', 'Online']);
       await expect(panel.locator('summary')).toHaveCount(0);
+      for (const selector of ['.group-presence-dot', '.group-presence-name strong', '.group-presence-name small', '.group-presence-state']) {
+        expect(await panel.locator(selector).evaluateAll(cells =>
+          Math.max(...cells.map(cell => cell.getBoundingClientRect().left)) -
+          Math.min(...cells.map(cell => cell.getBoundingClientRect().left)))).toBeLessThan(1);
+      }
       expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth &&
         [...el.querySelectorAll('li')].every(row => {
           const avatar = row.querySelector('app-avatar')!.getBoundingClientRect();
           const identity = row.querySelector('.group-presence-name')!.getBoundingClientRect();
           const name = row.querySelector('.group-presence-name strong')!.getBoundingClientRect();
           const role = row.querySelector('.group-presence-name small')!.getBoundingClientRect();
-          return avatar.right < identity.left && Math.abs(avatar.height - 32) < 1 &&
-            name.right < role.left && name.top < role.bottom && role.top < name.bottom;
+          return avatar.right <= identity.left && Math.abs(avatar.height - 32) < 1 &&
+            name.right <= role.left && name.top < role.bottom && role.top < name.bottom;
         }))).toBe(true);
       const viewport = await page.evaluate(() => ({scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth}));
       expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth + 1);

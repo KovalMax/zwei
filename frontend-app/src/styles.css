@@ -388,7 +388,7 @@ html.dark-theme .admin-page th { background: #202c3b; }
 
 app-root { display: block; height: 100dvh; overflow: hidden; }
 @supports (-webkit-touch-callout: none) {
-    @media (display-mode: standalone) {
+    @media (display-mode: standalone), (max-width: 760px), (pointer: coarse) {
         app-root :is(input:not([type]), input:is([type=text], [type=search], [type=email], [type=password], [type=tel], [type=url]), textarea, select) {
             font-size: 16px;
         }

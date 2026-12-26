@@ -129,15 +129,15 @@
                     <article class="past-call" [class.missed]="row.missed">
                         <button type="button" class="past-detail" (click)="openPastCall(row)">
                             <span class="call-mark" aria-hidden="true">
-                                @if (row.group) { <zwei-icon name="group"></zwei-icon> }
+                                @if (row.group) { <zwei-icon name="people_outline"></zwei-icon> }
                                 @else { {{ callerInitials(row.name) }} }
                             </span>
                             <strong>{{ row.name }}</strong>
                             <span class="call-outcome">{{ row.label }}</span>
                             <time [attr.datetime]="row.started">{{ row.started | date:'MMM d, y · HH:mm' }}</time>
                         </button>
-                        <button type="button" [disabled]="callEntryDisabled" [attr.aria-label]="'Video call ' + row.name" (click)="openPastCall(row, true)"><zwei-icon name="videocam"></zwei-icon></button>
-                        <button type="button" [disabled]="callEntryDisabled" [attr.aria-label]="'Audio call ' + row.name" (click)="openPastCall(row, false)"><zwei-icon name="call"></zwei-icon></button>
+                        <button type="button" [disabled]="callEntryDisabled" [attr.aria-label]="'Video call ' + row.name" (click)="openPastCall(row, true)"><zwei-icon name="video_outline"></zwei-icon></button>
+                        <button type="button" [disabled]="callEntryDisabled" [attr.aria-label]="'Audio call ' + row.name" (click)="openPastCall(row, false)"><zwei-icon name="phone_outline"></zwei-icon></button>
                     </article>
                 } @empty {
                     @if (recent.loading()) {
@@ -175,9 +175,9 @@
                         <span><strong>{{ user.display_name }}</strong><small>{{ user.email }}</small></span>
                     </button>
                     <button type="button" [disabled]="contactPending || callEntryDisabled" [attr.aria-label]="'Audio call ' + personLabel"
-                        (click)="startConversation(user, false)"><zwei-icon name="call"></zwei-icon></button>
+                        (click)="startConversation(user, false)"><zwei-icon name="phone_outline"></zwei-icon></button>
                     <button type="button" [disabled]="contactPending || callEntryDisabled" [attr.aria-label]="'Video call ' + personLabel"
-                        (click)="startConversation(user, true)"><zwei-icon name="videocam"></zwei-icon></button>
+                        (click)="startConversation(user, true)"><zwei-icon name="video_outline"></zwei-icon></button>
                     @if (section === 'people' && organization && isContact(user.id)) {
                         <button type="button" [disabled]="!!organization.pending() || !organization.ready()"
                                 [attr.aria-label]="'Favorite ' + personLabel" [attr.aria-pressed]="organization.favoriteIDs().has(user.id)"
@@ -214,8 +214,8 @@
                                         <span class="person-avatar" aria-hidden="true"><app-avatar [id]="person.id" [initials]="person.display_name.slice(0,1)"></app-avatar></span>
                                         <span>{{ person.display_name }}</span>
                                     </button>
-                                    <button type="button" [disabled]="contactPending || callEntryDisabled" [attr.aria-label]="'Video call ' + person.display_name" (click)="startConversation(person, true)"><zwei-icon name="videocam"></zwei-icon></button>
-                                    <button type="button" [disabled]="contactPending || callEntryDisabled" [attr.aria-label]="'Audio call ' + person.display_name" (click)="startConversation(person, false)"><zwei-icon name="call"></zwei-icon></button>
+                                    <button type="button" [disabled]="contactPending || callEntryDisabled" [attr.aria-label]="'Video call ' + person.display_name" (click)="startConversation(person, true)"><zwei-icon name="video_outline"></zwei-icon></button>
+                                    <button type="button" [disabled]="contactPending || callEntryDisabled" [attr.aria-label]="'Audio call ' + person.display_name" (click)="startConversation(person, false)"><zwei-icon name="phone_outline"></zwei-icon></button>
                                     @let favorite = organization.favoriteIDs().has(person.id);
                                     <button type="button" [disabled]="!!organization.pending() || !organization.ready()" [attr.aria-pressed]="favorite"
                                         [attr.aria-label]="'Favorite ' + person.display_name" (click)="organization.toggle('favorites', person.id)">
@@ -266,7 +266,7 @@
                         @let preview = conversationSubtitle(conversation);
                         <small [attr.data-preview]="preview" [attr.aria-label]="preview"></small>
                     } @else { <small>{{ conversationSubtitle(conversation) }}</small> }
-                </span><span class="conversation-time" *ngIf="conversation.kind !== 'group' || !conversation.accessNeedsVerification">{{ conversationTime(conversation) }}</span><span class="unread-count" *ngIf="(conversation.kind !== 'group' || !conversation.accessNeedsVerification) && conversation.unreadCount" [attr.aria-label]="conversation.unreadCount + ' unread messages'">{{ conversation.unreadCount }}</span>
+                </span><span class="conversation-meta"><span class="conversation-time" *ngIf="conversation.kind !== 'group' || !conversation.accessNeedsVerification">{{ conversationTime(conversation) }}</span><span class="unread-count" *ngIf="(conversation.kind !== 'group' || !conversation.accessNeedsVerification) && conversation.unreadCount" [attr.aria-label]="conversation.unreadCount + ' unread messages'">{{ conversation.unreadCount }}</span></span>
             </button>
             <button #rowActions type="button" class="row-actions" (click)="rowActions.focus()" [attr.aria-label]="'Actions for ' + conversationName(conversation)">•••</button>
             <button #archiveActionTooltipRef="matTooltip" class="archive-chat-button" type="button" [attr.aria-disabled]="archiveActionsPending.has(conversation.id) ? 'true' : null" [attr.aria-label]="archiveActionLabel(conversation)" [attr.aria-busy]="archiveActionsPending.has(conversation.id) ? 'true' : null" [matTooltip]="archiveActionTooltip(conversation)" matTooltipClass="archive-chat-action-tooltip" [matTooltipDisabled]="archiveActionsPending.size > 0" matTooltipPosition="above" (click)="toggleArchive(conversation)"><zwei-icon [name]="archiveActionIcon(conversation)"></zwei-icon></button>
@@ -338,8 +338,8 @@
                         }
                         <button type="button" [disabled]="archiveActionsPending.has(chat.id)" (click)="more.close(); toggleArchive(chat)"><zwei-icon [name]="archiveMode === 'active' ? 'archive_outline' : 'unarchive'"></zwei-icon>{{ archiveMode === 'active' ? 'Archive chat' : 'Restore chat' }}</button>
                         <button type="button" [disabled]="isHistoryLoading" (click)="more.close(); refreshSelectedHistory()"><zwei-icon name="sync"></zwei-icon>Refresh messages</button>
-                        @if (chat.kind === 'group' && canManageGroup()) {
-                            <button type="button" (click)="$event.stopPropagation(); more.close(); toggleGroupManager()"><zwei-icon name="group"></zwei-icon>Manage group</button>
+                        @if (chat.kind === 'group' && currentRole()) {
+                            <button type="button" (click)="$event.stopPropagation(); more.close(); toggleGroupManager()"><zwei-icon name="people_outline"></zwei-icon>{{ canManageGroup() ? 'Manage group' : 'Group settings' }}</button>
                         }
                         <button type="button" (click)="more.close(); changeSection('calls')"><zwei-icon name="call"></zwei-icon>Calls</button>
                         <button type="button" (click)="more.close(); changeSection('me')"><zwei-icon name="person"></zwei-icon>Profile &amp; settings</button>
@@ -386,17 +386,21 @@
         @if (showGroupManager && groupSelected) {
             <div class="settings-backdrop" aria-hidden="true" (click)="toggleGroupManager()"></div>
         }
-        <section #groupManagerPanel class="group-manager" *ngIf="showGroupManager && groupSelected as group" aria-label="Group settings"
+        <section #groupManagerPanel class="group-manager" [class.group-access-only]="!canManageGroup()" *ngIf="showGroupManager && groupSelected as group" aria-label="Group settings"
                  cdkTrapFocus [cdkTrapFocusAutoCapture]="true" (scroll)="dismissGroupMemberTooltips()">
             <div class="group-manager-heading"><div><span class="eyebrow">Group settings</span><strong>{{ group.name }}</strong></div><button type="button" aria-label="Close group settings" (click)="toggleGroupManager()">Close</button></div>
             <div class="group-settings-panel" *ngIf="showGroupManager" id="group-settings-panel" [attr.aria-busy]="groupLoading" (scroll)="dismissGroupMemberTooltips()">
                 @if (currentRole() === 'owner') {
-                    <details class="group-settings-section"><summary>Group picture</summary>
+                    <details class="group-settings-section group-picture-settings"><summary>Group picture <zwei-icon name="expand_more"></zwei-icon></summary>
                         <app-avatar class="edit" [id]="group.id" [group]="true" [editable]="true" [initials]="initials(group)"></app-avatar>
                     </details>
                 }
                 <section class="group-settings-section" *ngIf="canManageGroup()" aria-labelledby="group-name-settings"><div><h3 id="group-name-settings">Group name</h3><p>Choose a name people will recognize.</p></div><form (ngSubmit)="renameGroup()"><label for="group-name-settings-input">Name</label><div class="group-field-action"><input id="group-name-settings-input" [(ngModel)]="groupName" name="renameGroup" maxlength="80" [disabled]="groupLoading"><button type="submit" [disabled]="groupLoading">Save name</button></div></form></section>
-                <section class="group-settings-section" *ngIf="canManageGroup()" aria-labelledby="group-members-settings"><div><h3 id="group-members-settings">Members</h3><p>Search for a person, then select them before adding.</p></div><label for="group-member-search">Find a person</label><input id="group-member-search" [(ngModel)]="groupMemberQuery" name="groupMember" placeholder="Name or email" autocomplete="off" [disabled]="groupLoading" (input)="searchGroupMembers()"><div class="group-member-results" *ngIf="groupMemberResults.length" role="listbox" aria-label="Matching people"><button type="button" *ngFor="let user of groupMemberResults; trackBy: trackUserResult" role="option" [attr.aria-selected]="selectedGroupMember?.id === user.id" (click)="selectGroupMember(user)"><span><strong>{{ user.display_name }}</strong><small>{{ user.email }}</small></span><span>{{ selectedGroupMember?.id === user.id ? 'Selected' : 'Select' }}</span></button></div><p class="group-search-status" role="status" aria-live="polite" *ngIf="groupMemberSearchState === 'loading'">Searching people…</p><p class="group-search-status" role="status" aria-live="polite" *ngIf="groupMemberSearchState === 'results'">{{ groupMemberResults.length }} {{ groupMemberResults.length === 1 ? 'person' : 'people' }} found.</p><p class="group-search-status" role="status" aria-live="polite" *ngIf="groupMemberSearchState === 'empty'">No people found. Try another name or email.</p><app-notice *ngIf="groupMemberSearchState === 'error'" kind="error" message="Could not search for people. Try again." actionLabel="Retry" (action)="searchGroupMembers()"></app-notice><div class="group-field-action"><span class="group-selected-member" *ngIf="selectedGroupMember">Selected: {{ selectedGroupMember.display_name }}</span><button type="button" (click)="addGroupMember()" [disabled]="groupLoading || !selectedGroupMember">Add member</button></div>
+                <section class="group-settings-section" *ngIf="canManageGroup()" aria-labelledby="group-members-settings"><div class="group-member-heading"><h3 id="group-members-settings">Members</h3><button class="add-person-trigger" type="button" aria-label="Add person" title="Add person" aria-haspopup="dialog" [disabled]="groupLoading" (click)="addPerson.showModal()"><zwei-icon name="person_add_outline"></zwei-icon></button></div>
+                    <dialog #addPerson class="quick-controls group-add-person" aria-label="Add person" (keydown.escape)="$event.stopPropagation()" (close)="resetGroupMemberSearch()">
+                    <div class="group-member-heading"><strong>Add person</strong><button type="button" aria-label="Close Add person" (click)="addPerson.close()">×</button></div><label for="group-member-search">Find a person</label><input id="group-member-search" autofocus [(ngModel)]="groupMemberQuery" name="groupMember" placeholder="Name or email" autocomplete="off" [disabled]="groupLoading" (input)="searchGroupMembers()"><div class="group-member-results" *ngIf="groupMemberResults.length" role="listbox" aria-label="Matching people"><button type="button" *ngFor="let user of groupMemberResults; trackBy: trackUserResult" role="option" [attr.aria-selected]="selectedGroupMember?.id === user.id" (click)="selectGroupMember(user)"><span><strong>{{ user.display_name }}</strong><small>{{ user.email }}</small></span><span>{{ selectedGroupMember?.id === user.id ? 'Selected' : 'Select' }}</span></button></div><p class="group-search-status" role="status" aria-live="polite" *ngIf="groupMemberSearchState === 'loading'">Searching people…</p><p class="group-search-status" role="status" aria-live="polite" *ngIf="groupMemberSearchState === 'results'">{{ groupMemberResults.length }} {{ groupMemberResults.length === 1 ? 'person' : 'people' }} found.</p><p class="group-search-status" role="status" aria-live="polite" *ngIf="groupMemberSearchState === 'empty'">No people found. Try another name or email.</p><app-notice *ngIf="groupMemberSearchState === 'error'" kind="error" message="Could not search for people. Try again." actionLabel="Retry" (action)="searchGroupMembers()"></app-notice><div class="group-field-action"><span class="group-selected-member" *ngIf="selectedGroupMember">Selected: {{ selectedGroupMember.display_name }}</span><button type="button" (click)="addGroupMember(addPerson)" [disabled]="groupLoading || !selectedGroupMember">Add member</button></div>
+                    <app-notice *ngIf="groupError" kind="error" [message]="groupError"></app-notice>
+                    </dialog>
                     <app-group-member-list [members]="group.members" [actionsForMember]="groupMemberActionsFor" [loading]="groupLoading" [onlineUserIDs]="onlineUserIDs" [presenceReady]="presenceReady && socketReady" [currentUserID]="profile?.id" (action)="handleGroupMemberAction($event)"></app-group-member-list></section>
                 <app-notice *ngIf="groupError" kind="error" [message]="groupError"></app-notice><span class="group-settings-loading" *ngIf="groupLoading" role="status">Saving group settings…</span><section class="group-settings-section group-danger-zone"><div><h3>Group access</h3><p>Leaving removes this group from your chat list. Deleting removes it for everyone.</p></div><div class="group-danger-actions"><button type="button" (click)="leaveGroup()" [disabled]="groupLoading">Leave group</button><button type="button" *ngIf="canDeleteGroup()" (click)="deleteGroup()" [disabled]="groupLoading">Delete group</button></div></section>
             </div>
@@ -414,13 +418,18 @@
                 <strong>{{ headerDisplayName() }}
                     @if (selectedConversation?.kind === 'group') {
                         <small>{{ groupCallParticipants().length }} in call · {{ callDurationLabel() }}</small>
+                    } @else if (directCameraStage) {
+                        <small>In call · {{ callDurationLabel() }}</small>
                     }
                 </strong>
+                @if (directCameraStage && !compactStage) {
+                    <button class="minimize-stage" type="button" aria-label="Minimize call" (click)="onDirectCallSurfaceIntent({type: 'collapse'})"><zwei-icon name="expand_more"></zwei-icon></button>
+                }
                 @if (!compactStage && selectedConversation?.kind === 'group') {
                     <button type="button" class="minimize-stage" aria-label="Minimize group call" (click)="minimizeGroupCall()">
                         <zwei-icon name="expand_more"></zwei-icon>
                     </button>
-                    <button type="button" #members aria-label="Group members" (click)="toggleGroupPresence(members)"><zwei-icon name="people_outline"></zwei-icon></button>
+                    <button type="button" #members aria-label="Group members" aria-controls="group-presence-panel" [attr.aria-expanded]="showGroupPresence" (click)="$event.stopPropagation(); toggleGroupPresence(members)"><zwei-icon name="people_outline"></zwei-icon></button>
                     <button type="button" aria-label="More group call actions" title="More group call actions"
                             aria-haspopup="dialog" (click)="stageMore.showModal()">•••</button>
                 }
@@ -447,8 +456,8 @@
                 <button type="button" (click)="stageMore.close(); toggleStageMessages()">
                     <zwei-icon name="forum"></zwei-icon>{{ showingStageMessages ? 'Focus call' : 'Show messages' }}
                 </button>
-                @if (canManageGroup()) {
-                    <button type="button" (click)="$event.stopPropagation(); stageMore.close(); toggleGroupManager()"><zwei-icon name="group"></zwei-icon>Manage group</button>
+                @if (currentRole()) {
+                    <button type="button" (click)="$event.stopPropagation(); stageMore.close(); toggleGroupManager()"><zwei-icon name="people_outline"></zwei-icon>{{ canManageGroup() ? 'Manage group' : 'Group settings' }}</button>
                 }
                 <button type="button" (click)="stageMore.close(); changeSection('calls')"><zwei-icon name="call"></zwei-icon>Calls</button>
                 <button type="button" (click)="stageMore.close(); changeSection('me')"><zwei-icon name="person"></zwei-icon>Profile &amp; settings</button>
@@ -471,8 +480,12 @@
                 *ngIf="shouldRenderDirectCallSurface(directCallState.phase)"
                 class="call-panel"
                 [class.call-panel-full]="isCallSurfaceVisible()"
+                [class.direct-camera-stage]="directCameraStage"
+                [class.direct-audio-stage]="isCallSurfaceVisible() && !videoStage"
+                [cameraStage]="directCameraStage"
                 [class.call-panel-minimized]="isCallMinimized()"
                 [class.outgoing-call-strip]="directCallState.phase === 'outgoing' || directCallState.phase === 'requesting'"
+                [class.incoming-call-strip]="directCallState.phase === 'incoming'"
                 [class.outgoing-call-in-thread]="!!selectedConversation && selectedConversation.id === directCallState.conversationID"
                 [class.call-screen-active]="directCallState.screenShareStream || directCallState.remoteScreenStream"
                 [state]="directCallState"

@@ -86,7 +86,7 @@ export class CallCamera {
         try {
             const stream = await navigator.mediaDevices.getUserMedia({
                 audio: false,
-                video: {...preferredCapture('videoinput'), width: {ideal: 640, max: 640}, height: {ideal: 360, max: 360}, frameRate: {ideal: 15, max: 15}},
+                video: {...preferredCapture('videoinput'), width: {ideal: 1280, max: 1280}, height: {ideal: 720, max: 720}, frameRate: {ideal: 40, max: 40}},
             });
             if (generation !== this.generation) {
                 stream.getTracks().forEach(track => track.stop());

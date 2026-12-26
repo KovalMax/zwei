@@ -96,7 +96,9 @@ describe('CallCamera', () => {
 
         expect(getUserMedia).not.toHaveBeenCalled();
         await camera.toggle(publish, send);
-        expect(getUserMedia).toHaveBeenCalledWith(expect.objectContaining({audio: false, video: expect.any(Object)}));
+        expect(getUserMedia).toHaveBeenCalledWith({audio: false, video: expect.objectContaining({
+            width: {ideal: 1280, max: 1280}, height: {ideal: 720, max: 720}, frameRate: {ideal: 40, max: 40},
+        })});
         expect(send).toHaveBeenLastCalledWith(track);
         expect(publish).toHaveBeenLastCalledWith({cameraStream: stream, cameraPending: false});
 

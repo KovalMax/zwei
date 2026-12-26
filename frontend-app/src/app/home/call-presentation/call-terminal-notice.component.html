@@ -1,3 +1,3 @@
-<section class="call-terminal-notice group-call-terminal" [attr.role]="error ? 'alert' : 'status'" aria-live="polite" aria-label="Call status">
-    <zwei-icon [name]="group ? 'group' : 'call'"></zwei-icon><span class="call-terminal-message">{{ message }}</span><app-copy-support-reference *ngIf="supportRef" [reference]="supportRef" [compact]="true"></app-copy-support-reference><button *ngIf="rejoinable" type="button" (click)="rejoin.emit()">Rejoin call</button>
+<section class="call-terminal-notice group-call-terminal" [class.direct-call-terminal]="!group" [attr.role]="error ? 'alert' : 'status'" aria-live="polite" aria-label="Call status">
+    <zwei-icon [name]="group ? 'group' : 'phone_outline'"></zwei-icon><span class="call-terminal-message">{{ message }}</span><app-copy-support-reference *ngIf="supportRef" [reference]="supportRef" [compact]="true"></app-copy-support-reference><button *ngIf="rejoinable" type="button" (click)="rejoin.emit()">Rejoin call</button>
 </section>

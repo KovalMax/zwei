@@ -37,6 +37,7 @@ export class DirectCallSurfaceComponent {
     @Input() public outputSelectionSupported = false;
     @Input() public screenShareSupported = false;
     @Input() public full = false;
+    @Input() public cameraStage = false;
     @Input() public minimized = false;
     @Output() public readonly intent = new EventEmitter<DirectCallSurfaceIntent>();
 

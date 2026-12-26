@@ -484,8 +484,43 @@ app-home .people-list .conversation-row .person-option {
 app-home .conversation-row .person-option .person-avatar { grid-row: 1/3; margin: 0; width: 42px; height: 42px; }
 app-home .conversation-row .person-option .conversation-copy { grid-area: 1/2/3/3; padding: 0; min-width: 0; }
 app-home .conversation-copy small::before { content: attr(data-preview); }
-app-home .conversation-row .person-option .conversation-time { position: static; grid-area: 1/3; justify-self: end; }
-app-home .conversation-row .person-option .unread-count { position: static; grid-area: 2/3; justify-self: end; }
+app-home .conversation-row .person-option .conversation-meta {
+    grid-area: 1/3; display: flex; align-items: center; gap: 6px; justify-self: end; white-space: nowrap;
+}
+app-home .conversation-row .person-option :is(.conversation-time, .unread-count) { position: static; }
+app-home .group-member-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+app-home .workspace .group-manager .group-settings-panel .group-member-heading button.add-person-trigger {
+    display: grid; place-items: center; width: 44px; height: 44px; padding: 0;
+    background: transparent; color: var(--zwei-brand-text); border: 0; border-radius: 50%;
+}
+app-home .workspace .group-manager .group-settings-panel .group-member-heading button.add-person-trigger:enabled:hover { background: var(--zwei-brand-surface); }
+app-home .group-picture-settings summary {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    min-height: 44px; padding-inline: 8px; border-radius: 12px; cursor: pointer;
+    color: var(--chat-text-strong); font: 600 14px var(--zwei-font);
+}
+app-home .group-picture-settings summary::-webkit-details-marker { display: none; }
+app-home .group-picture-settings summary:hover { background: var(--grove-paper); }
+app-home .group-picture-settings summary:focus-visible { outline: 2px solid var(--zwei-focus); outline-offset: -2px; }
+app-home .group-picture-settings[open] summary zwei-icon { transform: rotate(180deg); }
+app-home .group-settings-panel dialog.group-add-person { padding: 16px; width: min(360px, calc(100% - 24px)); }
+app-home .group-settings-panel dialog.group-add-person > label { display: block; margin: 12px 0 6px; }
+app-home .group-settings-panel dialog.group-add-person > input { width: 100%; margin: 0 0 10px; }
+app-home .group-settings-panel dialog.group-add-person > input:focus-visible { outline: 2px solid var(--zwei-focus); outline-offset: -2px; }
+app-home .group-settings-panel dialog.group-add-person .group-member-heading strong { font: 700 17px/1.3 var(--zwei-font); }
+app-home .group-settings-panel dialog.group-add-person .group-member-heading button {
+    width: 44px; margin: 0; padding: 0; border: 0; border-radius: 50%; background: var(--grove-paper);
+    font: 500 22px/1 var(--zwei-font);
+}
+app-home .group-settings-panel dialog.group-add-person .group-field-action { justify-content: flex-end; margin-top: 8px; }
+app-home .group-settings-panel dialog.group-add-person .group-field-action button {
+    width: auto; margin: 0; border: 0; border-radius: 22px; background: var(--zwei-mint); color: var(--zwei-mint-ink);
+}
+app-home .group-settings-panel dialog.group-add-person .group-field-action button:disabled {
+    background: var(--grove-paper); color: var(--chat-muted);
+}
+html.light-theme app-home .workspace .conversation-rail .contact-row button:not(.contact-chat) { color: var(--zwei-brand-text); }
+html.light-theme app-home .workspace .conversation-rail .contact-row button[aria-pressed=true] { color: var(--zwei-brand-edge); }
 @media (hover: hover) and (pointer: fine) {
     app-home .people-list .conversation-row:not(:hover,:focus-within) .pin-chat { opacity: 0; }
 }
@@ -533,40 +568,56 @@ app-home .stage-messages form.composer .mention-trigger { display: none; }
 .member-title:focus-visible { outline:2px solid var(--zwei-focus); outline-offset:-2px; }
 .group-presence-trigger zwei-icon { display:inline-block; width:15px; height:15px; vertical-align:middle; margin-right:4px; }
 .group-presence-list > li > app-avatar { flex:none; width:32px; height:32px; border-radius:50%; background:var(--zwei-brand-surface); color:var(--zwei-brand-text); }
-app-home .group-presence-list > li {
-    display: grid; grid-template-columns: 32px 8px minmax(0, 1fr) auto;
-    min-height: 44px; align-items: center; padding-block: 0; background: transparent;
+app-home .workspace .group-presence-panel .group-presence-list {
+    grid-template-columns: 32px 8px minmax(0, 1fr) max-content max-content;
+    column-gap: 8px; padding-inline: 16px;
 }
-app-home .group-presence-list:has(.group-member-message) > li {
-    grid-template-columns: 32px 8px minmax(0, 1fr) auto 44px;
+app-home .workspace .group-presence-panel .group-presence-list:has(.group-member-message) {
+    grid-template-columns: 32px 8px minmax(0, 1fr) max-content max-content 44px;
+}
+app-home .workspace .group-presence-panel .group-presence-list > li {
+    display: grid; grid-template-columns: subgrid; grid-column: 1 / -1;
+    min-height: 44px; align-items: center; padding: 0; background: transparent;
 }
 app-home .group-presence-panel { width: min(384px, calc(100% - 24px)); }
+app-home .workspace .chat-panel > .group-presence-panel { z-index: 5; }
+app-home .workspace .chat-panel > .group-manager.group-access-only {
+    bottom: auto;
+    max-height: calc(100% - var(--chat-header-row-min-height, 72px) - 16px);
+}
 app-home .group-presence-heading:last-child { justify-content: flex-start; border-top: 1px solid var(--chat-line); border-bottom: 0; }
 app-home .group-presence-heading button { min-height: 44px; border: 0; border-radius: 22px; background: var(--grove-paper); }
-app-home .group-presence-name { display: flex; align-items: baseline; gap: 6px; }
+app-home .group-presence-name {
+    display: grid; grid-template-columns: subgrid; grid-column: 3 / span 2; column-gap: 8px; align-items: center;
+}
 app-home .group-presence-name strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-app-home .group-presence-name small { flex: none; color: var(--chat-muted); font-weight: 500; }
-app-home .group-presence-name small::before { content: '·'; margin-inline-end: 6px; }
+app-home .group-presence-name small { color: var(--chat-muted); font-weight: 500; }
 app-home .group-member-message { display: grid; place-items: center; flex: 0 0 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--chat-text-strong); cursor: pointer; }
 app-home .group-member-message zwei-icon { width: 18px; height: 18px; }
 app-home .group-member-message:hover { background: var(--grove-paper); }
 app-home .group-member-message:focus-visible { outline: 2px solid var(--zwei-focus); outline-offset: -2px; }
 
-app-home .workspace .chat-panel .outgoing-call-strip { --chat-header-row-min-height: 52px; background: var(--grove-panel); }
-app-home .workspace .outgoing-call-strip .zwei-call-frame-compact {
+app-home .workspace .chat-panel :is(.outgoing-call-strip, .incoming-call-strip) { background: var(--grove-panel); }
+app-home .workspace .chat-panel .outgoing-call-strip { --chat-header-row-min-height: 52px; }
+app-home .workspace :is(.outgoing-call-strip, .incoming-call-strip) .zwei-call-frame-compact {
     --chat-surface: var(--grove-panel);
     gap: 8px; background: var(--chat-surface); color: var(--chat-text-strong);
 }
-app-home .outgoing-call-strip .call-presentation-profile { gap: 8px; }
+app-home .outgoing-call-strip .call-presentation-profile { gap: 8px; min-height: 44px; }
+app-home .outgoing-call-strip .call-presentation-copy span { margin-top: 0; }
 app-home .outgoing-call-strip app-call-profile { display: grid; align-items: center; min-height: 44px; }
 app-home .outgoing-call-strip .call-presentation-avatar { display: none; }
 app-home .outgoing-call-strip.outgoing-call-in-thread .call-presentation-copy strong { display: none; }
 app-home .outgoing-call-strip .call-presentation-copy span { color: var(--chat-muted); font: 500 13px/1.35 var(--zwei-font); }
-app-home .outgoing-call-strip .call-actions button {
+app-home :is(.outgoing-call-strip, .incoming-call-strip) .call-actions button {
     min-height: 44px; padding-inline: 14px; border: 0; border-radius: 22px;
     background: var(--grove-paper); color: var(--chat-text-strong); font: 600 13px var(--zwei-font); cursor: pointer;
 }
-app-home .outgoing-call-strip .call-actions button:focus-visible { outline: 2px solid var(--zwei-focus); outline-offset: -2px; }
+app-home .incoming-call-strip .call-presentation-avatar { background: var(--zwei-brand-surface); color: var(--zwei-brand-text); }
+app-home .incoming-call-strip .call-presentation-copy strong { font: 700 15px/1.3 var(--zwei-font); }
+app-home .incoming-call-strip .call-actions .incoming-accept { background: var(--zwei-mint); color: var(--zwei-mint-ink); }
+app-home .incoming-call-strip .call-actions button { padding-inline: 10px; }
+app-home :is(.outgoing-call-strip, .incoming-call-strip) .call-actions button:focus-visible { outline: 2px solid var(--zwei-focus); outline-offset: -2px; }
 .thread-more { flex: 0 0 44px; width: 44px; height: 44px; border: 0; border-radius: 50%; background: transparent; color: var(--chat-text-strong); cursor: pointer; }
 .thread-more:focus-visible { outline: 2px solid var(--zwei-focus); outline-offset: -2px; }
 .thread-more:hover { background: var(--zwei-brand-surface); }
@@ -575,7 +626,7 @@ app-home .chat-header .quick-controls { white-space: normal; overflow-wrap: anyw
    results and expanded picture controls use just the outer settings scroll. */
 app-home .group-settings-panel .group-members { max-height: none; overflow: visible; margin-block: 0; }
 @media (min-height: 820px) {
-    app-home .chat-panel .group-manager .group-settings-panel:not(:has(details[open], .group-member-results, .group-selected-member, app-notice, .group-settings-loading)) {
+    app-home .chat-panel .group-manager .group-settings-panel:has(.group-members li:nth-child(6)):not(:has(details[open], .group-member-results, .group-selected-member, app-notice, .group-settings-loading)) {
         gap: 8px; padding-bottom: 10px;
         & > .group-settings-section { flex: none; gap: 5px; }
         & > .group-settings-section[aria-labelledby="group-members-settings"] {
@@ -584,7 +635,7 @@ app-home .group-settings-panel .group-members { max-height: none; overflow: visi
         & .group-danger-actions { display: flex; flex-direction: row; gap: 6px; }
         & .group-danger-actions button { min-width: 0; flex: 1; padding-inline: 5px; }
         & app-group-member-list { min-height: 0; flex: 1 1 auto; }
-        & .group-members { height: 100%; max-height: min(100%, var(--roster-aligned-height, 100%)); overflow: hidden auto; align-content: start; }
+        & .group-members { height: 100%; max-height: min(100%, 620px, var(--roster-aligned-height, 100%)); overflow: hidden auto; align-content: start; }
     }
 }
 app-home .past-calls .app-notice {
