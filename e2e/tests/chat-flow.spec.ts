@@ -2219,7 +2219,8 @@ async function setKeyboardViewport(page: Page, height: number | null): Promise<v
 }
 
 test('four group call participants can turn their cameras on independently', async ({browser}, testInfo) => {
-  test.setTimeout(150_000);
+  // Leave room for the final call-history checks after four browsers and the screenshot matrix run in CI.
+  test.setTimeout(180_000);
   const people = ['a', 'b', 'c', 'd'].map(letter => ({name: `Camera ${letter.toUpperCase()}`, email: uniqueEmail(`camera-${letter}`)}));
   const contexts = await Promise.all(people.map((_, index) =>
     browser.newContext({viewport: index === 3 ? {width: 390, height: 844} : {width: 1440, height: 900}})));
