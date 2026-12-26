@@ -9,13 +9,14 @@ import {BrowserV3AuthFacade} from './browser-v3-auth.facade';
 import {BrowserV3PendingLogout, BrowserV3SessionService} from './browser-v3-session.service';
 import {HostService} from './host.service';
 
-@Component({template: `{{ facade.pendingPurpose ?? 'idle' }}`})
+@Component({template: `{{ facade.pendingPurpose ?? (facade.logoutSessionEnded ? 'session_ended' : 'idle') }}`})
 class WaitingForLogout {
     readonly facade = inject(BrowserV3AuthFacade);
     private readonly destroyRef = inject(DestroyRef);
 
-    retry(operation: BrowserV3PendingLogout): void {
-        this.facade.retryLogout(operation).pipe(takeUntilDestroyed(this.destroyRef)).subscribe();
+    recover(operation: BrowserV3PendingLogout, local: boolean): void {
+        const result = local ? this.facade.finishLogoutHere(operation) : this.facade.retryLogout(operation);
+        result.pipe(takeUntilDestroyed(this.destroyRef)).subscribe();
     }
 }
 
@@ -448,7 +449,7 @@ describe('BrowserV3SessionService (staged)', () => {
         expect(adapter.selectedBinding()).toBeNull();
     });
 
-    it('updates a remounted sign-in view when a dispatched confirmation outlives its initiating view', async () => {
+    it.each(['receipt', 'local'])('updates a remounted sign-in view when dispatched %s recovery outlives its initiating view', async mode => {
         const fixture = TestBed.createComponent(WaitingForLogout);
         await signIn();
         const expected = {requestId: generation, binding};
@@ -457,17 +458,19 @@ describe('BrowserV3SessionService (staged)', () => {
         (await post('logout', body)).error(new ProgressEvent('error'));
         await original;
 
-        fixture.componentInstance.retry(expected);
+        const local = mode === 'local';
+        fixture.componentInstance.recover(expected, local);
         (await post('readiness', {})).flush({ready: true});
-        const receipt = await post('logout/retry', body);
+        const response = local ? await post('logout/settle', {...body, mode: 'session_only'}) : await post('logout/retry', body);
         fixture.destroy();
 
         const remounted = TestBed.createComponent(WaitingForLogout);
         await remounted.whenStable();
         expect(remounted.nativeElement.textContent).toBe('logout');
-        receipt.flush(null, {status: 204, statusText: 'No Content'});
+        if (local) response.flush(localLogoutResponse);
+        else response.flush(null, {status: 204, statusText: 'No Content'});
         await remounted.whenStable();
-        expect(remounted.nativeElement.textContent).toBe('idle');
+        expect(remounted.nativeElement.textContent).toBe(local ? 'session_ended' : 'idle');
     });
 
     it.each([
@@ -492,6 +495,159 @@ describe('BrowserV3SessionService (staged)', () => {
         expect(adapter.pendingLogoutOperation()).toEqual(replacement);
         http.expectNone(root + 'logout/retry');
         http.expectNone(root + 'logout');
+    });
+
+    const pendingLogout = {requestId, browserId, generation, purpose: 'logout', phase: 'dispatched'};
+    const logoutOperation = {requestId, binding};
+    const localLogoutFields = {...selectors, subject, cookie_name: cookieName, mode: 'session_only'};
+    const localLogoutResponse = {state: 'session_ended', retirement_required: true};
+
+    function storePendingLogout() {
+        const raw = JSON.stringify({scopeId: scope, binding, pending: pendingLogout, retiring: [nextCookie]});
+        localStorage.setItem(sessionKey, raw);
+        return raw;
+    }
+
+    it.each([
+        {status: 401, error: 'invalid credentials', unavailable: true},
+        {status: 409, error: 'browser cookie operation not available', unavailable: true},
+        {status: 401, error: 'browser cookie scope not confirmed', unavailable: false},
+        {status: 409, error: 'browser cookie scope conflict', unavailable: false},
+        {status: 503, error: 'browser cookie ledger unavailable', unavailable: false},
+    ])('only offers local recovery on definite receipt rejection ($status, $error)', async ({status, error, unavailable}) => {
+        const pending = storePendingLogout();
+        const retry = firstValueFrom(adapter.confirmAccountLogout(logoutOperation)).catch(failure => failure);
+        (await post('logout/retry', {...localLogoutFields, mode: 'account_wide'})).flush({error}, {status, statusText: 'Failure'});
+        expect(await retry).toMatchObject(unavailable ? {kind: 'logout-receipt-unavailable'} : {status});
+        expect(localStorage.getItem(sessionKey)).toBe(pending);
+    });
+
+    it.each(['response lost', 'durable write failed'])('reuses the exact local logout after reload if the %s', async fault => {
+        const pending = storePendingLogout();
+        const onComplete = vi.fn();
+        const result = firstValueFrom(adapter.finishLogoutHere(logoutOperation, onComplete)).catch(error => error);
+        const request = await post('logout/settle', localLogoutFields);
+        if (fault === 'response lost') {
+            request.error(new ProgressEvent('error'));
+        } else {
+            vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => { throw new Error('storage blocked'); });
+            request.flush(localLogoutResponse);
+        }
+        expect(await result).toMatchObject(fault === 'response lost' ? {status: 0} : {kind: 'storage-unavailable'});
+        expect(onComplete).not.toHaveBeenCalled();
+        expect(localStorage.getItem(sessionKey)).toBe(pending);
+
+        reloadAdapter();
+        expect(adapter.pendingLogoutOperation()).toEqual(logoutOperation);
+        const retried = firstValueFrom(adapter.finishLogoutHere(logoutOperation, onComplete));
+        (await post('logout/settle', localLogoutFields)).flush(localLogoutResponse);
+        await expect(retried).resolves.toBeUndefined();
+        expect(onComplete).toHaveBeenCalledOnce();
+        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}')).toEqual({
+            scopeId: scope, binding: null, pending: null, retiring: [nextCookie, cookieName], logoutSessionEnded: true,
+        });
+        reloadAdapter();
+        expect(adapter.logoutSessionEnded()).toBe(true);
+        expect(adapter.pendingLogoutOperation()).toBeNull();
+        expect(adapter.selectedBinding()).toBeNull();
+    });
+
+    it.each([
+        {status: 404, body: {error: 'not found'}, rejection: {status: 404}},
+        {status: 204, body: null, rejection: {kind: 'invalid-response'}},
+        {status: 200, body: {state: 'unknown', retirement_required: true}, rejection: {kind: 'invalid-response'}},
+        {status: 200, body: {state: 'session_ended', retirement_required: 'true'}, rejection: {kind: 'invalid-response'}},
+        {status: 200, body: {...localLogoutResponse, unexpected: true}, rejection: {kind: 'invalid-response'}},
+        {status: 409, body: {error: 'browser cookie operation not available'}, rejection: {status: 409}},
+    ])('keeps the selection blocked on an unconfirmed local logout ($status, $body)', async ({status, body, rejection}) => {
+        const pending = storePendingLogout();
+        const onComplete = vi.fn();
+        const result = firstValueFrom(adapter.finishLogoutHere(logoutOperation, onComplete)).catch(error => error);
+        (await post('logout/settle', localLogoutFields)).flush(body, {status, statusText: 'Response'});
+        expect(await result).toMatchObject(rejection);
+        expect(localStorage.getItem(sessionKey)).toBe(pending);
+        expect(onComplete).not.toHaveBeenCalled();
+        expect(adapter.selectedBinding()).toBeNull();
+    });
+
+    it('dismisses the original selection once on account confirmation without queuing an already retired proof', async () => {
+        storePendingLogout();
+        const onComplete = vi.fn();
+        const confirmed = firstValueFrom(adapter.finishLogoutHere(logoutOperation, onComplete));
+        const duplicate = firstValueFrom(adapter.finishLogoutHere(logoutOperation, onComplete)).catch(error => error);
+        (await post('logout/settle', localLogoutFields)).flush({state: 'account_confirmed', retirement_required: false});
+        await expect(confirmed).resolves.toBeUndefined();
+        expect(await duplicate).toMatchObject({kind: 'scope-changed'});
+        expect(onComplete).toHaveBeenCalledOnce();
+        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}')).toEqual({scopeId: scope, binding: null, pending: null, retiring: [nextCookie]});
+        expect(adapter.logoutSessionEnded()).toBe(false);
+    });
+
+    it('ignores a local logout response and a queued action when the original operation is replaced', async () => {
+        storePendingLogout();
+        const onComplete = vi.fn();
+        const result = firstValueFrom(adapter.finishLogoutHere(logoutOperation, onComplete)).catch(error => error);
+        const request = await post('logout/settle', localLogoutFields);
+        const queued = firstValueFrom(adapter.finishLogoutHere(logoutOperation, onComplete)).catch(error => error);
+        const replacement = {scopeId: scope, binding: {...binding, cookieName: nextCookie},
+            pending: {...pendingLogout, requestId: subject}, retiring: []};
+        localStorage.setItem(sessionKey, JSON.stringify(replacement));
+        request.flush(localLogoutResponse);
+        expect(await result).toMatchObject({kind: 'scope-changed'});
+        expect(await queued).toMatchObject({kind: 'scope-changed'});
+        expect(onComplete).not.toHaveBeenCalled();
+        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}')).toEqual(replacement);
+    });
+
+    const idleAfterLocalLogout = {scopeId: scope, binding: null, pending: null, retiring: [nextCookie], logoutSessionEnded: true};
+
+    it.each(['reservation failure', 'wrong password'])('preserves the local logout warning after a %s', async fault => {
+        localStorage.setItem(sessionKey, JSON.stringify(idleAfterLocalLogout));
+        const result = firstValueFrom(adapter.login(login)).catch(error => error);
+        const reservation = await post('cookies/reserve', {...selectors, purpose: 'password'});
+        expect(adapter.logoutSessionEnded()).toBe(true);
+        if (fault === 'reservation failure') {
+            reservation.flush({error: 'browser cookie ledger unavailable'}, {status: 503, statusText: 'Unavailable'});
+        } else {
+            reservation.flush({deadline}, {status: 201, statusText: 'Created'});
+            const request = await post('login', {...selectors, email: login.email, password: login.password, device_id: login.deviceId});
+            request.flush({error: 'invalid credentials'}, {status: 401, statusText: 'Unauthorized'});
+        }
+        expect(await result).toMatchObject({status: fault === 'reservation failure' ? 503 : 401});
+        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}')).toEqual(idleAfterLocalLogout);
+        reloadAdapter();
+        expect(adapter.logoutSessionEnded()).toBe(true);
+    });
+
+    it('shows the local logout warning after remount while a cancelled invitation reservation is pending', async () => {
+        localStorage.setItem(sessionKey, JSON.stringify(idleAfterLocalLogout));
+        const cancelled = adapter.registerInvitation({...login, displayName: 'Example', invitationCode: 'test-invite'}).subscribe();
+        const reservation = await post('cookies/reserve', {...selectors, purpose: 'invitation'});
+        cancelled.unsubscribe();
+
+        const signIn = TestBed.createComponent(WaitingForLogout);
+        await signIn.whenStable();
+        expect(signIn.nativeElement.textContent).toBe('session_ended');
+
+        reservation.flush({deadline}, {status: 201, statusText: 'Created'});
+        await vi.waitFor(() => expect(localStorage.getItem(sessionKey)).toBe(JSON.stringify(idleAfterLocalLogout)));
+        await signIn.whenStable();
+        expect(signIn.nativeElement.textContent).toBe('session_ended');
+        http.expectNone(root + 'register/invitation');
+    });
+
+    it('clears the local logout warning after the new sign-in proof is observed', async () => {
+        localStorage.setItem(sessionKey, JSON.stringify(idleAfterLocalLogout));
+        const result = firstValueFrom(adapter.login(login));
+        await reserve('password');
+        const request = await post('login', {...selectors, email: login.email, password: login.password, device_id: login.deviceId});
+        request.flush(response());
+        const observe = await post('cookies/observe', {scope_id: scope, cookie_name: cookieName});
+        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').logoutSessionEnded).toBe(true);
+        observe.flush({newly_observed: true});
+        await expect(result).resolves.toMatchObject({binding});
+        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}')).toEqual({scopeId: scope, binding, pending: null, retiring: [nextCookie]});
+        expect(adapter.logoutSessionEnded()).toBe(false);
     });
 
     it('does not dispatch a writer when the ledger reports capacity, even after an interrupted reserve', async () => {
@@ -650,7 +806,7 @@ describe('BrowserV3SessionService (staged)', () => {
     it('sends only stored nonsecret selectors for OTP fence and restart, and retains them on a failed barrier', async () => {
         const challengeId = 'M'.repeat(42) + 'A';
         localStorage.setItem(sessionKey, JSON.stringify({
-            scopeId: scope, binding: null, retiring: [],
+            scopeId: scope, binding: null, retiring: [], logoutSessionEnded: true,
             pending: {requestId, browserId, generation, purpose: 'otp', phase: 'dispatched', challengeId, deviceId: login.deviceId},
         }));
         const fields = {scope_id: scope, challenge_id: challengeId, device_id: login.deviceId};
@@ -658,11 +814,15 @@ describe('BrowserV3SessionService (staged)', () => {
         (await post('login/code/restart', fields)).flush({reason: 'challenge_not_expired'}, {status: 409, statusText: 'Conflict'});
         expect(await restart).toMatchObject({status: 409});
         expect(adapter.pendingPurpose()).toBe('otp');
+        reloadAdapter();
+        expect(adapter.pendingPurpose()).toBe('otp');
+        expect(adapter.logoutSessionEnded()).toBe(true);
         const fence = firstValueFrom(adapter.recoverOtp('fence'));
         (await post('login/code/fence', fields)).flush(null, {status: 204, statusText: 'No Content'});
         await expect(fence).resolves.toBeUndefined();
         expect(adapter.pendingPurpose()).toBeNull();
         expect(adapter.selectedBinding()).toBeNull();
+        expect(adapter.logoutSessionEnded()).toBe(true);
     });
 
     it('uses the ordinary v3 registration route without bootstrapping a scope or sending a password', async () => {

@@ -6,7 +6,7 @@ import {BrowserAuthMaintenanceError} from '../auth/browser-v3-auth.facade';
 import {BrowserV3PendingLogout, sameV3PendingLogout} from '../auth/browser-v3-session.service';
 import {Router} from '@angular/router';
 import {finalize, take, takeUntil} from 'rxjs/operators';
-import {interval, Subject, Subscription} from 'rxjs';
+import {interval, Observable, Subject, Subscription} from 'rxjs';
 import {HttpErrorResponse} from '@angular/common/http';
 import {ControlsOf} from '../shared/model/controlOf';
 import {getDeviceID, Login} from './login';
@@ -30,8 +30,22 @@ export class LoginComponent implements OnInit, OnDestroy {
     public get restoreFailure() { return this.client.restoreFailure; }
     public get pendingLogout() { return this.client.pendingLogout; }
     public get pendingLogoutOperation() { return this.client.pendingLogoutOperation; }
-    public get logoutRecoveryError(): boolean {
-        return this.failedLogout !== undefined && sameV3PendingLogout(this.pendingLogoutOperation, this.failedLogout);
+    public get logoutSessionEnded(): boolean { return this.client.logoutSessionEnded; }
+    public get retryLogoutMessage(): string {
+        const state = this.logoutRecoveryState;
+        if (state === 'retry_failed') return 'Could not confirm sign out. Try again.';
+        if (state) return 'Sign out is not complete.';
+        return 'Sign out is not complete. Retry before signing in or restoring a session.';
+    }
+    public get finishLogoutMessage(): string {
+        const state = this.logoutRecoveryState;
+        if (state !== 'receipt_unavailable' && state !== 'local_failed') return '';
+        const explanation = 'The account-wide sign out could not be confirmed. Finish signing out here to end this session. Other sessions may remain active.';
+        return state === 'local_failed' ? 'Could not confirm local sign out. ' + explanation : explanation;
+    }
+    private get logoutRecoveryState() {
+        const recovery = this.logoutRecovery;
+        return recovery && sameV3PendingLogout(this.pendingLogoutOperation, recovery.operation) ? recovery.state : undefined;
     }
     public get pendingVerification() { return this.client.pendingVerification; }
     public get canRetryCode() { return this.mode === 'code' && !!this.challengeId && this.client.canRetryLoginCode(this.challengeId); }
@@ -42,8 +56,11 @@ export class LoginComponent implements OnInit, OnDestroy {
     public sessionNotice = '';
     public verificationRecoveryError = '';
     public verificationRecovered = '';
-    public logoutRetryInFlight = false;
-    private failedLogout?: BrowserV3PendingLogout;
+    public logoutRecoveryInFlight = false;
+    private logoutRecovery?: {
+        operation: BrowserV3PendingLogout;
+        state: 'retry_failed' | 'receipt_unavailable' | 'local_failed';
+    };
     public errorMessage = '';
     public loginForm: FormGroup<ControlsOf<Login>>;
     public readonly codeForm = new FormGroup({code: new FormControl('', {nonNullable: true, validators: [Validators.required, Validators.pattern(/^[0-9]{8}$/)]})});
@@ -280,15 +297,32 @@ export class LoginComponent implements OnInit, OnDestroy {
     }
 
     public retryLogout(expected: BrowserV3PendingLogout): void {
-        if (this.isLoading || this.logoutRetryInFlight || !sameV3PendingLogout(this.pendingLogoutOperation, expected)) return;
-        this.logoutRetryInFlight = true;
-        this.failedLogout = undefined;
-        this.client.retryPendingLogout(expected).pipe(takeUntil(this.destroyed), finalize(() => {
-            this.logoutRetryInFlight = false;
+        this.runLogoutRecovery(expected, () => this.client.retryPendingLogout(expected), false);
+    }
+
+    public finishLogoutHere(expected: BrowserV3PendingLogout): void {
+        if (!this.finishLogoutMessage) return;
+        this.runLogoutRecovery(expected, () => this.client.finishLogoutHere(expected), true);
+    }
+
+    private runLogoutRecovery(expected: BrowserV3PendingLogout, recover: () => Observable<void>, local: boolean): void {
+        if (this.isLoading || this.logoutRecoveryInFlight || !sameV3PendingLogout(this.pendingLogoutOperation, expected)) return;
+        this.logoutRecoveryInFlight = true;
+        recover().pipe(takeUntil(this.destroyed), finalize(() => {
+            this.logoutRecoveryInFlight = false;
             this.changeDetector.markForCheck();
-        })).subscribe({error: () => {
-            if (sameV3PendingLogout(this.pendingLogoutOperation, expected)) this.failedLogout = expected;
-        }});
+        })).subscribe({
+            next: () => { this.logoutRecovery = undefined; },
+            error: (error: unknown) => {
+                if (!sameV3PendingLogout(this.pendingLogoutOperation, expected)) return;
+                const receiptUnavailable = error instanceof BrowserCookieLedgerError && error.kind === 'logout-receipt-unavailable';
+                const current = this.logoutRecoveryState;
+                let state = current ?? 'retry_failed';
+                if (local) state = 'local_failed';
+                else if (receiptUnavailable) state = 'receipt_unavailable';
+                this.logoutRecovery = {operation: expected, state};
+            },
+        });
     }
 
     public get email() {

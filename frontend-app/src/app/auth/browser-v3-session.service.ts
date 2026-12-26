@@ -68,6 +68,11 @@ export class BrowserV3SessionService {
         } catch { return null; }
     }
 
+    logoutSessionEnded(): boolean {
+        try { return this.readIntent().current.logoutSessionEnded === true; }
+        catch { return false; }
+    }
+
     get sessionStorageKey(): string {
         return `zwei.auth.v3.session:${new URL(this.host.browserCookieLedgerEndpoint()).origin}`;
     }
@@ -265,6 +270,51 @@ export class BrowserV3SessionService {
 
     /** Confirm the existing proof-bound receipt; never resend an account-wide revocation. */
     confirmAccountLogout(expected: BrowserV3PendingLogout, onIntentChange?: () => void): Observable<void> {
+        return this.withPendingLogout(expected, (scope, tx, binding, pending) =>
+            this.sendLogout(scope, tx, binding, pending, 'logout/retry', onIntentChange).pipe(catchError(error => {
+                tx.assertCurrent();
+                // The receipt route also needs the original cookie. Its absence
+                // can still allow session-only resolution under the confirmed scope.
+                if (error instanceof HttpErrorResponse) {
+                    const message = field(error.error, 'error');
+                    if ((error.status === 401 && message === 'invalid credentials') ||
+                        (error.status === 409 && message === 'browser cookie operation not available')) {
+                        throw new BrowserCookieLedgerError('logout-receipt-unavailable');
+                    }
+                }
+                throw error;
+            })),
+        );
+    }
+
+    /** Call only when the user explicitly chooses to end the selected session. */
+    finishLogoutHere(expected: BrowserV3PendingLogout, onComplete: () => void): Observable<void> {
+        return this.withPendingLogout(expected, (scope, tx, binding, pending) =>
+            scope.postSession('logout/settle', {
+                ...selectorsFields(pending), subject: binding.subject, cookie_name: binding.cookieName, mode: 'session_only',
+            }, 200).pipe(map(body => {
+                const state = field(body, 'state');
+                const retirementRequired = field(body, 'retirement_required');
+                if ((state !== 'account_confirmed' && state !== 'session_ended') || typeof retirementRequired !== 'boolean' ||
+                    typeof body !== 'object' || body === null || Object.keys(body).length !== 2) {
+                    throw new BrowserCookieLedgerError('invalid-response');
+                }
+                scope.assertCurrent();
+                tx.write({
+                    ...tx.current, binding: null, pending: null,
+                    retiring: retirementRequired ? this.rememberRetirement(tx, binding.cookieName) : tx.current.retiring,
+                    logoutSessionEnded: state === 'session_ended' ? true : undefined,
+                });
+                onComplete();
+            })),
+        );
+    }
+
+    private withPendingLogout(
+        expected: BrowserV3PendingLogout,
+        action: (scope: SelectedBrowserCookieScope, tx: BrowserV3IntentTransaction,
+                 binding: BrowserV3Binding, request: BrowserV3RequestSelectors) => Observable<void>,
+    ): Observable<void> {
         return this.owned(interested => this.ledger.runLocked(select => {
             const tx = this.readIntent();
             const {pending, binding} = tx.current;
@@ -273,7 +323,8 @@ export class BrowserV3SessionService {
             }
             return select(binding.scopeId).pipe(switchMap(scope => {
                 this.assertInterested(interested);
-                return this.sendLogout(scope, tx, binding, pending, 'logout/retry', onIntentChange);
+                tx.assertCurrent();
+                return action(scope, tx, binding, pending);
             }));
         }));
     }
@@ -424,7 +475,7 @@ export class BrowserV3SessionService {
                     this.assertInterested(interested);
                     scope.assertCurrent();
                     tx.write({
-                        ...tx.current, binding: issued.binding, pending: null,
+                        ...tx.current, binding: issued.binding, pending: null, logoutSessionEnded: undefined,
                         retiring: source ? this.rememberRetirement(tx, source.cookieName) : tx.current.retiring,
                     });
                     return issued;
@@ -472,7 +523,10 @@ export class BrowserV3SessionService {
             ...selectorsFields(request), subject: binding.subject, cookie_name: binding.cookieName, mode: 'account_wide',
         }, 204).pipe(map(() => {
             scope.assertCurrent();
-            tx.write({...tx.current, binding: null, pending: null, retiring: [...tx.current.retiring, binding.cookieName]});
+            tx.write({
+                ...tx.current, binding: null, pending: null, logoutSessionEnded: undefined,
+                retiring: this.rememberRetirement(tx, binding.cookieName),
+            });
             // The request may still own the lock after its initiating view has gone away.
             onIntentChange?.();
         }));

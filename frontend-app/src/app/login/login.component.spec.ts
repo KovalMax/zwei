@@ -3,6 +3,7 @@ import {ComponentFixture, TestBed} from '@angular/core/testing';
 import {LoginComponent} from './login.component';
 import {AppModule} from '../app.module';
 import {AuthService, LoginCodeWrongError, VerificationRestartPendingError} from '../auth/auth.service';
+import {BrowserCookieLedgerError} from '../auth/browser-cookie-ledger.model';
 import {of, Subject, throwError} from 'rxjs';
 import {Token} from '../auth/token';
 import {HostService} from '../auth/host.service';
@@ -107,6 +108,102 @@ describe('LoginComponent', () => {
         response.error(new HttpErrorResponse({status: 409}));
         await fixture.whenStable();
         expect(fixture.nativeElement.textContent).not.toContain('Could not confirm sign out.');
+    });
+
+    const finishLabel = 'Finish signing out here';
+    const sessionEndedWarning = 'This session has ended. Other sessions may still be active. To end them, sign in again and choose Sign out all sessions.';
+
+    it('offers local logout after a missing receipt and requires a separate click', async () => {
+        const auth = TestBed.inject(AuthService);
+        const receipt = new Subject<void>();
+        const settlement = new Subject<void>();
+        const retry = vi.spyOn(auth, 'retryPendingLogout').mockReturnValueOnce(receipt)
+            .mockReturnValueOnce(throwError(() => new HttpErrorResponse({status: 503})));
+        const finish = vi.spyOn(auth, 'finishLogoutHere').mockReturnValue(settlement);
+        component.email.setValue('person@example.com');
+        replaceIntent({binding, pending});
+        await fixture.whenStable();
+        expect(button(finishLabel)).toBeUndefined();
+        button('Retry sign out')?.click();
+        receipt.error(new BrowserCookieLedgerError('logout-receipt-unavailable'));
+        await fixture.whenStable();
+        expect(retry).toHaveBeenCalledExactlyOnceWith({requestId: pending.requestId, binding});
+        expect(fixture.nativeElement.textContent).toContain('Other sessions may remain active.');
+        expect(finish).not.toHaveBeenCalled();
+        expect(button('Send sign-in code')?.disabled).toBe(true);
+        button('Retry sign out')?.click();
+        await fixture.whenStable();
+        expect(fixture.nativeElement.textContent).not.toContain('Could not confirm sign out. Try again.');
+        const action = button(finishLabel);
+        expect(action).toBeDefined();
+        action?.click();
+        action?.click();
+        button('Retry sign out')?.click();
+        expect(finish).toHaveBeenCalledExactlyOnceWith({requestId: pending.requestId, binding});
+        expect(retry).toHaveBeenCalledTimes(2);
+
+        settlement.error(new HttpErrorResponse({status: 404}));
+        await fixture.whenStable();
+        expect(fixture.nativeElement.textContent).toContain('Could not confirm local sign out.');
+        expect(button(finishLabel)?.disabled).toBe(false);
+        expect(button('Send sign-in code')?.disabled).toBe(true);
+        expect(component.email.value).toBe('person@example.com');
+    });
+
+    it('drops the local logout action when its pending request is replaced', async () => {
+        const auth = TestBed.inject(AuthService);
+        vi.spyOn(auth, 'retryPendingLogout').mockReturnValue(throwError(() => new BrowserCookieLedgerError('logout-receipt-unavailable')));
+        const finish = vi.spyOn(auth, 'finishLogoutHere');
+        replaceIntent({binding, pending});
+        await fixture.whenStable();
+        button('Retry sign out')?.click();
+        await fixture.whenStable();
+        const action = button(finishLabel);
+        expect(action).toBeDefined();
+        replaceIntent({binding, pending: {...pending, requestId: 'f0b48395-ca89-453d-9f4f-2cbc7e7b5118'}});
+        action?.click();
+        await fixture.whenStable();
+        expect(finish).not.toHaveBeenCalled();
+        expect(button(finishLabel)).toBeUndefined();
+        expect(button('Retry sign out')).toBeDefined();
+    });
+
+    it('shows a sibling’s local-only outcome until a later session replaces it', async () => {
+        const auth = TestBed.inject(AuthService);
+        const maintenance = vi.spyOn(auth, 'maintenance', 'get').mockReturnValue(false);
+        component.email.setValue('person@example.com');
+        replaceIntent({binding, pending});
+        await fixture.whenStable();
+        expect(button('Send sign-in code')?.disabled).toBe(true);
+        expect(fixture.nativeElement.textContent).not.toContain(sessionEndedWarning);
+        replaceIntent({logoutSessionEnded: true});
+        await fixture.whenStable();
+        expect(fixture.nativeElement.textContent).toContain(sessionEndedWarning);
+        expect(button('Send sign-in code')?.disabled).toBe(false);
+        expect(auth.token.value).toBeNull();
+
+        maintenance.mockReturnValue(true);
+        replaceIntent({logoutSessionEnded: true});
+        await fixture.whenStable();
+        expect(fixture.nativeElement.textContent).toContain(sessionEndedWarning);
+        expect(button('Check again')).toBeDefined();
+        maintenance.mockReturnValue(false);
+
+        replaceIntent({logoutSessionEnded: true, pending: {...pending, purpose: 'password'}});
+        await fixture.whenStable();
+        expect(button('Check sign-in')).toBeDefined();
+        expect(fixture.nativeElement.textContent).toContain(sessionEndedWarning);
+
+        replaceIntent({logoutSessionEnded: true, binding: {...binding, generation: crypto.randomUUID()}});
+        await fixture.whenStable();
+        expect(button('Check sign-in')).toBeUndefined();
+        expect(fixture.nativeElement.textContent).not.toContain(sessionEndedWarning);
+        replaceIntent({binding, pending});
+        await fixture.whenStable();
+        expect(button('Retry sign out')).toBeDefined();
+        replaceIntent({});
+        await fixture.whenStable();
+        expect(fixture.nativeElement.textContent).not.toContain(sessionEndedWarning);
     });
 
     it('should create', () => {

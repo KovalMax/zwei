@@ -12,7 +12,7 @@ import {HostService} from './host.service';
 
 type LedgerRoute = 'bootstrap' | 'confirm' | 'observe' | 'reserve' | 'status' | 'retire' | 'retire/confirm' | 'retire/expired' | 'scope/conflict' | 'request/status';
 type SessionRoute = 'login' | 'refresh' | 'register/invitation' | 'activate/setup' | 'login/code/request' | 'login/code/verify' |
-    'login/code/fence' | 'login/code/restart' | 'logout' | 'logout/retry';
+    'login/code/fence' | 'login/code/restart' | 'logout' | 'logout/retry' | 'logout/settle';
 
 export interface BrowserV3Readiness {
     readonly ready: boolean;

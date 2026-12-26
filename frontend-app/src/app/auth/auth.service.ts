@@ -46,6 +46,7 @@ export class AuthService {
     set restoreFailure(value: RestoreFailure | null) { this.browser.restoreFailure = value; }
     get pendingLogout(): boolean { return this.browser.pendingPurpose === 'logout'; }
     get pendingLogoutOperation(): BrowserV3PendingLogout | null { return this.browser.pendingLogoutOperation; }
+    get logoutSessionEnded(): boolean { return this.browser.logoutSessionEnded; }
     get pendingVerification(): boolean { return this.browser.pendingPurpose === 'otp'; }
     get pendingSession(): boolean { return !!this.browser.pendingPurpose && this.browser.pendingPurpose !== 'logout' && this.browser.pendingPurpose !== 'otp'; }
     get requiresExplicitSession(): boolean { return false; }
@@ -92,6 +93,7 @@ export class AuthService {
     restore(): Observable<Token | null> { return this.browser.restore(); }
     logout(revoke = true): Observable<void> { return this.browser.logout(revoke); }
     retryPendingLogout(expected: BrowserV3PendingLogout): Observable<void> { return this.browser.retryLogout(expected); }
+    finishLogoutHere(expected: BrowserV3PendingLogout): Observable<void> { return this.browser.finishLogoutHere(expected); }
     recoverPendingVerification(): Observable<VerificationRecoveryOutcome> { return this.browser.recoverOtp(); }
     recoverPendingSession(): Observable<Token | null> { return this.browser.recoverSession(); }
     get canRestartPassword(): boolean { return this.browser.canRestartPassword; }
