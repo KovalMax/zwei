@@ -12,9 +12,10 @@ import {actionableMessage} from './message-actions.directive';
 import {CallHistoryService, CallRecord, mergeTimeline} from './call-history.service';
 import {unreadBoundary} from './timeline';
 import {applyChatAppearance} from '../shared/browser-preferences';
-import {BehaviorSubject, finalize, fromEvent, map, merge, Observable, Subscription, timer} from 'rxjs';
+import {BehaviorSubject, catchError, EMPTY, finalize, from, fromEvent, map, merge, mergeMap, Observable, Subject, Subscription, switchMap, takeUntil, tap, timeout, timer} from 'rxjs';
 import {Conversation, GroupConversation, GroupMember, GroupRole} from './conversation.model';
 import {compareConversationActivityDescending} from './conversation-activity';
+import {ConversationReadState, ReadPosition} from './conversation-read-state';
 import {ConversationService, GroupProjectionNotFoundError} from './conversation.service';
 import {HomeGroupAccessContext, HomeGroupAccessFacade, HomeGroupAccessOutcome} from './home-group-access-facade.service';
 import {Message, messageDateLabel, messageDateTimeLabel, messageTextSegments, MessageMention, updateMentionRanges} from './message.model';
@@ -50,9 +51,29 @@ const REPLY_JUMP_PAGE_LIMIT = 10;
 const MAX_OUTGOING_MESSAGES = 50;
 const MAX_OUTGOING_IN_FLIGHT = 4;
 const OUTGOING_ACK_TIMEOUT_MS = 10_000;
+const READ_CONFIRMATION_TIMEOUT_MS = 10_000;
+const UNREAD_REFRESH_TIMEOUT_MS = 10_000;
+const UNREAD_GROUP_RECHECK_CONCURRENCY = 2;
 const OUTGOING_FALLBACK_HISTORY_WAIT_MS = 10_000;
 const MAX_UNANSWERED_ATTEMPTS = 4;
 const TRANSIENT_SEND_REJECTIONS = new Set(['server busy; retry', 'message rate limit exceeded', 'message store unavailable', 'could not persist message']);
+
+interface ReadSubmission {
+    position: ReadPosition;
+    timeout: number;
+    optimistic: boolean;
+}
+
+interface UnreadRefreshTarget {
+    state: ConversationReadState;
+    retries: number;
+    cancelPoint?: Subject<void>;
+}
+
+interface UnreadRefresh {
+    subscription: Subscription;
+    targets: Map<string, UnreadRefreshTarget>;
+}
 
 interface OutgoingMessage {
     readonly message: Readonly<Message>;
@@ -420,7 +441,7 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     private resumeVisibleThread(): void {
         if (!this.selectedConversation || this.threadHidden) return;
-        if (this.markSelectedConversationRead()) this.clearSelectedConversationUnreadCount();
+        this.markSelectedConversationRead();
         if (!this.awayFromLatest) this.scrollToLatest();
     }
 
@@ -428,7 +449,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.stageMessages = !this.showingStageMessages;
         if (this.stageMessages) {
             if (!this.awayFromLatest) this.scrollToLatest();
-            if (this.markSelectedConversationRead()) this.clearSelectedConversationUnreadCount();
+            this.markSelectedConversationRead();
         }
     }
 
@@ -478,7 +499,13 @@ export class HomeComponent implements OnInit, OnDestroy {
     private groupCallStateSubscription?: Subscription;
     private readonly peerReadSequences = new Map<string, number>();
     private readonly groupReads = new GroupReadProjection();
-    private readonly ownReadSequences = new Map<string, number>();
+    private readonly conversationReads = new Map<string, ConversationReadState>();
+    private readonly readSubmissions = new Map<string, ReadSubmission>();
+    private readVersion = 0;
+    private readSessionEnded = false;
+    private readonly unreadRefreshIDs = new Map<string, number>();
+    private unreadRefreshScheduled = false;
+    private unreadRefreshRequest?: UnreadRefresh;
     public showDepartedGroupStatus = false;
     public pushCallNotice = '';
     public highlightedMessageID?: string;
@@ -571,6 +598,10 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.socketSubscriptions.add(this.authService.sessionChanges?.subscribe(() => {
             this.clearSessionDrafts();
             this.clearOutgoingMessages();
+            // This Home belongs to the session that opened it. A late profile response cannot reopen read ownership.
+            this.readSessionEnded = true;
+            this.resetConversationReads();
+            this.beginConversationSnapshot();
             this.changeDetector.markForCheck();
         }));
         const viewport = window.visualViewport;
@@ -579,7 +610,11 @@ export class HomeComponent implements OnInit, OnDestroy {
                 .subscribe(() => this.updateTypingViewport()));
         }
         this.socketSubscriptions.add(this.authService.profile().subscribe({next: profile => {
-            if (this.profile && this.profile.id !== profile.id) this.clearSessionDrafts();
+            if (this.profile && this.profile.id !== profile.id) {
+                this.clearSessionDrafts();
+                this.resetConversationReads();
+                this.beginConversationSnapshot();
+            }
             this.profile = profile;
             this.receipts?.applied(this.messages, profile.id);
             this.resolveUnreadBoundary();
@@ -601,7 +636,10 @@ export class HomeComponent implements OnInit, OnDestroy {
             this.connectionState = state;
             this.socketReady = state === 'ready';
             this.recoveryWaitingForConversationSnapshot = state === 'recovering';
-            if (!this.socketReady) this.pauseOutgoingMessages();
+            if (!this.socketReady) {
+                this.pauseOutgoingMessages();
+                this.cancelReadSubmissions();
+            }
             if (state === 'recovering') {
                 this.dataProvider.beginRecovery?.();
                 this.clearEphemeralRecoveryState();
@@ -613,7 +651,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                 this.hasEstablishedConnection = true;
                 this.pumpOutgoingMessages();
                 if (this.selectedConversation?.kind === 'group') this.requestGroupPresenceRefresh();
-                if (this.markSelectedConversationRead()) this.clearSelectedConversationUnreadCount();
+                this.markSelectedConversationRead();
                 this.applyPushIntentIfReady();
             }
             this.changeDetector.markForCheck();
@@ -671,6 +709,8 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.groupMutationSubscriptions.unsubscribe();
         this.groupAccessSubscription.unsubscribe();
         this.unreadBadgeSubscription.unsubscribe();
+        this.readSessionEnded = true;
+        this.resetConversationReads();
         this.groupAccess.ngOnDestroy();
         this.clearOutgoingMessages();
         this.stopTyping();
@@ -918,7 +958,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     public minimizeCall(): void {
         if (!this.isOngoingCall()) return;
         this.callMinimized = true;
-        if (this.markSelectedConversationRead()) this.clearSelectedConversationUnreadCount();
+        this.markSelectedConversationRead();
         this.changeDetector.markForCheck();
     }
 
@@ -1062,7 +1102,7 @@ export class HomeComponent implements OnInit, OnDestroy {
             this.callStartedAt = undefined;
             this.callElapsedSeconds = 0;
             this.stopCallTimer();
-            if (this.markSelectedConversationRead()) this.clearSelectedConversationUnreadCount();
+            this.markSelectedConversationRead();
         }
         this.changeDetector.markForCheck();
     }
@@ -1898,7 +1938,7 @@ export class HomeComponent implements OnInit, OnDestroy {
             this.searchState = 'idle';
             this.userSearchGeneration++;
             this.userSearchRequest?.unsubscribe();
-            this.selectConversation(conversation);
+            this.selectConversation(this.readConversation(conversation.id) ?? conversation);
             if (video !== undefined && !this.callEntryDisabled) this.startCall(video);
             this.dataProvider.send({type: 'presence.refresh'});
         }, error: () => { if (intent === this.navigationIntentVersion) this.contactError = true; }});
@@ -1907,13 +1947,16 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     private loadActiveContact(id: string): void {
         const generation = this.conversationRefreshGeneration;
+        const readVersion = ++this.readVersion;
         this.socketSubscriptions.add(this.conversationService.listDirect().subscribe({
             next: rows => {
                 if (this.archiveMode !== 'active' || generation !== this.conversationRefreshGeneration) return;
                 const match = rows.find(row => row.id === id);
                 const current = this.conversations.value;
                 if (match && !current.some(row => row.id === id)) {
-                    this.conversations.next([...current, match].sort(compareConversationActivityDescending));
+                    const projected = this.mergeConversationRead(match, readVersion);
+                    if (this.selectedConversation?.id === id) this.selectedConversation = projected;
+                    this.conversations.next([...current, projected].sort(compareConversationActivityDescending));
                 }
             },
             error: () => { /* The next chat refresh reconciles the list. */ },
@@ -2392,9 +2435,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         }
         if (event.type === 'conversation.read') {
             if (event.payload.user_id === this.profile?.id) {
-                const sequence = this.ownReadSequences.get(event.payload.conversation_id) || 0;
-                if (event.payload.sequence > sequence) this.ownReadSequences.set(event.payload.conversation_id, event.payload.sequence);
-                this.clearConversationUnreadCount(event.payload.conversation_id);
+                this.confirmConversationRead(event.payload.conversation_id, event.payload.sequence);
             } else if (this.conversations.getValue().some(item => item.id === event.payload.conversation_id && item.kind !== 'group' && item.otherUserId === event.payload.user_id)) {
                 const sequence = this.peerReadSequences.get(event.payload.conversation_id) || 0;
                 if (event.payload.sequence > sequence) this.peerReadSequences.set(event.payload.conversation_id, event.payload.sequence);
@@ -2494,8 +2535,10 @@ export class HomeComponent implements OnInit, OnDestroy {
         // and conversation still identify the stored command, even when a newer attempt is in flight.
         const settledRow = event.type === 'message.accepted' || this.isOwnMessage(message) ? this.settleOutgoingMessage(message) : undefined;
         if (settledRow) this.pumpOutgoingMessages();
+        const incoming = event.type === 'message.created' && !this.isOwnMessage(message);
         if (!this.selectedConversation || message.conversationId !== this.selectedConversation.id) {
-            this.updateBackgroundConversationActivity(message.conversationId, message.createdAt, message.sequence, event.type === 'message.created');
+            this.observeConversationMessage(message, incoming);
+            this.projectConversationRead(message.conversationId);
             this.receipts?.applied([message], this.profile?.id);
             this.changeDetector.markForCheck();
             return;
@@ -2511,11 +2554,10 @@ export class HomeComponent implements OnInit, OnDestroy {
             this.messages = [...this.messages, message];
         }
         this.loadReplyQuotes();
-        const incoming = event.type === 'message.created' && !this.isOwnMessage(message);
-        const unread = incoming && this.threadHidden && !alreadyDisplayed && message.sequence > (this.ownReadSequences.get(message.conversationId) ?? 0);
+        this.observeConversationMessage(message, incoming);
         this.receipts?.applied([message], this.profile?.id);
-        if (incoming) this.markSelectedConversationRead();
-        this.updateConversationActivity(message.createdAt, unread);
+        if (incoming && !alreadyDisplayed) this.markSelectedConversationRead(false);
+        this.projectConversationRead(message.conversationId, true);
         this.changeDetector.markForCheck();
         if (!this.awayFromLatest) this.scrollToLatest();
     }
@@ -2641,6 +2683,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     private loadInitialConversations(generation: number, retriesRemaining: number, projectionGeneration = this.groupAccess.projectionGeneration): void {
+        const readVersion = ++this.readVersion;
         this.conversationSnapshot.add(this.homeSnapshot().subscribe({
             next: snapshot => {
                 const conversations = [...snapshot.direct, ...snapshot.groups.items];
@@ -2656,7 +2699,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                 this.groupNextCursor = snapshot.groups.nextCursor;
                 this.groupPageError = false;
                 this.groupPageLoaded = true;
-                const projectedConversations = this.mergeConversationSnapshot(conversations, false);
+                const projectedConversations = this.mergeConversationSnapshot(conversations, false, readVersion);
                 this.isLoading = false;
                 this.conversationsError = false;
                 this.conversations.next(projectedConversations);
@@ -2809,6 +2852,7 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     private refreshConversationsForRecoveryAttempt(generation: number, retriesRemaining: number, projectionGeneration = this.groupAccess.projectionGeneration): void {
         if (this.connectionState !== 'recovering' && this.connectionState !== 'ready') return;
+        const readVersion = ++this.readVersion;
         this.conversationSnapshot.add(this.homeSnapshot().subscribe({
             next: snapshot => {
                 const conversations = [...snapshot.direct, ...snapshot.groups.items];
@@ -2829,7 +2873,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                 this.groupPageError = false;
                 this.groupPageLoaded = true;
                 this.conversationsError = false;
-                const projectedConversations = this.mergeConversationSnapshot(conversations, true);
+                const projectedConversations = this.mergeConversationSnapshot(conversations, true, readVersion);
                 this.conversations.next(projectedConversations);
                 const completesStartup = this.initialConversationLoadState !== 'ready';
                 if (!completesStartup) {
@@ -2890,7 +2934,9 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.receipts?.applied(messages, this.profile?.id);
         this.loadReplyQuotes(true);
         this.historyCursor = event.payload.has_more ? String(event.payload.next_after_sequence) : undefined;
-        this.ownReadSequences.set(request.conversationID, Math.max(this.ownReadSequences.get(request.conversationID) ?? 0, event.payload.own_read_sequence));
+        this.confirmConversationRead(request.conversationID, event.payload.own_read_sequence, false);
+        for (const message of messages) this.observeConversationMessage(message, !this.isOwnMessage(message));
+        this.projectConversationRead(request.conversationID);
         const reconciledConversation = this.conversations.getValue().find(item => item.id === request.conversationID) || this.selectedConversation;
         if (reconciledConversation?.kind === 'group') {
             for (const wireCursor of event.payload.peer_read_cursors || []) {
@@ -2900,7 +2946,6 @@ export class HomeComponent implements OnInit, OnDestroy {
         } else {
             this.peerReadSequences.set(request.conversationID, Math.max(this.peerReadSequences.get(request.conversationID) ?? 0, event.payload.peer_read_sequence));
         }
-        if (!this.threadHidden) this.clearSelectedConversationUnreadCount();
         this.changeDetector.markForCheck();
         if (!this.awayFromLatest) this.scrollToLatest();
         if (event.payload.has_more) {
@@ -2934,6 +2979,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     private refreshConversationsAttempt(generation: number, retriesRemaining: number, projectionGeneration = this.groupAccess.projectionGeneration): void {
+        const readVersion = ++this.readVersion;
         this.conversationSnapshot.add(this.homeSnapshot().subscribe({
             next: snapshot => {
                 const conversations = [...snapshot.direct, ...snapshot.groups.items];
@@ -2950,7 +2996,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                 this.groupPageError = false;
                 this.groupPageLoaded = true;
                 this.conversationsError = false;
-                const projectedConversations = this.mergeConversationSnapshot(conversations, true);
+                const projectedConversations = this.mergeConversationSnapshot(conversations, true, readVersion);
                 this.conversations.next(projectedConversations);
                 const selected = this.selectedConversation;
                 const refreshedSelected = selected
@@ -2973,7 +3019,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                 } else if (selected) {
                     // Preserve active call ownership, but discard selected-chat state that is
                     // no longer authorized by the successful conversation list.
-                    this.ownReadSequences.delete(selected.id);
+                    this.forgetConversationRead(selected.id);
                     this.peerReadSequences.delete(selected.id);
                     if (this.typingConversationID === selected.id) {
                         this.typingConversationID = undefined;
@@ -3008,7 +3054,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         }));
     }
 
-    private mergeConversationSnapshot(incoming: readonly Conversation[], refresh: boolean): Conversation[] {
+    private mergeConversationSnapshot(incoming: readonly Conversation[], refresh: boolean, readVersion: number): Conversation[] {
         const currentGroups = this.currentGroupProjections();
         const incomingGroups = incoming.filter((item): item is GroupConversation => item.kind === 'group');
         const authorizedGroups = this.groupAccess.projectConversationList(incomingGroups, currentGroups, false);
@@ -3030,8 +3076,9 @@ export class HomeComponent implements OnInit, OnDestroy {
             if (group.kind === 'group') groupByID.set(group.id, group);
         }
         const direct = incoming.filter(item => item.kind !== 'group');
-        const merged = [...direct, ...groupByID.values()];
-        return merged.sort(compareConversationActivityDescending);
+        const snapshotItems = new Set(incoming);
+        return [...direct, ...groupByID.values()].map(item => snapshotItems.has(item) && this.canTrackConversationRead(item.id, item)
+            ? this.mergeConversationRead(item, readVersion) : item).sort(compareConversationActivityDescending);
     }
 
     private homeSnapshot(): Observable<{direct: Conversation[]; groups: {items: GroupConversation[]; nextCursor: string | null}}> {
@@ -3045,6 +3092,7 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     private changeArchiveMode(mode: 'active' | 'archived', clearActionError: boolean, fromPush = false): void {
         if (this.archiveMode === mode) return;
+        this.cancelUnreadRefresh();
         this.archiveMode = mode;
         this.chatFilter = 'All';
         this.organization?.reload();
@@ -3078,6 +3126,7 @@ export class HomeComponent implements OnInit, OnDestroy {
             this.changeDetector.markForCheck();
         })).subscribe({
             next: () => {
+                this.invalidateUnreadRefresh(conversation.id);
                 if (this.selectedConversation?.id === conversation.id) this.closeConversation();
                 if (archiving) this.organization?.archived(conversation.id);
                 else this.organization?.reload();
@@ -3155,6 +3204,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         const generation = this.conversationRefreshGeneration;
         const cursor = this.groupNextCursor;
         const projectionGeneration = this.groupAccess.projectionGeneration;
+        const readVersion = ++this.readVersion;
         const pageRequest = this.archiveMode === 'archived'
             ? this.conversationService.listGroupPage(cursor, true)
             : this.conversationService.listGroupPage(cursor);
@@ -3171,7 +3221,9 @@ export class HomeComponent implements OnInit, OnDestroy {
                 }
                 this.groupNextCursor = page.nextCursor;
                 const projected = this.groupAccess.projectConversationList(page.items, this.currentGroupProjections(), false);
-                this.mergeGroupPage(projected);
+                const accepted = new Set<Conversation>(page.items);
+                this.mergeGroupPage(projected.map(group => accepted.has(group) && this.canTrackConversationRead(group.id, group)
+                    ? this.mergeConversationRead(group, readVersion) : group));
                 this.groupPageLoading = false;
                 this.changeDetector.markForCheck();
             },
@@ -3194,6 +3246,10 @@ export class HomeComponent implements OnInit, OnDestroy {
     private mergeGroupPage(groups: readonly Conversation[]): void {
         const byID = new Map(this.conversations.getValue().map(item => [item.id, item]));
         for (const group of groups) byID.set(group.id, group);
+        const selected = this.selectedConversation;
+        if (selected && groups.some(group => group.id === selected.id) && this.canTrackConversationRead(selected.id, selected)) {
+            this.selectedConversation = this.conversationReads.get(selected.id)?.project(selected, this.optimisticRead(selected.id)) ?? selected;
+        }
         this.conversations.next([...byID.values()].sort(compareConversationActivityDescending));
     }
 
@@ -3300,7 +3356,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.clearedGroupProjections.add(groupID);
         this.groupAccess.markProjectionChanged();
         this.groupReads.forget(groupID);
-        this.ownReadSequences.delete(groupID);
+        this.forgetConversationRead(groupID);
         this.peerReadSequences.delete(groupID);
         if (this.groupMembershipRefreshErrorConversationID === groupID) {
             this.groupMembershipRefreshError = '';
@@ -3339,6 +3395,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     private handleGroupAccessOutcome(outcome: HomeGroupAccessOutcome): void {
         switch (outcome.type) {
             case 'quarantined':
+                this.forgetConversationRead(outcome.groupID);
                 this.parkedDrafts.delete(outcome.groupID);
                 if (!this.staleGroupIDs.has(outcome.groupID) && this.currentGroupProjection(outcome.groupID)) this.clearGroupProjectionLocally(outcome.groupID);
                 else this.organization?.invalidate();
@@ -3388,6 +3445,7 @@ export class HomeComponent implements OnInit, OnDestroy {
             case 'removed':
                 // A direct chat can become known while the speculative group lookup is in flight.
                 if (this.isKnownDirectConversation(outcome.groupID)) return;
+                this.forgetConversationRead(outcome.groupID);
                 this.parkedDrafts.delete(outcome.groupID);
                 this.discardOutgoingMessagesFor(outcome.groupID);
                 this.staleGroupIDs.delete(outcome.groupID);
@@ -3620,7 +3678,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                         this.pushCallNotice = replyJump ? 'Could not reach this message yet. Load older messages or try again.' : 'This message is no longer available.';
                     }
                 }
-                if (!prepend && this.markSelectedConversationRead()) this.clearSelectedConversationUnreadCount();
+                if (!prepend) this.markSelectedConversationRead();
                 this.changeDetector.markForCheck();
                 const preserveScroll = this.preserveHistoryScroll;
                 if (preserveScroll?.conversationID === conversationID) {
@@ -3684,29 +3742,246 @@ export class HomeComponent implements OnInit, OnDestroy {
         });
     }
 
-    private markSelectedConversationRead(): boolean {
-        if (!this.socketReady || !this.selectedConversation || this.messages.length === 0 || this.threadHidden) return false;
-        if (this.selectedConversation.kind === 'group' && this.selectedConversation.accessNeedsVerification) return false;
-        const sequence = Math.max(...this.messages.map(message => message.sequence));
-        if (sequence < 1) return false;
-        const sent = this.dataProvider.send({type: 'conversation.read', payload: {conversation_id: this.selectedConversation.id, sequence}});
-        if (sent) {
-            const current = this.ownReadSequences.get(this.selectedConversation.id) || 0;
-            if (sequence > current) this.ownReadSequences.set(this.selectedConversation.id, sequence);
+    private markSelectedConversationRead(project = true): void {
+        const conversation = this.selectedConversation;
+        if (!conversation || !this.canSubmitConversationRead(conversation.id)) return;
+        const position = this.loadedReadPosition(conversation.id);
+        if (!position) return;
+        const state = this.conversationReadState(conversation.id, this.readConversation(conversation.id));
+        const id = conversation.id;
+        if (position.sequence <= state.confirmedSequence) {
+            state.confirm(position.sequence, this.readVersion, position.createdAt);
+            if (project) this.projectConversationRead(id);
+            return;
         }
-        return sent;
+        if (position.sequence <= (this.readSubmissions.get(id)?.position.sequence ?? 0) || !this.sendConversationRead(id, position.sequence)) return;
+        this.clearReadSubmission(id);
+        const submission: ReadSubmission = {position, optimistic: true, timeout: window.setTimeout(() => {
+            if (this.readSubmissions.get(id) !== submission) return;
+            submission.optimistic = false;
+            this.projectConversationRead(id);
+            if (this.canSubmitConversationRead(id) && this.sendConversationRead(id, position.sequence)) {
+                submission.timeout = window.setTimeout(() => this.clearReadSubmission(id), READ_CONFIRMATION_TIMEOUT_MS);
+            } else this.clearReadSubmission(id);
+        }, READ_CONFIRMATION_TIMEOUT_MS)};
+        this.readSubmissions.set(id, submission);
+        if (project) this.projectConversationRead(conversation.id);
     }
 
-    private clearSelectedConversationUnreadCount(): void {
-        if (this.selectedConversation) this.clearConversationUnreadCount(this.selectedConversation.id);
+    private canSubmitConversationRead(id: string): boolean {
+        return this.socketReady && this.selectedConversation?.id === id && !this.threadHidden &&
+            this.canTrackConversationRead(id, this.selectedConversation);
     }
 
-    private clearConversationUnreadCount(conversationID: string): void {
-        const conversation = this.conversations.getValue().find(item => item.id === conversationID);
-        if (!conversation || conversation.unreadCount === 0) return;
-        const updated = {...conversation, unreadCount: 0};
-        if (this.selectedConversation?.id === conversationID) this.selectedConversation = updated;
-        this.conversations.next(this.conversations.getValue().map(item => item.id === conversationID ? updated : item));
+    private sendConversationRead(conversationID: string, sequence: number): boolean {
+        return this.dataProvider.send({type: 'conversation.read', payload: {conversation_id: conversationID, sequence}});
+    }
+
+    private loadedReadPosition(id: string, through = Infinity): ReadPosition | undefined {
+        if (this.selectedConversation?.id !== id) return undefined;
+        let newest: ReadPosition | undefined;
+        for (const message of this.messages) {
+            if (message.conversationId === id && message.sequence <= through && message.sequence > (newest?.sequence ?? 0)) {
+                newest = {sequence: message.sequence, createdAt: message.createdAt};
+            }
+        }
+        return newest;
+    }
+
+    private confirmConversationRead(id: string, sequence: number, project = true): void {
+        const current = this.readConversation(id);
+        if (!this.canTrackConversationRead(id, current)) return;
+        const submission = this.readSubmissions.get(id);
+        const submitted = submission && submission.position.sequence <= sequence ? submission.position : undefined;
+        const loaded = this.loadedReadPosition(id, sequence);
+        const knownAt = loaded && loaded.sequence >= (submitted?.sequence ?? 0) ? loaded.createdAt : submitted?.createdAt;
+        if (submitted) this.clearReadSubmission(id);
+        if (this.conversationReadState(id, current).confirm(sequence, ++this.readVersion, knownAt)) this.queueUnreadRefresh(id);
+        if (project) this.projectConversationRead(id);
+    }
+
+    private clearReadSubmission(id: string): void {
+        window.clearTimeout(this.readSubmissions.get(id)?.timeout);
+        this.readSubmissions.delete(id);
+    }
+
+    private cancelReadSubmissions(restore = true): void {
+        for (const id of this.readSubmissions.keys()) {
+            this.clearReadSubmission(id);
+            if (restore) this.projectConversationRead(id);
+        }
+    }
+
+    private forgetConversationRead(id: string): void {
+        this.clearReadSubmission(id);
+        this.conversationReads.delete(id);
+        this.invalidateUnreadRefresh(id);
+    }
+
+    private resetConversationReads(): void {
+        this.cancelReadSubmissions(false);
+        this.conversationReads.clear();
+        this.cancelUnreadRefresh();
+    }
+
+    private readConversation(id: string): Conversation | undefined {
+        return this.conversations.value.find(item => item.id === id) ?? (this.selectedConversation?.id === id ? this.selectedConversation : undefined);
+    }
+
+    private canTrackConversationRead(id: string, conversation?: Conversation): boolean {
+        return !this.readSessionEnded && !this.clearedGroupProjections.has(id) &&
+            !(conversation?.kind === 'group' && (conversation.accessNeedsVerification || this.groupAccess.isQuarantined(id)));
+    }
+
+    private conversationReadState(id: string, initial?: Conversation): ConversationReadState {
+        let state = this.conversationReads.get(id);
+        if (!state) {
+            state = new ConversationReadState(initial);
+            this.conversationReads.set(id, state);
+        }
+        return state;
+    }
+
+    private observeConversationMessage(message: Message, incoming: boolean): void {
+        const id = message.conversationId;
+        const current = this.readConversation(id);
+        if (!this.canTrackConversationRead(id, current)) return;
+        if (this.conversationReadState(id, current).observe(message, incoming, ++this.readVersion)) this.queueUnreadRefresh(id);
+    }
+
+    private optimisticRead(id: string): ReadPosition | undefined {
+        const submission = this.readSubmissions.get(id);
+        return submission?.optimistic ? submission.position : undefined;
+    }
+
+    private mergeConversationRead<T extends Conversation>(snapshot: T, readVersion: number): T {
+        const state = this.conversationReadState(snapshot.id);
+        if (state.merge(snapshot, readVersion)) this.queueUnreadRefresh(snapshot.id);
+        return state.project(snapshot, this.optimisticRead(snapshot.id));
+    }
+
+    private projectConversationRead(id: string, insertSelected = false): void {
+        const current = this.readConversation(id);
+        const state = this.conversationReads.get(id);
+        if (!state || !current || !this.canTrackConversationRead(id, current)) return;
+        const updated = state.project(current, this.optimisticRead(id));
+        const listed = this.conversations.value.some(item => item.id === id);
+        if (updated === current && (listed || !insertSelected)) return;
+        if (this.selectedConversation?.id === id) this.selectedConversation = updated;
+        if (listed || insertSelected) {
+            const rows = this.conversations.value.map(item => item.id === id ? updated : item);
+            if (!listed) rows.push(updated);
+            if (!listed || updated.lastMessageAt !== current.lastMessageAt) rows.sort(compareConversationActivityDescending);
+            this.conversations.next(rows);
+        }
+        this.changeDetector.markForCheck();
+    }
+
+    private queueUnreadRefresh(id: string): void {
+        this.unreadRefreshIDs.set(id, 1);
+        this.scheduleUnreadRefresh();
+    }
+
+    private scheduleUnreadRefresh(): void {
+        if (this.unreadRefreshScheduled || this.unreadRefreshRequest || !this.unreadRefreshIDs.size) return;
+        this.unreadRefreshScheduled = true;
+        queueMicrotask(() => {
+            this.unreadRefreshScheduled = false;
+            if (!this.socketSubscriptions.closed) this.refreshUnreadCounts();
+        });
+    }
+
+    private refreshUnreadCounts(): void {
+        const targets = new Map<string, UnreadRefreshTarget>();
+        for (const [id, retries] of this.unreadRefreshIDs) {
+            const state = this.conversationReads.get(id);
+            if (state) targets.set(id, {state, retries});
+        }
+        this.unreadRefreshIDs.clear();
+        if (!targets.size) return;
+        const request = {subscription: new Subscription(), targets};
+        this.unreadRefreshRequest = request;
+        const version = ++this.readVersion;
+        const retry = (id: string): void => {
+            const target = targets.get(id);
+            if (target && target.retries > 0 && target.state === this.conversationReads.get(id) && !this.unreadRefreshIDs.has(id)) {
+                this.unreadRefreshIDs.set(id, target.retries - 1);
+            }
+        };
+        request.subscription.add(this.homeSnapshot().pipe(
+            timeout({first: UNREAD_REFRESH_TIMEOUT_MS}),
+            switchMap(snapshot => {
+                const included = new Set<string>();
+                for (const item of [...snapshot.direct, ...snapshot.groups.items]) {
+                    const state = targets.get(item.id)?.state;
+                    if (!state || state !== this.conversationReads.get(item.id)) continue;
+                    included.add(item.id);
+                    const current = this.readConversation(item.id);
+                    if (!current || !this.canTrackConversationRead(item.id, current)) continue;
+                    if (item.kind === 'group' && (current.kind !== 'group' || item.membershipRevision !== current.membershipRevision)) continue;
+                    if (state.merge(item, version)) retry(item.id);
+                    this.projectConversationRead(item.id);
+                }
+                return from(targets).pipe(mergeMap(([id, target]) => included.has(id) || targets.get(id) !== target
+                    ? EMPTY : this.recheckPagedGroupUnread(id, target), UNREAD_GROUP_RECHECK_CONCURRENCY));
+            }),
+            finalize(() => {
+                if (this.unreadRefreshRequest !== request) return;
+                this.unreadRefreshRequest = undefined;
+                this.scheduleUnreadRefresh();
+            }),
+        ).subscribe({error: () => { for (const id of targets.keys()) retry(id); }}));
+    }
+
+    private recheckPagedGroupUnread(id: string, target: UnreadRefreshTarget): Observable<GroupConversation> {
+        const {state} = target;
+        const mode = this.archiveMode;
+        const viewerID = this.profile?.id;
+        const loaded = this.conversations.value.find(group => group.id === id);
+        if (!viewerID || loaded?.kind !== 'group' || !this.canTrackConversationRead(id, loaded) || state !== this.conversationReads.get(id)) return EMPTY;
+        const viewer = loaded.members.find(member => member.userId === viewerID);
+        if (!viewer) return EMPTY;
+        const sameViewerScope = (group: GroupConversation): boolean => group.id === id && !group.accessNeedsVerification &&
+            group.membershipRevision === loaded.membershipRevision && group.members.some(member => member.userId === viewerID &&
+                member.visibleFromSequence === viewer.visibleFromSequence && member.joinedAt === viewer.joinedAt);
+        const version = ++this.readVersion;
+        const readThrough = state.confirmedSequence;
+        const cancelled = new Subject<void>();
+        target.cancelPoint = cancelled;
+        return this.conversationService.getGroup(id).pipe(
+            timeout({first: UNREAD_REFRESH_TIMEOUT_MS}),
+            takeUntil(cancelled),
+            tap(group => {
+                const current = this.conversations.value.find(item => item.id === id);
+                if (current?.kind !== 'group' || !sameViewerScope(current) || !sameViewerScope(group) ||
+                    !this.canTrackConversationRead(id, current) || mode !== this.archiveMode || viewerID !== this.profile?.id ||
+                    state !== this.conversationReads.get(id)) return;
+                if (state.merge(group, version) && state.confirmedSequence > readThrough) this.queueUnreadRefresh(id);
+                this.projectConversationRead(id);
+            }),
+            catchError(() => EMPTY),
+        );
+    }
+
+    private invalidateUnreadRefresh(id: string): void {
+        this.unreadRefreshIDs.delete(id);
+        const request = this.unreadRefreshRequest;
+        const target = request?.targets.get(id);
+        if (!request || !target) return;
+        request.targets.delete(id);
+        target.cancelPoint?.next();
+        if (!request.targets.size && this.unreadRefreshRequest === request) {
+            this.unreadRefreshRequest = undefined;
+            request.subscription.unsubscribe();
+            this.scheduleUnreadRefresh();
+        }
+    }
+
+    private cancelUnreadRefresh(): void {
+        this.unreadRefreshIDs.clear();
+        const request = this.unreadRefreshRequest;
+        this.unreadRefreshRequest = undefined;
+        request?.subscription.unsubscribe();
     }
 
     private outgoingRow(outgoing: OutgoingMessage): Message {
@@ -3947,24 +4222,5 @@ export class HomeComponent implements OnInit, OnDestroy {
             if (divider) element.scrollTop += divider.getBoundingClientRect().top - element.getBoundingClientRect().top - 12;
             else element.scrollTop = element.scrollHeight;
         });
-    }
-
-    private updateConversationActivity(lastMessageAt: string, incrementUnread = false): void {
-        if (!this.selectedConversation) return;
-        const current = this.conversations.getValue().find(item => item.id === this.selectedConversation?.id) || this.selectedConversation;
-        const updated = {...current, lastMessageAt, unreadCount: current.unreadCount + (incrementUnread ? 1 : 0)};
-        this.selectedConversation = updated;
-        const conversations = this.conversations.getValue();
-        this.conversations.next([updated, ...conversations.filter(item => item.id !== updated.id)]);
-    }
-
-    private updateBackgroundConversationActivity(conversationID: string, lastMessageAt: string, sequence: number, incrementUnread: boolean): void {
-        const conversations = this.conversations.getValue();
-        const conversation = conversations.find(item => item.id === conversationID);
-        if (!conversation) return;
-        const ownReadSequence = this.ownReadSequences.get(conversationID) || 0;
-        const shouldIncrement = incrementUnread && sequence > ownReadSequence;
-        const updated = {...conversation, lastMessageAt, unreadCount: conversation.unreadCount + (shouldIncrement ? 1 : 0)};
-        this.conversations.next([updated, ...conversations.filter(item => item.id !== conversationID)]);
     }
 }
