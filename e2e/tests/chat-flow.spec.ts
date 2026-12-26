@@ -8672,7 +8672,14 @@ test('manages a group through authorized UI states', async ({browser}, testInfo)
     expect((await roleMutationResponse).status()).toBe(200);
     await owner.unroute(`**/api/chat/groups/${groupID}/members/${memberID}`);
     await expect(member.getByText('Owner made Member an admin.', {exact: true})).toBeVisible({timeout: 10_000});
-    await expect(ownerMemberRow.getByRole('button', {name: 'Make Member a member'})).toBeVisible();
+    const demoteMember = ownerMemberRow.getByRole('button', {name: 'Make Member a member'});
+    const manageGroup = owner.getByRole('button', {name: 'Manage group', exact: true});
+    const ownerSettings = owner.getByRole('region', {name: 'Group settings'});
+    // A membership refresh can close the drawer while access is being reverified.
+    await expect.poll(async () => await demoteMember.isVisible() ||
+      (!await ownerSettings.isVisible() && await manageGroup.isVisible())).toBe(true);
+    if (!await ownerSettings.isVisible()) await manageGroup.click();
+    await expect(demoteMember).toBeVisible();
     await expect(ownerMemberRow.getByRole('button', {name: 'Transfer ownership to Member'})).toBeVisible();
     await expect(ownerMemberRow.getByRole('button', {name: 'Remove Member'})).toBeVisible();
     await owner.screenshot({path: testInfo.outputPath('group-message-attribution-light-desktop.png'), fullPage: false});

@@ -456,17 +456,34 @@ for (const outcome of ['lost acknowledgement', 'server rejection'] as const) {
           path.startsWith('/api/auth/v3/cookies/retire')) requests.push(path);
     };
     page.on('request', watchLogout);
-    await page.route(logoutURL, async route => {
-      if (route.request().method() !== 'POST') return route.continue();
-      if (outcome === 'server rejection') return route.fulfill({status: 503, json: {error: 'unavailable'}});
-      const response = await route.fetch();
-      expect(response.status()).toBe(204);
-      await route.abort('connectionreset');
-    });
-
-    await logout(page);
+    if (outcome === 'lost acknowledgement') {
+      // Let Chromium send the original credentialed request. Intercept only
+      // its response so Playwright does not replay logout via route.fetch().
+      const session = await page.context().newCDPSession(page);
+      await session.send('Fetch.enable', {patterns: [{urlPattern: logoutURL, requestStage: 'Response'}]});
+      const dropped = new Promise<number | undefined>((resolve, reject) => {
+        session.on('Fetch.requestPaused', event => {
+          if (event.request.method !== 'POST') {
+            void session.send('Fetch.continueRequest', {requestId: event.requestId}).catch(reject);
+            return;
+          }
+          void session.send('Fetch.failRequest', {requestId: event.requestId, errorReason: 'ConnectionReset'})
+            .then(() => resolve(event.responseStatusCode), reject);
+        });
+      });
+      try {
+        const [status] = await Promise.all([dropped, logout(page)]);
+        expect(status).toBe(204);
+      } finally {
+        await session.detach();
+      }
+    } else {
+      await page.route(logoutURL, route => route.request().method() === 'POST'
+        ? route.fulfill({status: 503, json: {error: 'unavailable'}}) : route.continue());
+      await logout(page);
+      await page.unroute(logoutURL);
+    }
     await expect(page.getByRole('button', {name: 'Retry sign out'})).toBeVisible();
-    await page.unroute(logoutURL);
     await page.reload();
     await page.getByLabel('Email address').fill(email);
     const retry = page.getByRole('button', {name: 'Retry sign out'});
