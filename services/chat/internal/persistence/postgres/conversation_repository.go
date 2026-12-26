@@ -103,8 +103,29 @@ func (r *Repository) List(ctx context.Context, userID uuid.UUID) ([]conversation
 	return r.ListDirect(ctx, userID, false)
 }
 
+// unread_count tracks persisted rows, including expired rows pending cleanup.
+// The count of expired rows uses the same snapshot as the stored count and cursor.
+const visibleUnreadSQL = `CASE WHEN rc.unread_count > 0 THEN GREATEST(rc.unread_count - (
+	SELECT count(*) FROM messages expired
+	WHERE expired.conversation_id = caller.conversation_id
+		AND expired.expires_at IS NOT NULL AND expired.expires_at <= now()
+		AND expired.sender_id <> caller.user_id
+		AND expired.sequence > rc.last_read_sequence
+		AND expired.sequence >= caller.visible_from_sequence
+), 0) ELSE 0 END`
+
 func (r *Repository) ListDirect(ctx context.Context, userID uuid.UUID, archived bool) ([]conversation.Conversation, error) {
-	rows, err := r.db.Query(ctx, `SELECT c.id, peer.id, peer.display_name, peer.email, c.created_at, COALESCE(c.last_message_at, c.created_at), COALESCE(rc.unread_count, 0) FROM conversation_members cm JOIN conversations c ON c.id = cm.conversation_id JOIN users peer ON peer.id = CASE WHEN c.user_low_id = $1 THEN c.user_high_id ELSE c.user_low_id END LEFT JOIN user_read_cursors rc ON rc.user_id = $1 AND rc.conversation_id = c.id WHERE c.kind = 'direct' AND cm.user_id = $1 AND cm.active AND (($2 AND EXISTS (SELECT 1 FROM conversation_archives ca WHERE ca.conversation_id = c.id AND ca.user_id = $1)) OR (NOT $2 AND NOT EXISTS (SELECT 1 FROM conversation_archives ca WHERE ca.conversation_id = c.id AND ca.user_id = $1))) ORDER BY COALESCE(c.last_message_at, c.created_at) DESC, c.id DESC`, userID, archived)
+	rows, err := r.db.Query(ctx, `
+		SELECT c.id, peer.id, peer.display_name, peer.email, c.created_at,
+			COALESCE(c.last_message_at, c.created_at), `+visibleUnreadSQL+`
+		FROM conversation_members caller
+		JOIN conversations c ON c.id = caller.conversation_id
+		JOIN users peer ON peer.id = CASE WHEN c.user_low_id = $1 THEN c.user_high_id ELSE c.user_low_id END
+		LEFT JOIN user_read_cursors rc ON rc.user_id = $1 AND rc.conversation_id = c.id
+		WHERE c.kind = 'direct' AND caller.user_id = $1 AND caller.active
+			AND (($2 AND EXISTS (SELECT 1 FROM conversation_archives ca WHERE ca.conversation_id = c.id AND ca.user_id = $1))
+				OR (NOT $2 AND NOT EXISTS (SELECT 1 FROM conversation_archives ca WHERE ca.conversation_id = c.id AND ca.user_id = $1)))
+		ORDER BY COALESCE(c.last_message_at, c.created_at) DESC, c.id DESC`, userID, archived)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +223,22 @@ func (r *Repository) CreateGroup(ctx context.Context, ownerID uuid.UUID, name st
 }
 
 func (r *Repository) GetGroup(ctx context.Context, callerID, groupID uuid.UUID) (conversation.Group, error) {
-	rows, err := r.db.Query(ctx, `SELECT c.id, c.group_name, c.group_avatar_seed, c.owner_id, c.membership_revision, c.created_at, COALESCE(c.last_message_at, c.created_at), COALESCE(rc.unread_count, 0), m.user_id, u.display_name, m.role, m.visible_from_sequence, m.joined_at FROM conversations c JOIN conversation_members me ON me.conversation_id = c.id AND me.user_id = $1 AND me.active LEFT JOIN user_read_cursors rc ON rc.user_id = $1 AND rc.conversation_id = c.id JOIN conversation_members m ON m.conversation_id = c.id AND m.active JOIN users u ON u.id = m.user_id WHERE c.id = $2 AND c.kind = 'group' ORDER BY m.joined_at, m.user_id`, callerID, groupID)
+	rows, err := r.db.Query(ctx, `
+		WITH group_snapshot AS MATERIALIZED (
+			SELECT c.id, c.group_name, c.group_avatar_seed, c.owner_id, c.membership_revision,
+				c.created_at, COALESCE(c.last_message_at, c.created_at) AS activity_at, `+visibleUnreadSQL+` AS unread_count
+			FROM conversations c
+			JOIN conversation_members caller ON caller.conversation_id = c.id AND caller.user_id = $1 AND caller.active
+			LEFT JOIN user_read_cursors rc ON rc.user_id = $1 AND rc.conversation_id = c.id
+			WHERE c.id = $2 AND c.kind = 'group'
+		)
+		SELECT c.id, c.group_name, c.group_avatar_seed, c.owner_id, c.membership_revision,
+			c.created_at, c.activity_at, c.unread_count,
+			m.user_id, u.display_name, m.role, m.visible_from_sequence, m.joined_at
+		FROM group_snapshot c
+		JOIN conversation_members m ON m.conversation_id = c.id AND m.active
+		JOIN users u ON u.id = m.user_id
+		ORDER BY m.joined_at, m.user_id`, callerID, groupID)
 	if err != nil {
 		return conversation.Group{}, err
 	}
@@ -240,21 +276,25 @@ func (r *Repository) ListGroupsPage(ctx context.Context, callerID uuid.UUID, lim
 			FROM candidates
 			ORDER BY sort_at DESC, group_id DESC
 			LIMIT $8
+		), page_unread AS MATERIALIZED (
+			-- Compute unread once per selected group, before expanding its members.
+			SELECT pk.group_id, pk.sort_at, `+visibleUnreadSQL+` AS unread_count
+			FROM page_keys pk
+			JOIN conversation_members caller ON caller.conversation_id = pk.group_id AND caller.user_id = $1 AND caller.active
+			LEFT JOIN user_read_cursors rc ON rc.user_id = $1 AND rc.conversation_id = pk.group_id
 		), page_state AS (
 			SELECT COUNT(*) > $8 AS has_more FROM candidates
 		)
 		SELECT c.id, c.group_name, c.group_avatar_seed, c.owner_id, c.membership_revision,
-			c.created_at, COALESCE(c.last_message_at, c.created_at), COALESCE(rc.unread_count, 0), pk.sort_at,
+			c.created_at, COALESCE(c.last_message_at, c.created_at), unread.unread_count, unread.sort_at,
 			m.user_id, u.display_name, m.role, m.visible_from_sequence, m.joined_at,
 			state.has_more
 		FROM page_state state
-		JOIN page_keys pk ON true
-		JOIN conversations c ON c.id = pk.group_id AND c.kind = 'group'
-		JOIN conversation_members caller ON caller.conversation_id = c.id AND caller.user_id = $1 AND caller.active
-		LEFT JOIN user_read_cursors rc ON rc.user_id = $1 AND rc.conversation_id = c.id
+		JOIN page_unread unread ON true
+		JOIN conversations c ON c.id = unread.group_id AND c.kind = 'group'
 		JOIN conversation_members m ON m.conversation_id = c.id AND m.active
 		JOIN users u ON u.id = m.user_id
-		ORDER BY pk.sort_at DESC, pk.group_id DESC, m.joined_at, m.user_id`,
+		ORDER BY unread.sort_at DESC, unread.group_id DESC, m.joined_at, m.user_id`,
 		callerID, archived, upperAt, upperID, afterAt, afterID, limit+1, limit)
 	if err != nil {
 		return application.GroupPage{}, err
