@@ -23,7 +23,7 @@ export type WorkspaceSection = 'chats' | 'calls' | 'people' | 'me';
                 <button type="button" [attr.aria-current]="section() === item.id ? 'page' : null"
                         [attr.aria-label]="item.id === 'me' ? 'Profile' : null"
                         (click)="navigate.emit(item.id)">
-                    <zwei-icon [name]="item.icon"></zwei-icon>
+                    <zwei-icon [name]="section() === item.id ? item.activeIcon : item.icon"></zwei-icon>
                     {{ item.label }}
                     @if (item.id === 'calls' && pending()) {
                         <span class="missed-count" [attr.aria-label]="pending() + ' missed calls'">{{ pending() > 99 ? '99+' : pending() }}</span>
@@ -47,17 +47,19 @@ export type WorkspaceSection = 'chats' | 'calls' | 'people' | 'me';
         button { display: grid; place-items: center; gap: 4px; min-height: 60px; padding: 6px;
             --nav-ink: var(--zwei-brand-text); background: transparent; color: var(--nav-ink); border: none; border-radius: 16px;
             font: 700 11px/1.2 var(--zwei-font); cursor: pointer; }
-        button:hover { box-shadow: inset 0 0 0 1px var(--zwei-brand-edge); }
+        @media (hover: hover) {
+            button:hover { background: color-mix(in srgb, var(--chat-text) 6%, transparent); }
+        }
         button { position: relative; }
         .missed-count { position: absolute; right: 0; top: 0; padding: 3px 5px; border-radius: 12px;
             background: var(--zwei-brand-text); color: var(--zwei-brand-surface); }
         button zwei-icon { color: inherit; transition: none; }
-        button[aria-current] { background: var(--zwei-brand-surface); --nav-ink: var(--chat-text-strong); }
+        button[aria-current] { --nav-ink: var(--chat-text-strong); }
         button:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
         @media (max-width: 760px) {
             nav { flex-direction: row; height: auto; gap: 2px; border-top: 1px solid var(--chat-line);
                 padding: 6px 6px calc(5px + var(--workspace-safe-bottom, env(safe-area-inset-bottom, 0px))); }
-            button { flex: 1; min-width: 0; min-height: 52px; padding: 4px 0; }
+            button { flex: 1; min-width: 0; min-height: 52px; padding: 4px 0 8px; }
             button.theme, button.workspace-home { display: none; }
         }
     `],
@@ -75,9 +77,9 @@ export class WorkspaceNavigationComponent {
     public readonly navigate = output<WorkspaceSection>();
     public readonly resume = output<void>();
     protected readonly items = [
-        {id: 'chats', label: 'Chats', icon: 'chat_outline'},
-        {id: 'calls', label: 'Calls', icon: 'phone_outline'},
-        {id: 'people', label: 'People', icon: 'people_outline'},
-        {id: 'me', label: 'Profile', icon: 'person_outline'},
+        {id: 'chats', label: 'Chats', icon: 'chat_outline', activeIcon: 'forum'},
+        {id: 'calls', label: 'Calls', icon: 'phone_outline', activeIcon: 'call'},
+        {id: 'people', label: 'People', icon: 'people_outline', activeIcon: 'group'},
+        {id: 'me', label: 'Profile', icon: 'person_outline', activeIcon: 'person'},
     ] as const;
 }

@@ -71,10 +71,11 @@ app-home .message-history .message-bubble .message-mention {
     align-self: center;
     padding-inline: 16px 10px;
     gap: 8px;
-    background: var(--zwei-mint);
-    color: var(--zwei-mint-ink);
-    font: 700 14px var(--zwei-font);
+    background: transparent;
+    color: var(--zwei-brand-text);
+    font: 600 13px var(--zwei-font);
 }
+.chat-panel .jump-latest:is(:hover, :active) { background: var(--zwei-brand-surface); }
 .message-list .unread-divider {
     display: flex;
     align-items: center;

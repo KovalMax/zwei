@@ -106,14 +106,36 @@ app-home .message-list .sender-picture {
 }
 app-home .message-list .message-tools {
     display: flex; align-items: center; flex: none; order: -1;
-    border-radius: 22px; background: var(--grove-panel);
+    background: transparent;
 }
+app-home .message-history .load-older {
+    display: inline-flex; align-items: center; gap: 6px; min-height: 44px;
+    margin-bottom: 8px; padding: 0 12px; border: 0; border-radius: 22px;
+    background: transparent; color: var(--chat-text-strong); font: 600 13px var(--zwei-font);
+    cursor: pointer;
+}
+app-home .message-history .load-older zwei-icon { width: 16px; height: 16px; flex-basis: 16px; }
+app-home .message-history .older-history-chevron { transform: rotate(180deg); }
+app-home .message-history .load-older:enabled:is(:hover, :active) { background: var(--zwei-brand-surface); }
+app-home .message-history .load-older:disabled { opacity: .7; cursor: default; }
+app-home .older-history-error { margin: 0; text-align: center; color: var(--chat-text-strong); font-size: 13px; }
 app-home .message-list .message-bubble .message-tools button {
     position: static; width: 44px; height: 44px; margin: 0; box-sizing: border-box; border-radius: 50%;
     background: transparent; border: 0; color: var(--zwei-brand-text);
 }
 app-home .message-list .message-bubble .message-tools button:is(:hover,:focus-visible) {
     background: var(--zwei-brand-surface);
+}
+@media (hover: none) and (pointer: coarse) {
+    app-home .message-list .message-tools { display: none; }
+    app-home .message-list .message-bubble .message-line { flex-wrap: nowrap; gap: 4px; }
+    app-home .message-list .message-bubble .message-line .message-more {
+        flex: 0 0 44px; margin: 0; padding: 0; font-size: 11px; letter-spacing: 0; color: var(--chat-muted);
+        background: transparent;
+    }
+    app-home .message-list .message-bubble .message-line .message-more:is(:active, :focus-visible) {
+        color: var(--chat-text-strong); background: var(--zwei-brand-surface);
+    }
 }
 app-home .message-tools button, app-home .copy-code { scroll-margin-block: 12px; }
 app-home .message-tools button:focus-visible, app-home .copy-code:focus-visible { outline: 2px solid var(--zwei-focus); outline-offset: 2px; }
@@ -269,6 +291,11 @@ app-home .compact-loading {
     font: 500 14px/1.5 var(--zwei-font);
 }
 app-home .compact-loading app-loading-spinner { width: 24px; height: 24px; box-shadow: none; }
+app-home .conversation-rail > .empty-rail:has(app-loading-spinner) { flex: 1; align-content: center; }
+app-home :is(.past-calls, .recent-people):has(> .compact-loading):not(:has(article)) {
+    display: flex; flex: 1; flex-direction: column; min-height: 0;
+}
+app-home :is(.past-calls, .recent-people) > .compact-loading { flex: 1; }
 app-home dialog.start-sheet {
     box-sizing: border-box; width: min(420px, 100% - 24px); max-height: calc(100dvh - 40px);
     padding: 16px; border: 1px solid var(--zwei-brand-edge); border-radius: 20px;
@@ -356,11 +383,13 @@ app-profile .profile-card .identity .availability time { font-size: 13px; }
 app-profile .profile-card .identity small { display: block; color: var(--chat-muted); }
 app-profile .profile-card .profile-navigation { color: var(--chat-text-strong); gap: 4px; flex-wrap: nowrap; }
 app-profile .profile-page .profile-card .profile-navigation h1 { font: 700 16px var(--zwei-font); margin: 0; }
-app-profile .profile-page .profile-card .profile-navigation button.profile-refresh { padding: 0; background: transparent; border: 0; }
+app-profile .profile-page .profile-card .profile-navigation button.profile-refresh {
+    display: grid; place-items: center; width: 44px; height: 44px; padding: 0;
+    background: var(--grove-paper); color: var(--chat-text-strong); border: 0; border-radius: 50%;
+}
 app-home .workspace .conversation-rail .rail-heading { gap: 4px; padding-inline-start: 0; }
 app-home .workspace .conversation-rail .rail-heading h1 { margin-right: auto; }
-app-home .workspace .conversation-rail .rail-heading button,
-app-home .workspace .message-history button.pull-refresh-control {
+app-home .workspace .conversation-rail .rail-heading button {
     display: grid; place-items: center; min-width: 44px; width: 44px; height: 44px;
     padding: 0; margin: 0; background: transparent; border: none; color: var(--chat-muted);
 }
@@ -383,6 +412,22 @@ html.dark-theme app-home .workspace .chat-panel:has(.chat-empty) form.composer:h
 }
 app-home .workspace .conversation-rail .rail-heading button:is(.new-group-button,.pull-refresh-control) {
     background: var(--grove-paper); color: var(--chat-text-strong); border-radius: 50%; cursor: pointer;
+}
+@media (hover: hover) {
+    app-home .workspace .conversation-rail .rail-heading button:is(.new-group-button,.pull-refresh-control):enabled:hover {
+        background: var(--zwei-brand-surface); color: var(--zwei-brand-text);
+    }
+}
+app-home .workspace .conversation-rail .rail-heading button:is(.new-group-button,.pull-refresh-control):enabled:active {
+    background: var(--zwei-mint); color: var(--zwei-mint-ink);
+}
+app-home .workspace .conversation-rail .rail-heading button:is(.new-group-button,.pull-refresh-control):focus-visible {
+    outline: 2px solid var(--zwei-focus); outline-offset: -2px;
+}
+app-home .workspace .conversation-rail .rail-heading .pull-refresh-control:disabled { opacity: .6; cursor: default; }
+@media (prefers-reduced-motion: no-preference) {
+    :is(.pull-refresh-control, .profile-refresh).refresh-cue zwei-icon { animation: refresh-chats-spin .5s ease-in-out; }
+    @keyframes refresh-chats-spin { to { transform: rotate(360deg); } }
 }
 app-home .conversation-rail .discovery-row .search-field .mdc-floating-label {
     font: 500 14px/1.4 var(--zwei-font); letter-spacing: normal;
@@ -409,7 +454,7 @@ app-home .grove-confirm {
     background: transparent; color: var(--chat-muted); font: 600 .875rem/1.35 var(--zwei-font); cursor: pointer;
 }
 .workspace-tabs button[aria-pressed=true] { color: var(--chat-text-strong); }
-.workspace-tabs button[aria-pressed=true]::after {
+:is(.workspace-tabs button[aria-pressed=true], app-workspace-navigation button[aria-current=page])::after {
     content: ""; position: absolute; inset: auto 0 1px; margin-inline: auto; width: 24px; height: 3px;
     background: var(--zwei-brand-edge); border-radius: 3px;
 }
@@ -447,10 +492,17 @@ app-home .conversation-row .person-option .unread-count { position: static; grid
 .conversation-row .row-actions { display: none; }
 @media (hover: none) {
     .conversation-row .row-actions {
-        display: block; position: absolute; right: 0; bottom: 0; width: 44px; height: 44px;
-        background: transparent; color: var(--chat-muted); border: none;
+        display: grid; place-items: center; position: absolute; inset: 0 0 auto auto;
+        width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%;
+        background: transparent; color: var(--chat-muted); font: 600 11px var(--zwei-font);
     }
     app-home .people-list .conversation-row .person-option { padding-right: 42px; }
+    app-home .people-list .conversation-row .pin-chat,
+    app-home .people-list .conversation-row .archive-chat-button { right: 44px; }
+    app-home .people-list .conversation-row:has(.pin-chat) .archive-chat-button { right: 88px; }
+    .conversation-row .row-actions:is(:active, :focus-visible) {
+        background: var(--zwei-brand-surface); color: var(--chat-text-strong);
+    }
     app-home .people-list .conversation-row:not(:focus-within) :is(.pin-chat,.archive-chat-button) { visibility: hidden; }
 }
 app-profile .profile-card .identity strong { font: 700 20px var(--zwei-font); }

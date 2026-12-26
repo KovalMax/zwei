@@ -85,7 +85,7 @@
                 <button type="button" class="thread-more" [attr.aria-label]="section === 'calls' ? 'Close Calls' : 'Close People'" (click)="changeSection('chats')">×</button>
             }
             <button *ngIf="section === 'chats' && !searchQuery.trim()" class="pull-refresh-control" type="button"
-                [disabled]="pullRefreshing || groupSnapshotLoading" (click)="refreshChats()" [attr.aria-label]="pullRefreshing ? 'Refreshing chats…' : 'Refresh chats'"
+                [disabled]="pullRefreshing || refreshCue || groupSnapshotLoading" [class.refresh-cue]="refreshCue" [attr.aria-busy]="pullRefreshing || refreshCue" (click)="refreshChats()" [attr.aria-label]="pullRefreshing || refreshCue ? 'Refreshing chats…' : 'Refresh chats'"
                 matTooltip="Refresh chats" matTooltipPosition="below" matTooltipShowDelay="300">
                 <zwei-icon name="sync"></zwei-icon>
             </button>
@@ -337,6 +337,7 @@
                                     (click)="more.close(); organization.toggle('pins', chat.id)"><zwei-icon name="pin"></zwei-icon>{{ organization.pins().has(chat.id) ? 'Unpin chat' : 'Pin chat' }}</button>
                         }
                         <button type="button" [disabled]="archiveActionsPending.has(chat.id)" (click)="more.close(); toggleArchive(chat)"><zwei-icon [name]="archiveMode === 'active' ? 'archive_outline' : 'unarchive'"></zwei-icon>{{ archiveMode === 'active' ? 'Archive chat' : 'Restore chat' }}</button>
+                        <button type="button" [disabled]="isHistoryLoading" (click)="more.close(); refreshSelectedHistory()"><zwei-icon name="sync"></zwei-icon>Refresh messages</button>
                         @if (chat.kind === 'group' && canManageGroup()) {
                             <button type="button" (click)="$event.stopPropagation(); more.close(); toggleGroupManager()"><zwei-icon name="group"></zwei-icon>Manage group</button>
                         }
@@ -535,13 +536,16 @@
             <h3>Your messages, your space</h3>
             <p>Choose a chat or search for someone to start a conversation.</p>
         </div>
-        <section #messageHistory class="message-history" *ngIf="selectedConversation && !(selectedConversation.kind === 'group' && selectedConversation.accessNeedsVerification) && !isCreatingGroup" [class.call-surface-hidden]="threadHidden" aria-label="Message history" [zweiPullToRefresh]="!threadHidden" [pullToRefreshBusy]="historyPullRefreshing || isHistoryLoading" (pullToRefresh)="refreshSelectedHistory()" (scroll)="trackHistoryScroll(messageHistory)">
-            <button class="pull-refresh-control" type="button" [disabled]="historyPullRefreshing || isHistoryLoading" (click)="refreshSelectedHistory()" [attr.aria-label]="historyPullRefreshing ? 'Refreshing messages…' : 'Refresh messages'" title="Refresh messages"><zwei-icon name="sync"></zwei-icon></button>
+        <section #messageHistory class="message-history" *ngIf="selectedConversation && !(selectedConversation.kind === 'group' && selectedConversation.accessNeedsVerification) && !isCreatingGroup" [class.call-surface-hidden]="threadHidden" aria-label="Message history" tabindex="-1" [zweiPullToRefresh]="!threadHidden" [pullToRefreshBusy]="historyPullRefreshing || isHistoryLoading" (pullToRefresh)="refreshSelectedHistory()" (scroll)="trackHistoryScroll(messageHistory)">
             <app-notice *ngIf="historyLoadError" kind="error" message="Could not load messages. Try again." actionLabel="Retry" (action)="retrySelectedHistoryLoad()"></app-notice>
-            @if (changes?.failed()) { <app-notice kind="error" message="Message updates may be delayed." actionLabel="Retry" (action)="changes?.refresh()"></app-notice> }
+            @if (changes?.failed() || callHistory?.thread?.failed()) {
+                <app-notice kind="error" message="Some conversation updates could not load." actionLabel="Retry" (action)="retryConversationUpdates()"></app-notice>
+            }
             <app-notice *ngIf="historyPullError" kind="error" message="Could not refresh messages. Your current history is unchanged." actionLabel="Retry" (action)="refreshSelectedHistory()"></app-notice>
-            <button class="load-older" *ngIf="historyCursor" mat-stroked-button (click)="loadOlderMessages()" [disabled]="isHistoryLoading">
-                <zwei-icon *ngIf="isHistoryLoading" name="hourglass_top"></zwei-icon>{{ isHistoryLoading ? 'Loading…' : 'Load older messages' }}
+            <p *ngIf="olderHistoryError && historyCursor" class="older-history-error" role="status">Could not load older messages.</p>
+            <button class="load-older" *ngIf="historyCursor" type="button" (click)="loadOlderMessages()" [disabled]="isHistoryLoading">
+                @if (isHistoryLoading) { <zwei-icon name="hourglass_top"></zwei-icon> } @else { <zwei-icon class="older-history-chevron" name="expand_more"></zwei-icon> }
+                {{ isHistoryLoading ? 'Loading…' : olderHistoryError ? 'Retry older messages' : 'Load older messages' }}
             </button>
             <p class="history-loading-state" *ngIf="isHistoryLoading && !messages.length && !historyPullRefreshing" role="status" aria-live="polite"><app-loading-spinner aria-hidden="true"></app-loading-spinner>Loading messages…</p>
             @if (callHistory?.thread; as thread) {
@@ -553,9 +557,6 @@
                 }
                 @if (thread.next()) {
                     <button type="button" mat-stroked-button [disabled]="thread.loading()" (click)="thread.load(true)">Older calls</button>
-                }
-                @if (thread.failed()) {
-                    <app-notice kind="error" message="Could not load call history." actionLabel="Retry" (action)="thread.load()"></app-notice>
                 }
             }
             @let entries = timeline;
@@ -587,11 +588,13 @@
                         }
                         @if (actionable) {
                             <button class="copy-message" type="button" aria-label="Copy message" title="Copy message" (click)="canActOnMessage(message) && copyCode(message.body, 'Message')"><zwei-icon name="content_copy"></zwei-icon></button>
-                            <button class="message-more" type="button" aria-label="Message actions" aria-haspopup="dialog" (click)="actions.open()">•••</button>
                         }
                         </div>
                     </div>
                     <ng-container *ngTemplateOutlet="metadata"></ng-container>
+                    @if (actionable) {
+                        <button class="message-more" type="button" aria-label="Message actions" aria-haspopup="dialog" (click)="actions.open()">•••</button>
+                    }
                     </div>
                     @if (actionable && actions.opened()) {
                         <dialog zweiActionSheet class="receipt-dialog" [manageable]="manageable" (dismissed)="actions.close()"
@@ -647,7 +650,7 @@
             <ng-template #emptyMessages><div class="empty-messages" *ngIf="!isHistoryLoading && !historyLoadError"><zwei-icon name="mark_chat_unread"></zwei-icon><p>{{ onlyLegacyStickersHidden ? 'Sticker messages are no longer shown.' : 'No messages yet.' }}</p></div></ng-template>
         </section>
         @if (selectedConversation && !isCreatingGroup && !threadHidden && !(selectedConversation.kind === 'group' && selectedConversation.accessNeedsVerification)) {
-            <button type="button" class="jump-latest" *ngIf="awayFromLatest" (click)="jumpToLatest()">Jump to latest <zwei-icon name="expand_more"></zwei-icon></button>
+            <button type="button" class="jump-latest" *ngIf="awayFromLatest" (click)="jumpToLatest($event)">Jump to latest <zwei-icon name="expand_more"></zwei-icon></button>
             <p *ngIf="copyCodeStatus" class="copy-code-status" role="status" aria-live="polite">{{ copyCodeStatus }}</p>
         }
         <div class="reply-composer-preview" *ngIf="replyTarget && selectedConversation && !isCreatingGroup && !threadHidden" role="status"><span><strong>Replying to {{ senderName(replyTarget) }}</strong><span>{{ replyTarget.body }}</span></span><button type="button" aria-label="Cancel reply" (click)="replyTarget = undefined">×</button></div>

@@ -3670,8 +3670,11 @@ test('private identity, invisible presence and appearance follow the account', a
       return canvas.toDataURL().split(',')[1];
     });
     const upload = owner.locator('app-avatar.edit input[type=file]');
+    await upload.setInputFiles({name: 'iphone.heic', mimeType: 'image/heic', buffer: Buffer.from('unsupported image')});
+    await expect(edit.getByRole('alert')).toContainText('HEIC photos aren’t supported');
+    await expect(edit.getByRole('button', {name: 'Save profile'})).toBeDisabled();
     await upload.setInputFiles({name: 'broken.png', mimeType: 'image/png', buffer: Buffer.from('not an image')});
-    await expect(owner.locator('app-avatar.edit [role=alert]')).toBeVisible();
+    await expect(edit.getByRole('alert')).toContainText('This picture could not be opened');
     await upload.setInputFiles({name: 'portrait.png', mimeType: 'image/png', buffer: Buffer.from(png,'base64')});
     await expect(owner.locator('app-avatar.edit img')).toBeVisible();
     await owner.getByLabel('Display name', {exact: true}).fill('Mint Person');
@@ -3682,6 +3685,12 @@ test('private identity, invisible presence and appearance follow the account', a
     await expect(edit.getByRole('alert')).toBeVisible();
     await expect(edit.locator('textarea')).toHaveValue('Shared with\ncontacts only');
     await owner.unroute('**/identity');
+    await owner.route('**/api/chat/pictures/users/**', route =>
+      route.request().method() === 'PUT' ? route.fulfill({status: 503}) : route.continue());
+    await edit.getByRole('button', {name: 'Save profile'}).click();
+    await expect(edit.getByRole('alert')).toContainText('Could not save the picture');
+    await expect(edit.locator('app-avatar.edit img')).toBeVisible();
+    await owner.unroute('**/api/chat/pictures/users/**');
     await owner.getByRole('button', {name: 'Save profile'}).click();
     await expect(edit).toBeHidden();
     expect(identityPatches.at(-1)).toEqual({display_name: 'Mint Person', bio: 'Shared with contacts only'});
@@ -6970,6 +6979,16 @@ test('contextual message actions preserve selection, edge navigation and swipe r
     const sent = author.locator('.message-own:not(.message-pending)').filter({hasText: text});
     const received = peer.locator('.message-bubble').filter({hasText: text});
     await expect(received).toBeVisible();
+    await peer.getByRole('button', {name: 'Back to chats'}).click();
+    const rowActions = peer.getByRole('button', {name: 'Actions for Actions Author'});
+    await expect(rowActions).toBeVisible();
+    expect(await rowActions.evaluate(button => {
+      const action = button.getBoundingClientRect();
+      const date = button.closest('.conversation-row')!.querySelector('.conversation-time')!.getBoundingClientRect();
+      return date.width > 0 && date.right <= action.left + 2 &&
+        Math.abs((action.top + action.bottom - date.top - date.bottom) / 2) <= 3;
+    })).toBe(true);
+    await peer.getByRole('button', {name: 'Actions Author', exact: true}).click();
     const reply = sent.getByRole('button', {name: 'Reply to message'});
     await author.mouse.move(1, 1);
     await expect(reply).toHaveCSS('opacity', '0');
@@ -6985,7 +7004,19 @@ test('contextual message actions preserve selection, edge navigation and swipe r
         await page.setViewportSize({width, height});
         await setTheme(page, theme);
         if (page === author) await sent.locator('p').click({button: 'right', position: {x: 4, y: 6}});
-        else await received.getByRole('button', {name: 'Message actions'}).click();
+        else {
+          const more = received.getByRole('button', {name: 'Message actions'});
+          await peer.getByRole('region', {name: 'Message history'}).focus();
+          await expect(more).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+          await expect(more).toHaveCSS('font-size', '11px');
+          await expect(more).toHaveCSS('height', '44px');
+          expect(await more.evaluate(button => {
+            const action = button.getBoundingClientRect();
+            const time = button.closest('.message-line')!.querySelector('time')!.getBoundingClientRect();
+            return action.left >= time.right && Math.abs((action.top + action.bottom - time.top - time.bottom) / 2) <= 2;
+          })).toBe(true);
+          await more.click();
+        }
         const sheet = dialog(page);
         await expect(sheet.getByRole('button', {name: 'Reply', exact: true})).toBeFocused();
         await expect(sheet.getByRole('button', {name: 'Cancel', exact: true})).not.toHaveCSS(
@@ -7246,6 +7277,11 @@ test('pull refresh reloads the active Home view and Profile without reloading or
     await listRequest;
     expect(alice.url()).toBe(initialURL);
     await expect(alice.getByRole('button', {name: /Refresh(ing)? chats/})).toBeEnabled({timeout: 10_000});
+    const refresh = alice.locator('.rail-heading .pull-refresh-control');
+    await refresh.click();
+    await expect(refresh).toHaveAttribute('aria-busy', 'true');
+    await expect(refresh.locator('zwei-icon')).toHaveCSS('animation-duration', '0.5s');
+    await expect(refresh).toBeEnabled();
     for (const theme of ['light', 'dark'] as const) {
       for (const viewport of refreshViewports) await captureRefreshLayout(theme, 'home', viewport, '.rail-heading .pull-refresh-control');
     }
@@ -7266,15 +7302,15 @@ test('pull refresh reloads the active Home view and Profile without reloading or
     await historyRequest;
     await expect(alice.getByPlaceholder('Write a message…')).toHaveValue(draft);
     expect(alice.url()).toBe(initialURL);
-    for (const theme of ['light', 'dark'] as const) {
-      for (const viewport of refreshViewports) await captureRefreshLayout(theme, 'history', viewport, '.message-history .pull-refresh-control');
-    }
+    await expect(alice.getByRole('button', {name: 'Refresh messages'})).toHaveCount(0);
 
     await alice.getByRole('button', {name: 'Back to chats'}).click();
     await visitProfileRoute(alice);
     await expect(alice.getByRole('heading', {name: 'Profile'})).toBeVisible();
     const profileRequest = alice.waitForRequest(request => request.method() === 'GET' && request.url().includes('/api/auth/me'));
-    await alice.getByRole('button', {name: 'Refresh profile'}).click();
+    const profileRefresh = alice.getByRole('button', {name: 'Refresh profile'});
+    await profileRefresh.click();
+    await expect(profileRefresh.locator('zwei-icon')).toHaveCSS('animation-duration', '0.5s');
     await profileRequest;
     expect(alice.url()).toContain('/profile');
     for (const theme of ['light', 'dark'] as const) {
@@ -7719,10 +7755,27 @@ test('keeps load older messages readable in both themes and responsive layouts',
 
     await reloadSession(alice);
     await waitForLiveConnection(alice);
+    const changeFeed = `**/api/chat/conversations/${conversation.id}/changes?**`;
+    const callFeed = `**/api/chat/calls?conversation=${conversation.id}**`;
+    const failFeed = (route: import('@playwright/test').Route) => route.fulfill({status: 503});
+    await alice.route(changeFeed, failFeed);
+    await alice.route(callFeed, failFeed);
     await alice.getByRole('button', {name: 'History Peer', exact: true}).click();
     const loadOlder = alice.getByRole('button', {name: 'Load older messages'});
     await expect(loadOlder).toBeVisible();
     await expect(alice.getByText('Older message 22', {exact: true})).toBeVisible();
+    const updatesError = alice.getByRole('alert').filter({hasText: 'Some conversation updates could not load.'});
+    await expect(updatesError).toHaveCount(1);
+    await expect(updatesError).toBeVisible();
+    await alice.unroute(changeFeed, failFeed);
+    await alice.unroute(callFeed, failFeed);
+    const feedsRetried = Promise.all([
+      alice.waitForResponse(response => response.url().includes(`/conversations/${conversation.id}/changes?`) && response.ok()),
+      alice.waitForResponse(response => response.url().includes(`/api/chat/calls?conversation=${conversation.id}`) && response.ok()),
+    ]);
+    await updatesError.getByRole('button', {name: 'Retry'}).click();
+    await feedsRetried;
+    await expect(updatesError).toBeHidden();
     await expect(alice.getByText('Older message 21', {exact: true})).toHaveCount(0);
     const srgbProbe = await alice.evaluate(() => {
       const probe = document.createElement('span');
@@ -7749,16 +7802,9 @@ test('keeps load older messages readable in both themes and responsive layouts',
         const geometry = await loadOlder.evaluate(button => {
           const bounds = button.getBoundingClientRect();
           const history = button.closest<HTMLElement>('.message-history');
-          const accentProbe = document.createElement('span');
-          accentProbe.style.borderTopColor = getComputedStyle(button).getPropertyValue('--chat-accent').trim();
-          document.body.append(accentProbe);
-          const accentColor = getComputedStyle(accentProbe).borderTopColor;
-          accentProbe.remove();
           return {
             left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom,
             color: getComputedStyle(button.querySelector('.mdc-button__label') || button).color,
-            borderColor: getComputedStyle(button).borderTopColor,
-            accentColor,
             history: history?.getBoundingClientRect().toJSON(),
             documentWidth: document.documentElement.scrollWidth, viewportWidth: document.documentElement.clientWidth,
             historyScrollWidth: history?.scrollWidth, historyClientWidth: history?.clientWidth,
@@ -7769,9 +7815,10 @@ test('keeps load older messages readable in both themes and responsive layouts',
         expect(geometry.left).toBeGreaterThanOrEqual((geometry.history?.left ?? 0) - 1);
         expect(geometry.right).toBeLessThanOrEqual((geometry.history?.right ?? 0) + 1);
         await alice.mouse.move(0, 0);
-        await expect(loadOlder).not.toHaveCSS('border-top-color', geometry.accentColor);
+        await expect(loadOlder).toHaveCSS('border-top-width', '0px');
+        await expect(loadOlder).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
         await loadOlder.hover();
-        await expect(loadOlder, `${theme}/${viewport.width}px load-older hover border`).toHaveCSS('border-top-color', geometry.accentColor);
+        await expect(loadOlder).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
         await loadOlder.focus();
         await alice.keyboard.press('Tab');
         await alice.keyboard.press('Shift+Tab');
@@ -7783,6 +7830,12 @@ test('keeps load older messages readable in both themes and responsive layouts',
       }
     }
     await alice.setViewportSize({width: 390, height: 844});
+    const olderURL = '**/api/chat/conversations/*/messages?before=*';
+    await alice.route(olderURL, route => route.fulfill({status: 503}));
+    await loadOlder.click();
+    await expect(alice.getByText('Could not load older messages.', {exact: true})).toBeVisible();
+    await expect(alice.getByText('Older message 22', {exact: true})).toBeVisible();
+    await alice.unroute(olderURL);
     let releaseResponse: (() => void) | undefined;
     let acknowledgeIntercept: (() => void) | undefined;
     const intercepted = new Promise<void>(resolve => { acknowledgeIntercept = resolve; });
@@ -7797,7 +7850,7 @@ test('keeps load older messages readable in both themes and responsive layouts',
       await route.continue();
     };
     await alice.route('**/api/chat/conversations/*/messages?**', historyRoute);
-    const clickRequest = loadOlder.click();
+    const clickRequest = alice.getByRole('button', {name: 'Retry older messages'}).click();
     await intercepted;
     const loadingButton = alice.getByRole('button', {name: 'Loading…'});
     await expect(loadingButton).toBeDisabled();
@@ -11493,6 +11546,7 @@ test('preserves formatted links and exact code copy across direct and group chat
           await timeline.evaluate(node => node.scrollTop = 0);
           const jump = recipient.getByRole('button', {name: 'Jump to latest'});
           await expect(jump).toBeVisible();
+          await expect(jump).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
           expect(await jump.evaluate(node => {
             const bounds = node.getBoundingClientRect();
             return bounds.top >= document.querySelector('.message-history')!.getBoundingClientRect().bottom - 1 &&
@@ -11500,6 +11554,8 @@ test('preserves formatted links and exact code copy across direct and group chat
           })).toBe(true);
           await recipient.screenshot({path: testInfo.outputPath(`timeline-${chat}-${theme}-${viewport.width}.png`)});
           await jump.click();
+          await expect(recipient.getByRole('textbox', {name: 'Message', exact: true})).not.toBeFocused();
+          await expect(jump).toBeHidden();
           await expect.poll(() => timeline.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThan(2);
           await block.scrollIntoViewIfNeeded();
           const copy = block.getByRole('button', {name: 'Copy code'});

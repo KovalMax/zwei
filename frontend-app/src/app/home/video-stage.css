@@ -11,7 +11,7 @@
 }
 .video-stage:has(.group-call-card) .video-toolbar {
     background: var(--grove-panel); color: var(--chat-text-strong); gap: 6px;
-    padding: max(4px, env(safe-area-inset-top)) 10px 4px;
+    padding: 4px 10px;
 }
 .video-stage:has(.group-call-card) .video-toolbar button {
     background: var(--grove-paper); color: inherit; border-radius: 22px;

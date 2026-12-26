@@ -9,7 +9,7 @@
                 <button type="button" aria-label="Back to chats" (click)="back.emit()"><zwei-icon name="arrow_back"></zwei-icon></button>
             }
             <h1 id="profile-title">Profile &amp; settings</h1>
-            <button type="button" class="profile-refresh" aria-label="Refresh profile" [attr.aria-busy]="refreshing" [disabled]="refreshing || alertSaving || mediaSaving || pushSaving" (click)="refreshProfile()"><zwei-icon name="sync"></zwei-icon></button>
+            <button type="button" class="profile-refresh" aria-label="Refresh profile" [class.refresh-cue]="refreshCue()" [attr.aria-busy]="refreshing || refreshCue()" [disabled]="refreshing || refreshCue() || alertSaving || mediaSaving || pushSaving" (click)="refreshProfile(true)"><zwei-icon name="sync"></zwei-icon></button>
         </div>
         <app-notice *ngIf="refreshError" kind="error" message="Could not refresh your profile. Your current settings are unchanged." actionLabel="Retry" (action)="refreshProfile()"></app-notice>
         @if (profile) {
@@ -38,7 +38,7 @@
                 }
             </div>
         }
-        <div class="profile-loading" *ngIf="!profile && !error" role="status"><app-loading-spinner></app-loading-spinner> Loading profile…</div>
+        <div class="profile-loading" *ngIf="!profile && !error" role="status"><app-loading-spinner aria-hidden="true"></app-loading-spinner> Loading profile…</div>
         <app-notice *ngIf="error" kind="error" message="We could not load your profile. Refresh and try again." actionLabel="Refresh profile" (action)="refreshProfile()"></app-notice>
         <app-browser-settings *ngIf="profile && backRoute === '/home'" [userID]="profile.id" [active]="active" [tab]="tab" (saved)="identitySaved($event)"></app-browser-settings>
         <dl *ngIf="profile as loadedProfile" class="profile-details" [hidden]="tab !== 'Account'">
