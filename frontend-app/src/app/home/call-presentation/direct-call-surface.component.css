@@ -26,6 +26,12 @@
 .direct-call-control-row .call-presentation-icon-actions button.call-action-round { border-radius: 50%; }
 .direct-call-end-button { display: grid; width: 68px; height: 68px; flex: 0 0 68px; place-items: center; border: 0; border-radius: 50%; background: var(--zwei-danger) !important; color: #fff !important; }
 :host(.call-panel-full) .direct-call-control-row .direct-call-end-button { width: 68px; min-width: 68px; border-radius: 50%; }
+:host(.call-panel-full.direct-camera-stage) .call-actions .direct-call-control-row > button {
+    width: 44px; min-width: 44px; height: 44px; min-height: 44px; border-radius: 50%;
+}
+:host(.call-panel-full.direct-audio-stage) .call-actions .direct-call-control-row > button {
+    width: 44px; min-width: 44px; height: 44px; min-height: 44px; border-radius: 50%;
+}
 .direct-call-end-button:hover { filter: brightness(1.08); }
 .direct-call-end-button zwei-icon { width: 28px; height: 28px; }
 .direct-call-end-button:focus-visible { outline: 3px solid var(--zwei-focus); outline-offset: 3px; }

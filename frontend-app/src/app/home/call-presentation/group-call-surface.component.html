@@ -9,7 +9,7 @@
     <app-call-surface-frame *ngIf="callState.phase !== 'idle' && callState.phase !== 'left' && callState.phase !== 'ended' && callState.phase !== 'error' && !minimized" [collapsible]="ongoing" [screenSharing]="!!(callState.presentation || callState.remotePresentation)" collapseLabel="Minimize group call" frameClass="group-call-card group-call-panel group-call-panel-full" label="Group audio call" (collapse)="emit({type: 'collapse'})">
             <app-call-profile call-profile *ngIf="profile as groupProfile" [profile]="groupProfile"></app-call-profile>
             <span call-profile class="group-invitation-status" *ngIf="invitationRinging" role="status">Ringing…</span>
-            <button call-profile type="button" class="stage-members" #members aria-label="Group members" (click)="emit({type: 'members', opener: members})"><zwei-icon name="people_outline"></zwei-icon></button>
+            <button call-profile type="button" class="stage-members" #members aria-label="Group members" aria-controls="group-presence-panel" (click)="$event.stopPropagation(); emit({type: 'members', opener: members})"><zwei-icon name="people_outline"></zwei-icon></button>
             <div call-body class="group-call-content" #content tabindex="-1" id="group-device-region"
                  [class.devices-expanded]="devicesExpanded"
                  [class.group-audio]="!cameras.length"

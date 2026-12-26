@@ -144,6 +144,119 @@
     align-self: start;
 }
 .video-stage .call-panel-full .camera-tiles.focused { --call-camera-max-height: 48dvh; }
+.video-stage:has(.direct-camera-stage) .video-toolbar {
+    background: var(--grove-panel); color: var(--chat-text-strong);
+}
+.video-stage:has(.direct-camera-stage) .video-toolbar button { background: var(--grove-paper); color: inherit; border-radius: 22px; }
+.video-stage .direct-camera-stage app-call-surface-frame {
+    --zwei-call-panel-gutters: 0px; --zwei-call-card-padding: 8px; background: var(--grove-panel);
+    padding: 0;
+}
+.video-stage .stage-column .direct-camera-stage .zwei-call-frame {
+    border: 0; border-radius: 0; box-shadow: none; --chat-surface: var(--grove-panel);
+}
+.video-stage .direct-camera-stage .zwei-call-frame-header { display: none; }
+.video-stage .direct-camera-stage .zwei-call-frame-footer { border: 0; padding-block: 4px max(4px, env(safe-area-inset-bottom)); }
+.video-stage .direct-camera-stage .call-card-content { padding: 0; }
+app-home .video-stage .direct-camera-stage .call-actions .direct-call-control-row {
+    display: flex; justify-content: center; gap: 4px; width: 100%; flex-wrap: nowrap;
+}
+app-home .video-stage .direct-camera-stage .direct-call-control-row app-call-icon-actions { flex: 0 0 auto; }
+app-home .video-stage .direct-camera-stage .direct-call-control-row .call-presentation-icon-actions { width: auto; flex-wrap: nowrap; gap: 4px; }
+app-home .video-stage .direct-camera-stage .call-actions .direct-call-control-row button {
+    flex: 0 0 44px; inline-size: 44px; block-size: 44px;
+    min-inline-size: 44px; max-inline-size: 44px; min-block-size: 44px; max-block-size: 44px;
+    box-sizing: border-box; padding: 0; border: 0; border-radius: 50%;
+    background: var(--grove-paper); color: var(--chat-text-strong);
+}
+app-home .video-stage .direct-camera-stage .call-actions .direct-call-control-row button:not(.direct-call-end-button) {
+    background: var(--grove-paper); color: var(--chat-text-strong);
+}
+app-home .video-stage .direct-camera-stage .call-actions .direct-call-control-row button:is(.call-action-active, [aria-expanded=true]) {
+    background: var(--zwei-mint); color: var(--zwei-mint-ink);
+}
+.video-stage .direct-camera-stage .camera-stage-devices { display: grid; place-items: center; padding: 0; cursor: pointer; }
+.video-stage .direct-camera-stage .camera-stage-devices:focus-visible { outline: 2px solid var(--zwei-focus); outline-offset: -2px; }
+.video-stage .stage-column .direct-camera-stage .camera-tiles figure {
+    position: relative; border: 0; background: var(--grove-paper); color: var(--chat-text-strong);
+}
+.video-stage .direct-camera-stage .camera-tiles figure:has(button) figcaption {
+    position: absolute; inset: 0; background: transparent; color: white; pointer-events: none;
+}
+.video-stage .direct-camera-stage .camera-tiles figcaption button {
+    position: absolute; top: 4px; right: 4px; display: grid; place-items: center;
+    background: rgb(12 20 18 / 80%); width: 44px; height: 44px; border-radius: 50%; pointer-events: auto;
+}
+.video-stage .direct-camera-stage .camera-tiles figcaption button span { display: none; }
+.video-stage .direct-camera-stage .camera-tiles figcaption .overlay-name {
+    display: block; position: absolute; left: 6px; bottom: 6px; max-width: calc(100% - 24px);
+    overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 3px 6px;
+    background: rgb(12 20 18 / 80%); border-radius: 16px;
+}
+app-home .video-stage .direct-camera-stage:not(:has(.camera-stage-devices[aria-expanded=true])) app-call-camera-tiles {
+    display: block; position: relative; flex: 1 1 0; min-height: 0;
+}
+app-home .video-stage .direct-camera-stage:not(:has(.camera-stage-devices[aria-expanded=true])) .camera-tiles {
+    position: absolute; inset: 0;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+app-home .video-stage .direct-camera-stage:not(:has(.camera-stage-devices[aria-expanded=true])) .camera-tiles figure {
+    align-self: stretch; min-height: 0;
+}
+app-home .video-stage .direct-camera-stage .camera-tiles:not(.compact, .focused) figure + figure {
+    position: absolute; inset: auto 8px 8px auto;
+    width: clamp(84px, 24%, 168px); max-width: 32%; aspect-ratio: 3 / 4; max-height: 42%;
+    border: 1px solid var(--chat-line-strong);
+}
+app-home .video-stage .direct-camera-stage:not(:has(.camera-stage-devices[aria-expanded=true])) .camera-tiles :is(video, .camera-off) {
+    height: 100%; max-height: 100%; aspect-ratio: auto; object-fit: cover;
+}
+app-home .video-stage .direct-camera-stage:has(.camera-stage-devices[aria-expanded=true]) app-call-camera-tiles { display: none; }
+app-home .video-stage .direct-camera-stage:has(.camera-stage-devices[aria-expanded=true]) .call-card-content {
+    width: min(100%, 600px); align-self: center; gap: 12px; padding: 8px;
+}
+app-home .video-stage .direct-camera-stage:has(.camera-stage-devices[aria-expanded=true]) .call-devices { padding-top: 0; }
+app-home .workspace .chat-panel:has(.direct-audio-stage) > .chat-header { display: none; }
+app-home .workspace .direct-audio-stage app-call-surface-frame {
+    --zwei-call-panel-gutters: 0px; --zwei-call-card-padding: 16px;
+    --zwei-call-card-height: 100%; --zwei-call-card-max-width: 100%;
+    padding: 0; background: var(--grove-panel);
+}
+app-home .workspace .direct-audio-stage .zwei-call-frame {
+    border: 0; border-radius: 0; box-shadow: none; --chat-surface: var(--grove-panel);
+}
+app-home .workspace .direct-audio-stage :is(.zwei-call-frame-header, .zwei-call-frame-footer) { border: 0; }
+app-home .workspace .direct-audio-stage .call-presentation-avatar {
+    background: var(--zwei-brand-surface); color: var(--zwei-brand-text);
+}
+app-home .workspace .direct-audio-stage .zwei-call-frame-collapse {
+    background: var(--grove-paper); color: var(--chat-text-strong); border: 0;
+}
+app-home .workspace .direct-audio-stage .call-card-content {
+    gap: 12px;
+}
+app-home .workspace .direct-audio-stage .direct-audio-participants {
+    position: relative; display: grid; place-items: center; flex: 1; min-height: 100px;
+    border-radius: 16px; background: var(--zwei-brand-surface); color: var(--zwei-brand-text);
+}
+.direct-audio-participants app-avatar { width: 72px; height: 72px; border-radius: 50%; background: var(--grove-panel); }
+.direct-audio-participants app-avatar + app-avatar { position: absolute; inset: auto 10px 10px auto; width: 48px; height: 48px; }
+app-home .workspace .direct-audio-stage .call-actions .direct-call-control-row {
+    display: flex; justify-content: center; width: auto; gap: 4px;
+}
+app-home .workspace .direct-audio-stage .direct-call-control-row app-call-icon-actions { flex: 0 0 auto; }
+app-home .workspace .direct-audio-stage .call-actions .direct-call-control-row button {
+    box-sizing: border-box; flex: 0 0 44px; inline-size: 44px; block-size: 44px;
+    min-inline-size: 44px; max-inline-size: 44px; min-block-size: 44px; max-block-size: 44px;
+    padding: 0; border: 0;
+    background: var(--grove-paper); color: var(--chat-text-strong);
+}
+app-home .workspace .direct-audio-stage .call-actions .direct-call-control-row .camera-stage-devices {
+    display: grid; place-items: center; border-radius: 50%; cursor: pointer;
+}
+app-home .workspace .direct-audio-stage .call-actions .direct-call-control-row button:is(.call-action-active, [aria-expanded=true]) {
+    background: var(--zwei-mint); color: var(--zwei-mint-ink);
+}
 .stage-messages .call-thread .message-history { padding-inline: 12px; }
 .stage-messages .call-thread form.composer { width: calc(100% - 20px); margin-inline: 10px; }
 @media (min-width: 761px) {
@@ -329,7 +442,36 @@ app-home .workspace.video-stage .group-call-card .group-call-camera-focused .cam
     --tile-height: max(56px, 50cqh - 5px);
 }
 app-home .workspace.video-stage .group-call-card .group-call-camera-focused .camera-tiles:not(.focused) figure:nth-child(3):last-child { grid-column: 1 / -1; }
-app-home .workspace.video-stage .group-call-camera-focused .camera-tiles:not(.focused) figure:not(:only-child) video { object-fit: cover; }
+app-home .workspace.video-stage .group-call-camera-focused .camera-tiles:not(.focused):has(figure:nth-child(3)) figure video { object-fit: cover; }
+/* A camera can arrive before Home switches to the video workspace. Keep that
+   intermediate layout sized and styled like the full stage. */
+app-home .workspace:not(.video-stage) .group-call-camera-focused:not(.devices-expanded) {
+    container-type: size; min-height: 0;
+}
+app-home .workspace:not(.video-stage) .group-call-camera-focused:not(.devices-expanded) .camera-tiles figure {
+    display: grid; grid-template-rows: minmax(0, 1fr) auto;
+    min-width: 0; border: 0; border-radius: 15px; background: var(--grove-paper);
+}
+app-home .workspace:not(.video-stage) .group-call-camera-focused:not(.devices-expanded) .camera-tiles :is(video, .camera-off) {
+    height: max(64px, 100cqh - 48px); max-height: none; object-fit: contain;
+}
+app-home .workspace:not(.video-stage) .group-call-camera-focused:not(.devices-expanded) .camera-tiles:has(figure:nth-child(3)) :is(video, .camera-off) {
+    height: max(48px, 50cqh - 52px);
+}
+app-home .workspace:not(.video-stage) .group-call-camera-focused:not(.devices-expanded) .camera-tiles.focused .primary {
+    grid-column: 1 / -1;
+}
+app-home .workspace:not(.video-stage) .group-call-camera-focused:not(.devices-expanded) .camera-tiles :is(video, .camera-off) {
+    background: #11221e; color: white;
+}
+app-home .workspace .group-call-card .zwei-call-frame-header .stage-members { margin-inline-end: 8px; }
+app-home .workspace .group-call-card .camera-tiles.focused .primary figcaption button,
+app-home .workspace .direct-camera-stage .camera-tiles.focused .primary figcaption button {
+    color: white; background: rgb(12 20 18 / 88%);
+}
+app-home .group-call-card .devices-expanded .group-call-content-inner {
+    width: min(100%, 600px); margin-inline: auto; gap: 12px;
+}
 app-home .workspace.video-stage:has(.group-call-card) .video-toolbar app-avatar {
     width: 40px; height: 40px; border-radius: 50%; background: var(--grove-paper);
 }

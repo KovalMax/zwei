@@ -1,6 +1,6 @@
 <div class="call-minimized-banner" [class.group-strip]="group" [class.solo-strip]="solo" [class.call-minimized-banner-rail]="variant === 'rail'" [class.call-minimized-banner-chat]="variant === 'chat'" [class.call-minimized-sharing-active]="sharing" role="status">
     <button type="button" class="call-minimized-summary" [attr.aria-label]="cameraOn ? restoreLabel + ', your camera is on' : restoreLabel" (click)="restore.emit()">
-        <zwei-icon *ngIf="group" name="fullscreen"></zwei-icon>
+        <zwei-icon name="fullscreen"></zwei-icon>
         <span><strong>{{ title }}</strong><small><span class="call-minimized-sharing-label" *ngIf="sharing">Sharing screen · </span><span *ngIf="cameraOn">Camera on · </span>{{ solo ? 'No one has joined yet.' : detail }} {{ duration }}</small></span>
     </button>
     <button *ngIf="solo" type="button" class="stay" aria-label="Stay in call" (click)="stay.emit()">Stay</button>

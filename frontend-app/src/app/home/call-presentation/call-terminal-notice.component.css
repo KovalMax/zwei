@@ -19,3 +19,16 @@
 }
 :host-context(.light-theme) .call-terminal-notice.group-call-terminal { border-color: #cfd9e8; background: #e8f1fb; color: #172033; }
 :host-context(.light-theme) .call-terminal-notice.group-call-terminal zwei-icon { color: #2f6fae; }
+.call-terminal-notice.direct-call-terminal {
+    display: flex; align-items: center; gap: 8px; padding: 2px 8px 2px 12px;
+    background: var(--grove-panel); color: var(--chat-text-strong);
+    border-color: var(--chat-line); border-radius: 14px;
+}
+.direct-call-terminal .call-terminal-message { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.direct-call-terminal app-copy-support-reference { flex: none; width: auto; min-width: 0; }
+.call-terminal-notice.direct-call-terminal:has(.support-reference-manual) {
+    display: grid; grid-template-columns: 20px minmax(0, 1fr);
+}
+.direct-call-terminal:has(.support-reference-manual) app-copy-support-reference { width: 100%; }
+:host-context(.light-theme) .call-terminal-notice.direct-call-terminal { background: var(--grove-panel); border-color: var(--chat-line); }
+.call-terminal-notice.direct-call-terminal > zwei-icon { color: var(--zwei-brand-text); }

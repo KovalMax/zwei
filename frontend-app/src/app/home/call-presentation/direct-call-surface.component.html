@@ -3,6 +3,12 @@
     <app-call-surface-frame [collapsible]="isOngoing(callState)" [compact]="!full" [screenSharing]="!!(callState.screenShareStream || callState.remoteScreenStream)" [collapseLabel]="'Minimize call'" [incoming]="callState.phase === 'incoming'" frameClass="call-card" [label]="callState.video ? 'Direct video call' : 'Direct audio call'" (collapse)="emit({type: 'collapse'})">
         <app-call-profile call-profile *ngIf="profile as directProfile" [profile]="directProfile"></app-call-profile>
         <div call-body class="call-card-content">
+            @if (full && !cameraStage && !callState.screenShareStream && !callState.remoteScreenStream) {
+                <div class="direct-audio-participants" aria-hidden="true">
+                    <app-avatar [id]="callState.peerID" [initials]="profile?.initials ?? ''"></app-avatar>
+                    <app-avatar [id]="selfID" initials="You"></app-avatar>
+                </div>
+            }
             <div class="call-sharing-indicator" *ngIf="callState.screenShareStream || callState.remoteScreenStream" role="status" aria-live="polite">
                 <span class="call-sharing-dot" aria-hidden="true"></span>
                 <span class="call-sharing-copy">
@@ -31,23 +37,31 @@
             <p *ngIf="callState.cameraError" role="status">{{ callState.cameraError }}</p>
             @if (callState.screenShareStream || callState.remoteScreenStream) {
                 <button #devices type="button" class="device-disclosure" [attr.aria-expanded]="devicesExpanded"
-                        (click)="devicesExpanded = !devicesExpanded">Call devices</button>
+                        (click)="shareDevicesExpanded = !shareDevicesExpanded">Call devices</button>
             }
-            <app-call-device-controls class="call-devices" *ngIf="isOngoing(callState) && (devicesExpanded || !(callState.screenShareStream || callState.remoteScreenStream))" [controls]="controls" [panelClass]="panelClass" [qualityPickerEnabled]="true" [showShareAudioOption]="callState.phase === 'active'" [shareAudioChecked]="callState.screenShareAudioEnabled" [shareAudioDisabled]="!screenShareSupported || callState.screenShareTransition || !!callState.screenShareStream" [shareAudioTooltip]="shareAudioTooltip(callState)" (controlChange)="emit({type: 'control-change', change: $event})" (shareAudioChange)="emit({type: 'screen-share-audio-change', enabled: $event})"></app-call-device-controls>
-            <p class="call-device-note" *ngIf="isOngoing(callState) && !outputSelectionSupported">Speaker selection is unavailable in this browser; use the system audio output.</p>
+            <app-call-device-controls class="call-devices" *ngIf="isOngoing(callState) && (devicesExpanded || !(cameraStage || callState.screenShareStream || callState.remoteScreenStream))" [controls]="controls" [panelClass]="panelClass" [qualityPickerEnabled]="true" [showShareAudioOption]="callState.phase === 'active'" [shareAudioChecked]="callState.screenShareAudioEnabled" [shareAudioDisabled]="!screenShareSupported || callState.screenShareTransition || !!callState.screenShareStream" [shareAudioTooltip]="shareAudioTooltip(callState)" (controlChange)="emit({type: 'control-change', change: $event})" (shareAudioChange)="emit({type: 'screen-share-audio-change', enabled: $event})"></app-call-device-controls>
+            <p class="call-device-note" *ngIf="isOngoing(callState) && !outputSelectionSupported && (!cameraStage || devicesExpanded)">Speaker selection is unavailable in this browser; use the system audio output.</p>
         </div>
-        <div call-support *ngIf="callState.supportRef && isOngoing(callState)">
+        <div call-support *ngIf="devicesExpanded && callState.supportRef && isOngoing(callState)">
             <app-copy-support-reference [reference]="callState.supportRef" [compact]="true"></app-copy-support-reference>
         </div>
         <div call-actions class="call-actions">
-            <button mat-flat-button color="primary" type="button" *ngIf="callState.phase === 'incoming'" (click)="emit({type: 'accept'})">Accept</button>
-            <button mat-stroked-button type="button" *ngIf="callState.phase === 'incoming'" (click)="emit({type: 'decline'})">Decline</button>
+            <button class="incoming-accept" type="button" *ngIf="callState.phase === 'incoming'" (click)="emit({type: 'accept'})">Accept</button>
+            <button class="incoming-decline" type="button" *ngIf="callState.phase === 'incoming'" (click)="emit({type: 'decline'})">Decline</button>
             <button type="button" *ngIf="callState.phase === 'outgoing' || callState.phase === 'requesting'" (click)="emit({type: 'cancel'})">Cancel</button>
             <button mat-stroked-button type="button" *ngIf="callState.audioPlaybackBlocked" (click)="emit({type: 'enable-sound'})">Enable sound</button>
             <div class="direct-call-control-row" *ngIf="isOngoing(callState)" role="group" aria-label="Call controls">
                 <app-call-icon-actions [appearance]="'round'" [actions]="actions | slice:0:1" (action)="emit({type: 'action', actionID: $event})"></app-call-icon-actions>
+                @if (!callState.screenShareStream && !callState.remoteScreenStream) {
+                    <app-call-icon-actions appearance="round" [actions]="actions | slice:2:3" (action)="emit({type: 'action', actionID: $event})"></app-call-icon-actions>
+                    <app-call-icon-actions appearance="round" [actions]="actions | slice:1:2" (action)="emit({type: 'action', actionID: $event})"></app-call-icon-actions>
+                    <button class="camera-stage-devices" type="button" aria-label="Call devices" [attr.aria-expanded]="devicesExpanded"
+                            (click)="avDevicesExpanded = !avDevicesExpanded"><zwei-icon name="sliders"></zwei-icon></button>
+                }
                 <button class="direct-call-end-button" mat-icon-button type="button" aria-label="End call" title="End call" (click)="emit({type: 'end'})"><zwei-icon name="call_end"></zwei-icon></button>
-                <app-call-icon-actions [appearance]="'round'" [actions]="actions | slice:1" (action)="emit({type: 'action', actionID: $event})"></app-call-icon-actions>
+                @if (callState.screenShareStream || callState.remoteScreenStream) {
+                    <app-call-icon-actions appearance="round" [actions]="actions | slice:1" (action)="emit({type: 'action', actionID: $event})"></app-call-icon-actions>
+                }
             </div>
         </div>
     </app-call-surface-frame>
