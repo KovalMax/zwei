@@ -21,7 +21,7 @@ function parseRFC3339Nano(value: string): ParsedInstant | undefined {
     };
 }
 
-function compareInstants(left: string, right: string): number {
+export function compareActivityInstants(left: string, right: string): number {
     const leftInstant = parseRFC3339Nano(left);
     const rightInstant = parseRFC3339Nano(right);
 
@@ -39,6 +39,6 @@ function compareInstants(left: string, right: string): number {
 
 /** Sorts activity newest-first, using a descending ID as a stable tie-break. */
 export function compareConversationActivityDescending(left: Conversation, right: Conversation): number {
-    return compareInstants(right.lastMessageAt, left.lastMessageAt) ||
+    return compareActivityInstants(right.lastMessageAt, left.lastMessageAt) ||
         (right.id === left.id ? 0 : right.id < left.id ? -1 : 1);
 }
