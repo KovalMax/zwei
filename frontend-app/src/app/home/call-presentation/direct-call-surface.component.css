@@ -56,7 +56,6 @@
 .screen-share-button { display: inline-flex; min-width: 180px; grid-column: 1 / -1; align-items: center; justify-content: center; gap: 7px; padding: 0 16px; border-color: var(--chat-call-control-border) !important; color: var(--chat-call-control-text) !important; }
 .screen-share-button zwei-icon { width: 18px; height: 18px; flex-basis: 18px; }
 .screen-share-button[disabled] { opacity: .6; }
-:host-context(.light-theme) .call-devices .call-select { background: #fff; color: #172033; border-color: #6d89a7; }
 :host-context(.light-theme) .call-actions button[mat-stroked-button] { border-color: #6d89a7; color: #172033; }
 :host-context(.light-theme) .call-screen-preview { border-color: #fff; }
 :host-context(.light-theme) app-call-profile .call-presentation-copy strong { color: #172033; }
