@@ -1907,8 +1907,8 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
        await expect(roomEndTooltip).toBeVisible();
         const roomEndTooltipContrast = await waitForReadableTooltip(roomEndTooltip);
         expect(roomEndTooltipContrast.ratio, `${theme}/${viewport.width} End group call tooltip contrast: ${JSON.stringify(roomEndTooltipContrast)}`).toBeGreaterThanOrEqual(4.5);
-        await expect(roomEndTooltip).toHaveCSS('background-color', 'rgb(241, 245, 249)');
-        await expect(roomEndTooltip).toHaveCSS('color', 'rgb(23, 32, 51)');
+        await expect(roomEndTooltip).toHaveCSS('background-color', 'rgb(166, 229, 196)');
+        await expect(roomEndTooltip).toHaveCSS('color', 'rgb(22, 58, 44)');
        const roomEndTooltipBounds = await roomEndTooltip.boundingBox();
        expect(roomEndTooltipBounds?.x).toBeGreaterThanOrEqual(0);
        expect(roomEndTooltipBounds?.y).toBeGreaterThanOrEqual(0);
@@ -5270,11 +5270,11 @@ test('register, create conversation, and deliver a message', async ({ browser },
             await expect(alice.locator('.call-quality-listbox .call-quality-option').filter({hasText: '2K · ultra'})).toBeVisible();
             expect(qualityPanelStyle.classes).toContain('call-select-panel');
             expect(qualityPanelStyle.classes).toContain('call-select-panel-dark');
-            expect(qualityPanelStyle).toMatchObject({background: 'rgb(38, 57, 79)'});
+            expect(qualityPanelStyle).toMatchObject({background: 'rgb(32, 44, 42)'});
             expect(qualityPanelStyle.color).toBe('rgb(241, 245, 249)');
            const darkQualityOption = alice.locator('.call-quality-listbox .call-quality-option').nth(1);
-           await expect(darkQualityOption).toHaveCSS('background-color', 'rgb(52, 87, 121)');
-           await expect(darkQualityOption).toHaveCSS('color', 'rgb(241, 245, 249)');
+           await expect(darkQualityOption).toHaveCSS('background-color', 'rgb(36, 63, 54)');
+           await expect(darkQualityOption).toHaveCSS('color', 'rgb(226, 248, 235)');
            await alice.screenshot({path: testInfo.outputPath('call-select-open-dark.png'), fullPage: false});
            await alice.keyboard.press('Escape');
            await expect(alice.locator('.call-quality-listbox')).toHaveCount(0);
@@ -5296,7 +5296,7 @@ test('register, create conversation, and deliver a message', async ({ browser },
            const darkMobileOverlap = darkMobileGeometry.left < darkMobileGeometry.actions.right && darkMobileGeometry.right > darkMobileGeometry.actions.left && darkMobileGeometry.top < darkMobileGeometry.actions.bottom && darkMobileGeometry.bottom > darkMobileGeometry.actions.top;
            expect(darkMobileOverlap, `Mobile dark selector overlaps call actions: ${JSON.stringify(darkMobileGeometry)}`).toBeFalsy();
               await expect(alice.locator('.call-quality-listbox')).toHaveCSS('color', 'rgb(241, 245, 249)');
-              await expect(alice.locator('.call-quality-listbox .call-quality-option').nth(1)).toHaveCSS('color', 'rgb(241, 245, 249)');
+              await expect(alice.locator('.call-quality-listbox .call-quality-option').nth(1)).toHaveCSS('color', 'rgb(226, 248, 235)');
             await alice.screenshot({path: testInfo.outputPath('call-select-open-dark-mobile-contained.png'), fullPage: false});
             await alice.keyboard.press('Escape');
             await expect(alice.locator('.call-quality-listbox')).toHaveCount(0);
@@ -6001,8 +6001,8 @@ test('register, create conversation, and deliver a message', async ({ browser },
          await expect(alice.locator('.call-quality-listbox')).toHaveClass(/call-select-panel-light/);
          await expect(alice.locator('.call-quality-listbox')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
          const lightQualityOption = alice.locator('.call-quality-listbox .call-quality-option').nth(1);
-        await expect(lightQualityOption).toHaveCSS('background-color', 'rgb(220, 234, 250)');
-        await expect(lightQualityOption).toHaveCSS('color', 'rgb(23, 32, 51)');
+        await expect(lightQualityOption).toHaveCSS('background-color', 'rgb(217, 241, 228)');
+        await expect(lightQualityOption).toHaveCSS('color', 'rgb(22, 58, 44)');
          const openLightPanelGeometry = await alice.locator('.call-quality-listbox').evaluate(panel => {
           const rect = panel.getBoundingClientRect();
           const actions = document.querySelector<HTMLElement>('.call-panel-full .call-actions')?.getBoundingClientRect();
@@ -6023,7 +6023,7 @@ test('register, create conversation, and deliver a message', async ({ browser },
         const menuOverlapsAction = openLightPanelGeometry.left < openLightPanelGeometry.actions.right && openLightPanelGeometry.right > openLightPanelGeometry.actions.left && openLightPanelGeometry.top < openLightPanelGeometry.actions.bottom && openLightPanelGeometry.bottom > openLightPanelGeometry.actions.top;
         expect(menuOverlapsAction, `Mobile light selector overlaps call actions: ${JSON.stringify(openLightPanelGeometry)}`).toBeFalsy();
         await expect(alice.locator('.call-quality-listbox')).toHaveCSS('color', 'rgb(23, 32, 51)');
-        await expect(alice.locator('.call-quality-listbox .call-quality-option').nth(1)).toHaveCSS('color', 'rgb(23, 32, 51)');
+        await expect(alice.locator('.call-quality-listbox .call-quality-option').nth(1)).toHaveCSS('color', 'rgb(22, 58, 44)');
         await alice.screenshot({path: testInfo.outputPath('call-select-open-light-mobile-contained.png'), fullPage: false});
         await alice.screenshot({path: testInfo.outputPath('call-select-open-light.png'), fullPage: false});
         await lightQualityOption.click();
