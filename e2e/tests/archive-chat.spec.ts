@@ -458,7 +458,7 @@ test('archive and explicitly restore direct and group chats per user; inbound me
           const firstRow = list.locator('.conversation-row').first();
           const conversationLabel = await firstRow.locator('.person-option').getAttribute('aria-label');
           expect(conversationLabel, `${state}: conversation needs an accessible name`).toBeTruthy();
-          const action = firstRow.getByRole('button', {name: `${actionVerb} ${conversationLabel}`});
+          const action = list.getByRole('button', {name: `${actionVerb} ${conversationLabel}`, exact: true});
           await expect(action).toBeVisible();
           await expect(action).not.toHaveAttribute('aria-busy');
           await expect(action.locator('svg path')).toBeVisible();

@@ -2529,7 +2529,8 @@ test('four group call participants can turn their cameras on independently', asy
     await setTheme(lateJoiner, 'light');
     for (const [index, page] of pages.entries()) {
       await page.getByRole('button', {name: 'Turn camera on'}).click();
-      await expectCameraFrame(owner, index === 0 ? 'You' : people[index].name);
+      await expectCameraFrame(page, 'You');
+      if (page !== owner) await expectCameraFrame(owner, people[index].name);
     }
     await departing.setViewportSize({width: 390, height: 844});
     await departing.getByRole('button', {name: 'Show messages', exact: true}).click();
