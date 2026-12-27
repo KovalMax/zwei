@@ -14,11 +14,8 @@
 .zwei-call-frame-compact .zwei-call-frame-header, .zwei-call-frame-compact .zwei-call-frame-body, .zwei-call-frame-compact .zwei-call-frame-footer { display: contents; }
 .zwei-call-frame-compact ::ng-deep app-call-profile { grid-column: 1; grid-row: 1; min-width: 0; }
 .zwei-call-frame-compact ::ng-deep .call-actions { grid-column: 2; grid-row: 1; min-width: 0; justify-content: flex-end; align-items: center; margin: 0; padding: 0; border: 0; background: inherit; box-shadow: none; color: inherit; }
-:host-context(.light-theme) .zwei-call-frame.zwei-call-frame-compact { background: #fff; }
-.zwei-call-frame-incoming { background: var(--chat-surface); }
+.zwei-call-frame-incoming { background: var(--grove-panel); }
 .zwei-call-frame-sharing-active { border-color: color-mix(in srgb, var(--zwei-success) 70%, var(--chat-line-strong)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--zwei-success) 22%, transparent), 0 24px 70px rgba(17, 28, 43, .16); }
-:host-context(.light-theme) { background: radial-gradient(circle at 50% 20%, color-mix(in srgb, var(--chat-accent) 12%, transparent), transparent 42%), var(--chat-canvas); }
-:host-context(.light-theme) .zwei-call-frame { border-color: var(--chat-line-strong); background: var(--chat-surface); color: var(--chat-text); }
 @media (max-width: 760px) {
     :host(.call-frame-compact) { min-height: var(--chat-header-row-min-height, 72px); flex: 0 0 auto; }
     .zwei-call-frame.zwei-call-frame-compact { height: var(--chat-header-row-min-height, 72px); min-height: var(--chat-header-row-min-height, 72px); flex: 0 0 var(--chat-header-row-min-height, 72px); padding: 0; }

@@ -421,11 +421,11 @@
                 <strong>{{ headerDisplayName() }}
                     @if (selectedConversation?.kind === 'group') {
                         <small>{{ groupCallParticipants().length }} in call · {{ callDurationLabel() }}</small>
-                    } @else if (directCameraStage) {
-                        <small>In call · {{ callDurationLabel() }}</small>
+                    } @else {
+                        <small>In call · <span class="stage-call-duration">{{ callDurationLabel() }}</span></small>
                     }
                 </strong>
-                @if (directCameraStage && !compactStage) {
+                @if (selectedConversation?.kind === 'direct' && !compactStage) {
                     <button class="minimize-stage" type="button" aria-label="Minimize call" (click)="onDirectCallSurfaceIntent({type: 'collapse'})"><zwei-icon name="expand_more"></zwei-icon></button>
                 }
                 @if (!compactStage && selectedConversation?.kind === 'group') {

@@ -94,7 +94,7 @@
 :host-context(.dark-theme) .alert-settings { border-color: var(--chat-line); }
 .media-disclosure-row { display: flex; align-items: center; gap: 8px; margin: 6px 0 14px; }
 .media-disclosure-row p { min-width: 0; margin: 0; color: var(--zwei-muted); font-size: 13px; line-height: 1.45; }
-.media-info-button { display: inline-grid; width: 32px; height: 32px; flex: 0 0 32px; place-items: center; padding: 0; border: 1px solid var(--zwei-card-border); border-radius: 50%; background: var(--auth-card-surface); color: var(--auth-muted); cursor: pointer; }
+.media-info-button { display: inline-grid; width: var(--zwei-target); height: var(--zwei-target); flex: 0 0 var(--zwei-target); place-items: center; padding: 0; border: 1px solid var(--zwei-card-border); border-radius: 50%; background: var(--grove-panel); color: var(--chat-muted); cursor: pointer; }
 .media-info-button span { display: grid; width: 16px; height: 16px; place-items: center; border: 1.5px solid currentColor; border-radius: 50%; font: 700 11px/1 'DM Sans', sans-serif; }
 .media-info-button:hover { color: var(--zwei-focus); border-color: var(--zwei-focus); }
 .media-info-button:focus-visible { outline: 3px solid var(--zwei-focus); outline-offset: 2px; }

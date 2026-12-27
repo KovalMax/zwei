@@ -553,7 +553,10 @@ test('archive and explicitly restore direct and group chats per user; inbound me
             expect(focus.listScrollTop, `${state}: focus test should start at list top`).toBe(0);
             await expect(tooltip).toBeVisible();
             await expect(tooltip).toHaveText(actionTooltip);
-            await alice.screenshot({path: testInfo.outputPath(`archive-${surface}-${theme}-${viewport.width}x${viewport.height}-action-keyboard-focus.png`)});
+            await alice.screenshot({
+              path: testInfo.outputPath(`archive-${surface}-${theme}-${viewport.width}x${viewport.height}-action-keyboard-focus.png`),
+              animations: 'disabled',
+            });
             await action.evaluate(element => element.blur());
             await expect(tooltip).toBeHidden();
             await list.evaluate(element => { element.scrollTop = 0; element.dispatchEvent(new Event('scroll')); });

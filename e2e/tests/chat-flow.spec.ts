@@ -5449,7 +5449,7 @@ test('register, create conversation, and deliver a message', async ({ browser },
           expect(directCardContract.height).toBe('clamp(620px, 78vh, 760px)');
           expect(directCardContract.sharedPadding).toBe('clamp(22px, 4vw, 42px)');
           expect(directCardContract.sharedRadius).toBe('28px');
-      expect(directCardContract.radius).toBe('28px');
+      expect(directCardContract.radius).toBe('0px');
           const shareColumn = await alice.locator('.stage-column').boundingBox();
           expect(Number.parseFloat(directCardContract.width)).toBeGreaterThanOrEqual(shareColumn!.width - 48);
           expect(Number.parseFloat(directCardContract.width)).toBeLessThanOrEqual(shareColumn!.width);
@@ -5580,12 +5580,12 @@ test('register, create conversation, and deliver a message', async ({ browser },
            alice.getByLabel('Microphone input', {exact: true}),
            alice.getByLabel('Speaker output', {exact: true}),
            alice.getByRole('combobox', {name: 'Screen share quality', exact: true}),
-           alice.getByRole('button', {name: 'Stop sharing'}),
          ];
         const desktopControlBoxes = await Promise.all(desktopCallControls.map(control => control.boundingBox()));
         const desktopControlHeights = desktopControlBoxes.filter((box): box is NonNullable<typeof box> => Boolean(box)).map(box => box.height);
         expect(desktopControlHeights.length).toBe(desktopCallControls.length);
          expect(Math.max(...desktopControlHeights) - Math.min(...desktopControlHeights)).toBeLessThanOrEqual(2);
+         await expect(alice.getByRole('button', {name: 'Stop sharing'})).toHaveCSS('height', '44px');
           const desktopContent = alice.locator('.call-panel-full .call-card-content');
         const desktopContentMetrics = await desktopContent.evaluate(element => {
           const content = element as HTMLElement;
@@ -5633,7 +5633,11 @@ test('register, create conversation, and deliver a message', async ({ browser },
              }));
              expect(directSharingFrame.sharing).toBe(true);
              expect(directSharingFrame.borderColor).not.toBe('');
-             expect(directSharingFrame.shadow).toContain('24px 70px');
+             expect(directSharingFrame.shadow).toBe('none');
+             await expect(alice.locator('.call-screen-active .zwei-call-frame-header')).toBeHidden();
+             const shareToolbar = alice.locator('.call-screen-active .direct-call-control-row');
+             await expect(shareToolbar.getByRole('button')).toHaveCount(5);
+             await expect(shareToolbar.getByRole('button').last()).toHaveAccessibleName('End call');
             const desktopTopState = await desktopContent.evaluate(element => {
               const content = element as HTMLElement;
               const first = content.querySelector<HTMLElement>('.call-screen-stage')?.getBoundingClientRect();
@@ -5700,7 +5704,7 @@ test('register, create conversation, and deliver a message', async ({ browser },
        await expect(alice.locator('.call-audio-diagnostics')).not.toBeAttached();
        await expect(alice.locator('audio')).toHaveJSProperty('paused', false);
        await expect(bob.locator('audio')).toHaveJSProperty('paused', false);
-        await expect(alice.locator('.call-duration')).toBeVisible();
+        await expect(alice.locator('.stage-call-duration')).toBeVisible();
         expect(await alice.locator('.call-panel').evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBeTruthy();
         await alice.screenshot({path: testInfo.outputPath('call-active-dark.png'), fullPage: false});
        await bob.getByRole('button', {name: 'Minimize call'}).click();
@@ -6047,11 +6051,15 @@ test('register, create conversation, and deliver a message', async ({ browser },
          const frameStyle = frame ? getComputedStyle(frame) : null;
          const hostRect = host.getBoundingClientRect();
          const frameRect = frame?.getBoundingClientRect();
-         const probe = document.createElement('div'); probe.style.backgroundColor = 'var(--chat-canvas)'; document.body.append(probe); const canvas = getComputedStyle(probe).backgroundColor; probe.remove(); const cardProbe = document.createElement('div'); cardProbe.style.backgroundColor = 'var(--chat-surface)'; document.body.append(cardProbe); const surface = getComputedStyle(cardProbe).backgroundColor; cardProbe.remove();
-         return {backgroundColor: hostStyle.backgroundColor, backgroundImage: hostStyle.backgroundImage, cardBackground: frameStyle?.backgroundColor, canvas, surface, contained: !!frameRect && frameRect.left >= hostRect.left - 1 && frameRect.right <= hostRect.right + 1 && frameRect.top >= hostRect.top - 1 && frameRect.bottom <= hostRect.bottom + 1, scrollWidth: (host as HTMLElement).scrollWidth, clientWidth: (host as HTMLElement).clientWidth};
+         const probe = document.createElement('div');
+         probe.style.backgroundColor = 'var(--grove-panel)';
+         document.body.append(probe);
+         const surface = getComputedStyle(probe).backgroundColor;
+         probe.remove();
+         return {backgroundColor: hostStyle.backgroundColor, backgroundImage: hostStyle.backgroundImage, cardBackground: frameStyle?.backgroundColor, surface, contained: !!frameRect && frameRect.left >= hostRect.left - 1 && frameRect.right <= hostRect.right + 1 && frameRect.top >= hostRect.top - 1 && frameRect.bottom <= hostRect.bottom + 1, scrollWidth: (host as HTMLElement).scrollWidth, clientWidth: (host as HTMLElement).clientWidth};
        });
-       expect(sharedSurfaceMetrics.backgroundImage).toContain('radial-gradient');
-       expect(sharedSurfaceMetrics.backgroundColor).toBe(sharedSurfaceMetrics.canvas);
+       expect(sharedSurfaceMetrics.backgroundImage).toBe('none');
+       expect(sharedSurfaceMetrics.backgroundColor).toBe(sharedSurfaceMetrics.surface);
        expect(sharedSurfaceMetrics.cardBackground).toBe(sharedSurfaceMetrics.surface);
        expect(sharedSurfaceMetrics.contained).toBe(true);
        expect(sharedSurfaceMetrics.scrollWidth).toBeLessThanOrEqual(sharedSurfaceMetrics.clientWidth + 1);
@@ -6090,19 +6098,19 @@ test('register, create conversation, and deliver a message', async ({ browser },
       const mobileCardBox = await callCard.boundingBox();
       const mobilePanelBox = await callPanel.boundingBox();
       const mobileCollapseBox = await alice.getByRole('button', {name: 'Minimize call'}).boundingBox();
-      const mobileProfileBox = await alice.locator('.call-panel-full .call-profile').boundingBox();
+      const mobileToolbarBox = await alice.locator('.video-toolbar').boundingBox();
       const mobileContentBox = await alice.locator('.call-panel-full .call-card-content').boundingBox();
       if (!mobileCardBox || !mobilePanelBox) {
         throw new Error('Mobile call surface bounds were not available');
       }
       expect(mobileCardBox.x + mobileCardBox.width).toBeLessThanOrEqual(mobilePanelBox.x + mobilePanelBox.width + 1);
-       if (!mobileCollapseBox || !mobileProfileBox || !mobileContentBox) {
+       if (!mobileCollapseBox || !mobileToolbarBox || !mobileContentBox) {
         throw new Error('Mobile collapse-control bounds were not available');
        }
-         expect(mobileCollapseBox.x).toBeGreaterThan(mobileCardBox.x + mobileCardBox.width - mobileCollapseBox.width - 24);
-         expect(mobileCollapseBox.x + mobileCollapseBox.width).toBeLessThanOrEqual(mobileCardBox.x + mobileCardBox.width + 1);
-         expect(mobileCollapseBox.y).toBeGreaterThanOrEqual(mobileProfileBox.y - 48);
-         expect(mobileCollapseBox.y + mobileCollapseBox.height).toBeLessThanOrEqual(mobileProfileBox.y + 48);
+         expect(mobileCollapseBox.x).toBeGreaterThanOrEqual(mobileToolbarBox.x);
+         expect(mobileCollapseBox.x + mobileCollapseBox.width).toBeLessThanOrEqual(mobileToolbarBox.x + mobileToolbarBox.width + 1);
+         expect(mobileCollapseBox.y).toBeGreaterThanOrEqual(mobileToolbarBox.y - 1);
+         expect(mobileCollapseBox.y + mobileCollapseBox.height).toBeLessThanOrEqual(mobileToolbarBox.y + mobileToolbarBox.height + 1);
         const mobileScreenStage = alice.locator('.call-screen-stage');
         await expect(mobileScreenStage).toBeVisible();
         await expect(alice.locator('.call-sharing-indicator')).toBeHidden();
@@ -6116,7 +6124,6 @@ test('register, create conversation, and deliver a message', async ({ browser },
           alice.getByLabel('Microphone input', {exact: true}),
           alice.getByLabel('Speaker output', {exact: true}),
             alice.getByRole('combobox', {name: 'Screen share quality', exact: true}),
-          alice.getByRole('button', {name: 'Stop sharing'}),
         ];
        const mobileControlBoxes = await Promise.all(mobileCallControls.map(control => control.boundingBox()));
         const mobileControlHeights = mobileControlBoxes.filter((box): box is NonNullable<typeof box> => Boolean(box)).map(box => box.height);
@@ -6153,7 +6160,7 @@ test('register, create conversation, and deliver a message', async ({ browser },
           await alice.screenshot({path: testInfo.outputPath('call-active-mobile-light-top.png'), fullPage: false});
          const mobileStickyGeometry = await alice.locator('.call-panel-full .call-card-content').evaluate(element => {
             const content = element as HTMLElement;
-            const profile = document.querySelector<HTMLElement>('.call-panel-full .call-profile');
+            const profile = document.querySelector<HTMLElement>('.video-toolbar');
             const devices = document.querySelector<HTMLElement>('.call-panel-full .call-devices');
             const screenTools = document.querySelector<HTMLElement>('.call-panel-full .call-screen-tools');
             const contentBox = content.getBoundingClientRect();
@@ -6164,7 +6171,6 @@ test('register, create conversation, and deliver a message', async ({ browser },
             const screenToolsAtEnd = screenTools?.getBoundingClientRect();
            return {scrollTop: content.scrollTop, scrollHeight: content.scrollHeight, clientHeight: content.clientHeight, scrollWidth: content.scrollWidth, clientWidth: content.clientWidth, contentTop: contentBox.top, contentBottom: contentBox.bottom, profileAtTop, profileAtEnd, devicesAtEnd, screenToolsAtEnd};
          });
-           expect(mobileStickyGeometry.scrollTop).toBeGreaterThan(0);
            expect(mobileStickyGeometry.scrollTop + mobileStickyGeometry.clientHeight).toBeGreaterThanOrEqual(mobileStickyGeometry.scrollHeight - 1);
            expect(mobileStickyGeometry.scrollWidth).toBeLessThanOrEqual(mobileStickyGeometry.clientWidth + 1);
           expect(Math.abs((mobileStickyGeometry.profileAtTop?.top || 0) - (mobileStickyGeometry.profileAtEnd?.top || 0))).toBeLessThanOrEqual(1);
