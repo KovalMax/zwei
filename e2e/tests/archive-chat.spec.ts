@@ -562,8 +562,11 @@ test('archive and explicitly restore direct and group chats per user; inbound me
             await list.evaluate(element => { element.scrollTop = 0; element.dispatchEvent(new Event('scroll')); });
           }
           await alice.screenshot({path: testInfo.outputPath(`archive-${surface}-${theme}-${viewport.width}x${viewport.height}-top.png`)});
-          await list.evaluate(element => { element.scrollTop = element.scrollHeight; element.dispatchEvent(new Event('scroll')); });
-          await expect.poll(() => list.evaluate(element => element.scrollTop + element.clientHeight >= element.scrollHeight - 1)).toBe(true);
+          await expect.poll(() => list.evaluate(element => {
+            // Recompute the end if a late row update changes the scroll extent.
+            element.scrollTo({top: element.scrollHeight, behavior: 'instant'});
+            return element.scrollTop + element.clientHeight >= element.scrollHeight - 1;
+          }), {message: `${state}: scroll to the current list end`}).toBe(true);
           await expectRailContained(alice, `${state} list end`, 'end');
           await alice.screenshot({path: testInfo.outputPath(`archive-${surface}-${theme}-${viewport.width}x${viewport.height}-end.png`)});
         }

@@ -2527,8 +2527,10 @@ test('four group call participants can turn their cameras on independently', asy
     }
     await setTheme(owner, 'dark');
     await setTheme(lateJoiner, 'light');
-    for (const page of pages) await page.getByRole('button', {name: 'Turn camera on'}).click();
-    await expectCameraFrame(owner, 'Camera D');
+    for (const [index, page] of pages.entries()) {
+      await page.getByRole('button', {name: 'Turn camera on'}).click();
+      await expectCameraFrame(owner, index === 0 ? 'You' : people[index].name);
+    }
     await departing.setViewportSize({width: 390, height: 844});
     await departing.getByRole('button', {name: 'Show messages', exact: true}).click();
     await departing.locator('.composer textarea').click();
