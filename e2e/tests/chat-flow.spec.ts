@@ -1500,9 +1500,9 @@ async function callThemeColors(page: Page): Promise<{panel: string; text: string
   });
 }
 
-async function installDeterministicGroupMedia(page: Page, color: string): Promise<void> {
+async function installDeterministicGroupMedia(page: Page, color: string, useCanvasCamera = false): Promise<void> {
   await page.addInitScript(installTrackCleanup);
-  await page.addInitScript(fill => {
+  await page.addInitScript(({fill, useCanvasCamera}) => {
     Object.defineProperty(window, '__groupSyncRequests', {configurable: true, value: [] as string[]});
     Object.defineProperty(window, '__groupLocalTracks', {configurable: true, value: [] as MediaStreamTrack[]});
     Object.defineProperty(window, '__groupPeerConnections', {configurable: true, value: [] as RTCPeerConnection[]});
@@ -1569,7 +1569,7 @@ async function installDeterministicGroupMedia(page: Page, color: string): Promis
     };
     const nativeCapture = mediaDevices.getUserMedia.bind(mediaDevices);
     Object.defineProperty(mediaDevices, 'getUserMedia', {configurable: true, value: async (constraints: MediaStreamConstraints) => {
-      if (constraints.video) return nativeCapture(constraints);
+      if (constraints.video) return useCanvasCamera ? createPresentation() : nativeCapture(constraints);
       if ((window as Window & {__denyGroupMicrophone: boolean}).__denyGroupMicrophone) throw new DOMException('denied', 'NotAllowedError');
       return createAudioStream();
     }});
@@ -1584,7 +1584,7 @@ async function installDeterministicGroupMedia(page: Page, color: string): Promis
       Object.defineProperty(this, 'paused', {configurable: true, get: () => false});
       return Promise.resolve();
     }});
-  }, color);
+  }, {fill: color, useCanvasCamera});
 }
 
 async function assertGroupCallAudioConnected(page: Page): Promise<void> {
@@ -2227,7 +2227,10 @@ test('four group call participants can turn their cameras on independently', asy
   const pages = await Promise.all(contexts.map(context => context.newPage()));
   const [owner, , departing, lateJoiner] = pages;
   try {
-    await Promise.all([owner, lateJoiner].map(page => installDeterministicGroupMedia(page, '#15803d')));
+    // Keep four simultaneous camera sources independent of Chromium's fake
+    // capture device; the call still sends and receives real WebRTC tracks.
+    await Promise.all(pages.map((page, index) =>
+      installDeterministicGroupMedia(page, ['#15803d', '#2563eb', '#8b5cf6', '#b84a3a'][index], true)));
     for (const [index, person] of people.entries()) await register(pages[index], person.email, person.name);
     const token = await authenticatedToken(contexts[0], people[0].email, 'group-camera');
     const members = await Promise.all(people.slice(1).map(person => userID(contexts[0], token, person.email)));
