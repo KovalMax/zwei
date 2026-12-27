@@ -72,6 +72,7 @@ export class CallFacade implements OnDestroy {
     private remoteCamera?: RemoteCamera;
     private screenSender?: RTCRtpSender;
     private screenAudioSender?: RTCRtpSender;
+    private displayCapture?: MediaStream;
     private pendingSignals: CallSignal[] = [];
     private remoteScreenStream?: MediaStream;
     private remoteScreenSharing = false;
@@ -162,35 +163,40 @@ export class CallFacade implements OnDestroy {
         this.setState({...state, muted, statusLabel: muted ? 'Microphone muted.' : 'Microphone on.'});
     }
     public async toggleScreenShare(): Promise<void> {
-        if (this.state.screenShareTransition) return;
+        const {callID, phase, screenShareStream, screenShareTransition} = this.state;
+        const connection = this.connection;
+        if (screenShareTransition || phase !== 'active' || !connection || !callID) return;
         const generation = this.callGeneration;
+        const current = (): boolean => this.ownsConnection(generation, connection, callID);
         this.setState({...this.state, screenShareTransition: true});
         await this.enqueueSignaling(async () => {
-            if (!this.isCurrentGeneration(generation)) return;
-            if (this.state.screenShareStream) await this.stopScreenShare(undefined, generation);
-            else await this.startScreenShare(generation);
+            if (!current()) return;
+            if (screenShareStream) await this.stopScreenShare(screenShareStream, generation, connection, callID);
+            else await this.startScreenShare(generation, connection, callID);
         }).catch(() => {
-            if (this.isCurrentGeneration(generation)) this.setError('Could not update screen sharing.', generation);
+            if (current()) this.setError('Could not update screen sharing.', generation);
         });
-        if (this.isCurrentGeneration(generation)) this.setState({...this.state, screenShareTransition: false});
+        if (current()) this.setState({...this.state, screenShareTransition: false});
     }
     public async selectScreenShareQuality(quality: ScreenShareQuality): Promise<void> {
         if (!screenShareDimensions[quality]) return;
         const generation = this.callGeneration;
-        const track = this.state.screenShareStream?.getVideoTracks()[0];
+        const connection = this.connection;
+        const stream = this.state.screenShareStream;
+        const track = stream?.getVideoTracks()[0];
         this.setState({...this.state, screenShareQuality: quality});
         if (!track || typeof track.applyConstraints !== 'function') return;
         try {
             await track.applyConstraints(this.screenShareConstraints(quality));
-            if (!this.isCurrentGeneration(generation)) return;
         } catch {
-            if (this.isCurrentGeneration(generation)) this.setState({...this.state, statusLabel: 'Screen quality could not be changed.'});
+            if (this.isCurrentGeneration(generation) && this.connection === connection && this.state.screenShareStream === stream) {
+                this.setState({...this.state, statusLabel: 'Screen quality could not be changed.'});
+            }
         }
     }
-    private async startScreenShare(generation: number): Promise<void> {
-        const connection = this.connection;
-        const callID = this.state.callID;
-        if (this.state.phase !== 'active' || !connection || !callID || !this.screenShareSupported()) return;
+    private async startScreenShare(generation: number, connection: RTCPeerConnection, callID: string): Promise<void> {
+        if (!this.screenShareSupported()) return;
+        const current = (): boolean => this.ownsConnection(generation, connection, callID);
         let stream: MediaStream;
         try {
             const displayOptions: DisplayMediaOptions = {
@@ -205,100 +211,117 @@ export class CallFacade implements OnDestroy {
             stream = await navigator.mediaDevices.getDisplayMedia(displayOptions);
         } catch (error: unknown) {
             const name = typeof error === 'object' && error !== null && 'name' in error && typeof error.name === 'string' ? error.name : '';
-            if (name !== 'AbortError' && name !== 'NotAllowedError' && this.isCurrentGeneration(generation)) this.setState({...this.state, statusLabel: 'Screen sharing is unavailable.', errorLabel: 'Screen sharing is unavailable.'});
+            if (name !== 'AbortError' && name !== 'NotAllowedError' && current()) this.setState({...this.state, statusLabel: 'Screen sharing is unavailable.', errorLabel: 'Screen sharing is unavailable.'});
             return;
         }
-        if (!this.isCurrentGeneration(generation) || this.connection !== connection || this.state.phase !== 'active') {
-            this.stopStream(stream);
+        if (!current()) {
+            this.stopDisplayStream(stream);
             return;
         }
         const track = stream.getVideoTracks()[0];
         if (!track || !this.isTrackLive(track)) {
-            this.stopStream(stream);
+            this.stopDisplayStream(stream);
             this.setState({...this.state, statusLabel: 'No live screen was selected.'});
             return;
         }
-        const sender = this.screenSender || connection.getSenders().find(item => item.track?.kind === 'video');
+        this.displayCapture = stream;
         const audioTrack = stream.getAudioTracks()[0];
-        let videoEnded = false;
-        let audioEnded = false;
-        // Browser termination may race replaceTrack. Observe it before awaiting any
-        // sender operation, then let the serialized stop operation repair signaling.
+        const liveCapture = (): boolean => this.displayCapture === stream && this.isTrackLive(track) && audioTrack?.readyState !== 'ended';
+        const queueStop = (stop: () => Promise<void>, label: string): void => {
+            void this.enqueueSignaling(stop).catch(() => {
+                if (current()) this.setError(label, generation);
+            });
+        };
         track.onended = () => {
-            videoEnded = true;
-            track.onended = null;
-            void this.enqueueSignaling(() => this.stopScreenShare(track, generation, connection, callID)).catch(() => {
-                if (this.isCurrentGeneration(generation)) this.setError('Screen sharing could not stop.', generation);
-            });
+            if (!current() || this.displayCapture !== stream) return;
+            // System audio can outlive the browser's video track and a pending offer.
+            this.releaseDisplay(stream);
+            if (this.state.screenShareStream === stream) {
+                queueStop(() => this.stopScreenShare(stream, generation, connection, callID), 'Screen sharing could not stop.');
+            }
         };
-        if (audioTrack) audioTrack.onended = () => {
-            audioEnded = true;
-            audioTrack.onended = null;
-            void this.enqueueSignaling(() => this.stopScreenShareAudio(audioTrack, generation, connection, callID)).catch(() => {
-                if (this.isCurrentGeneration(generation)) this.setError('Screen-share audio could not stop.', generation);
-            });
-        };
+        if (audioTrack) {
+            audioTrack.onended = () => {
+                if (!current() || this.displayCapture !== stream) return;
+                if (this.state.screenShareStream !== stream) {
+                    this.releaseDisplay(stream);
+                    return;
+                }
+                audioTrack.onended = null;
+                queueStop(() => this.stopScreenShareAudio(stream, generation, connection, callID), 'Screen-share audio could not stop.');
+            };
+        }
+
+        let published = false;
         try {
-            if (sender) await this.replaceTrack(sender, track);
+            // The negotiated first video slot belongs to the camera. Reuse only
+            // the sender that was allocated for the presentation.
+            if (this.screenSender) await this.replaceTrack(this.screenSender, track);
             else this.screenSender = connection.addTransceiver(track, {direction: 'sendrecv', streams: [stream]}).sender;
+            if (!current() || !liveCapture()) return;
             if (audioTrack) {
                 if (this.screenAudioSender) await this.replaceTrack(this.screenAudioSender, audioTrack);
                 else this.screenAudioSender = connection.addTrack(audioTrack, stream);
+                if (!current() || !liveCapture()) return;
             }
-            if (!this.isCurrentGeneration(generation) || this.connection !== connection || videoEnded || !this.isTrackLive(track)) {
-                if (this.isCurrentGeneration(generation) && this.connection === connection && sender) {
-                    await this.replaceTrack(sender, null);
-                    if (this.isCurrentGeneration(generation)) await this.createAndSendOffer(generation, connection, callID);
-                }
-                stream.getTracks().forEach(mediaTrack => mediaTrack.onended = null);
-                this.stopStream(stream);
-                return;
-            }
-            this.screenSender = sender || this.screenSender;
-            if (audioTrack && (audioEnded || audioTrack.readyState === 'ended')) {
-                if (this.screenAudioSender) await this.replaceTrack(this.screenAudioSender, null);
-                this.stopStream(stream);
-                return;
-            }
+
             const statusLabel = this.state.screenShareAudioEnabled && !audioTrack ? 'You are sharing your screen. System audio was not available.' : 'You are sharing your screen.';
+            published = true;
             this.setState({...this.state, screenShareStream: stream, screenShareAudioActive: Boolean(audioTrack), statusLabel, errorLabel: undefined});
-            this.sendSignal({type: 'screen-share-started'}, generation, callID);
+            if (current()) this.sendSignal({type: 'screen-share-started'}, generation, callID);
             await this.createAndSendOffer(generation, connection, callID);
         } catch {
-            stream.getTracks().forEach(mediaTrack => mediaTrack.onended = null);
-            this.stopStream(stream);
-            if (this.isCurrentGeneration(generation)) this.setState({...this.state, statusLabel: 'Screen sharing could not start.', errorLabel: 'Screen sharing could not start.'});
+            if (current()) this.setState({...this.state, statusLabel: 'Screen sharing could not start.', errorLabel: 'Screen sharing could not start.'});
+        } finally {
+            if (!published) {
+                this.releaseDisplay(stream);
+                const {detached, failed} = await this.detachDisplaySenders(current);
+                if (current()) {
+                    if (failed) this.setError('Screen sharing could not stop.', generation);
+                    else if (detached) await this.createAndSendOffer(generation, connection, callID);
+                }
+            }
         }
     }
-    private async stopScreenShare(track?: MediaStreamTrack, generation = this.callGeneration, connection = this.connection, callID = this.state.callID): Promise<void> {
-        if (!this.isCurrentGeneration(generation) || !connection || !callID || this.connection !== connection) return;
-        const stream = this.state.screenShareStream;
-        if (!stream || (track && !stream.getVideoTracks().includes(track))) return;
-        const sender = this.screenSender || connection.getSenders().find(item => item.track?.kind === 'video');
-        const audioSender = this.screenAudioSender;
+    private async stopScreenShare(stream: MediaStream, generation: number, connection: RTCPeerConnection, callID: string): Promise<void> {
+        const current = (): boolean => this.ownsConnection(generation, connection, callID);
+        if (!current() || this.state.screenShareStream !== stream) return;
+        this.releaseDisplay(stream);
         this.setState({...this.state, screenShareStream: undefined, screenShareAudioActive: false, statusLabel: 'Screen sharing stopped.'});
-        stream.getTracks().forEach(mediaTrack => mediaTrack.onended = null);
-        this.stopStream(stream);
-        try {
-            if (sender) await this.replaceTrack(sender, null);
-            if (audioSender) await this.replaceTrack(audioSender, null);
-            if (!this.isCurrentGeneration(generation) || this.connection !== connection) return;
-            this.sendSignal({type: 'screen-share-stopped'}, generation, callID);
-            await this.createAndSendOffer(generation, connection, callID);
-        } catch {
-            if (this.isCurrentGeneration(generation)) this.setState({...this.state, statusLabel: 'Screen sharing could not stop.'});
-        }
+        const {failed} = await this.detachDisplaySenders(current);
+        if (!current()) return;
+        if (failed) this.setState({...this.state, statusLabel: 'Screen sharing could not stop.'});
+        this.sendSignal({type: 'screen-share-stopped'}, generation, callID);
+        await this.createAndSendOffer(generation, connection, callID);
     }
-    private async stopScreenShareAudio(track: MediaStreamTrack, generation: number, connection: RTCPeerConnection, callID: string): Promise<void> {
-        if (!this.isCurrentGeneration(generation) || this.connection !== connection || this.state.screenShareStream?.getAudioTracks().includes(track) !== true) return;
-        track.onended = null;
+    private async detachDisplaySenders(current: () => boolean): Promise<{detached: boolean; failed: boolean}> {
+        let detached = false;
+        let failed = false;
+        for (const sender of [this.screenSender, this.screenAudioSender]) {
+            if (!current()) break;
+            if (sender?.track) {
+                try {
+                    await this.replaceTrack(sender, null);
+                    detached = true;
+                } catch {
+                    // A normal rejection leaves the other sender eligible for detach.
+                    // A timeout retires the connection, so the next ownership check fails.
+                    failed = true;
+                }
+            }
+        }
+        return {detached, failed};
+    }
+    private async stopScreenShareAudio(stream: MediaStream, generation: number, connection: RTCPeerConnection, callID: string): Promise<void> {
+        const current = (): boolean => this.ownsConnection(generation, connection, callID);
+        if (!current() || this.state.screenShareStream !== stream) return;
         try {
             if (this.screenAudioSender) await this.replaceTrack(this.screenAudioSender, null);
-            if (!this.isCurrentGeneration(generation) || this.connection !== connection) return;
+            if (!current()) return;
             this.setState({...this.state, screenShareAudioActive: false, statusLabel: 'Screen sharing continues without system audio.'});
             await this.createAndSendOffer(generation, connection, callID);
         } catch {
-            if (this.isCurrentGeneration(generation)) this.setState({...this.state, screenShareAudioActive: false, statusLabel: 'System audio could not stop.'});
+            if (current()) this.setState({...this.state, screenShareAudioActive: false, statusLabel: 'System audio could not stop.'});
         }
     }
     private screenShareConstraints(quality: ScreenShareQuality): MediaTrackConstraints {
@@ -475,7 +498,7 @@ export class CallFacade implements OnDestroy {
     private async handleAccepted(event: CallAcceptedSocketEvent): Promise<void> {
         const generation = this.callGeneration;
         const state = this.state;
-        if (state.callID !== event.payload.call_id || (state.role === 'recipient' && state.phase !== 'connecting')) return;
+        if (this.connection || state.callID !== event.payload.call_id || (state.role === 'recipient' && state.phase !== 'connecting')) return;
         this.clearPendingRequests(generation, 'call.accept');
         let localStream = state.localStream;
         if (state.role === 'recipient') {
@@ -663,20 +686,19 @@ export class CallFacade implements OnDestroy {
         return current;
     }
     private async createAndSendOffer(generation: number, connection: RTCPeerConnection | undefined, callID: string): Promise<void> {
-        if (!connection || !this.isCurrentGeneration(generation) || this.connection !== connection || connection.signalingState === 'closed') return;
+        if (!connection || !this.ownsConnection(generation, connection, callID) || connection.signalingState === 'closed') return;
         if (connection.signalingState !== 'stable') {
             this.localRenegotiationPending = true;
             return;
         }
         try {
             await connection.setLocalDescription();
+            if (!this.ownsConnection(generation, connection, callID)) return;
             const offer = connection.localDescription;
-            if (!this.isCurrentGeneration(generation) || this.connection !== connection) return;
             if (offer?.type !== 'offer' || typeof offer.sdp !== 'string') throw new Error('offer unavailable');
-            if (!this.isCurrentGeneration(generation) || this.connection !== connection) return;
             this.sendSignal({type: 'offer', sdp: offer.sdp}, generation, callID);
         } catch {
-            if (this.isCurrentGeneration(generation)) this.setError('Could not update the call media.', generation);
+            if (this.ownsConnection(generation, connection, callID)) this.setError('Could not update the call media.', generation);
         }
     }
     private async requestMicrophone(deviceID?: string, endCallOnError = true, generation = this.callGeneration): Promise<MediaStream | undefined> {
@@ -784,11 +806,9 @@ export class CallFacade implements OnDestroy {
     private cleanup(): void {
         this.camera.reset();
         this.remoteCamera = undefined;
-        const screenTracks = this.state.screenShareStream?.getTracks() || [];
-        screenTracks.forEach(track => track.onended = null);
         this.stopStream(this.state.localStream);
-        this.stopStream(this.state.screenShareStream);
         this.connection?.close();
+        this.releaseDisplay();
         for (const pending of this.pendingMicrophones) this.stopStream(pending);
         this.pendingMicrophones.clear();
         this.connection = undefined;
@@ -803,6 +823,17 @@ export class CallFacade implements OnDestroy {
         this.remoteAudio?.pause();
         if (this.remoteAudio) this.remoteAudio.srcObject = null;
         this.remoteAudio = undefined;
+    }
+    private releaseDisplay(stream = this.displayCapture): void {
+        if (!stream || this.displayCapture !== stream) return;
+        this.displayCapture = undefined;
+        this.stopDisplayStream(stream);
+    }
+    private stopDisplayStream(stream: MediaStream): void {
+        stream.getTracks().forEach(track => {
+            track.onended = null;
+            track.stop();
+        });
     }
     private stopStream(stream?: MediaStream): void { stream?.getTracks().forEach(track => track.stop()); }
     private async replaceTrack(sender: RTCRtpSender, track: MediaStreamTrack | null): Promise<void> {
@@ -840,6 +871,9 @@ export class CallFacade implements OnDestroy {
             Boolean(state.localStream) && [...this.pendingRequestGenerations.values()].some(request => request.generation === this.callGeneration && request.type === 'call.start');
     }
     private matches(callID: string): boolean { return this.state.callID === callID; }
+    private ownsConnection(generation: number, connection: RTCPeerConnection, callID: string): boolean {
+        return this.isCurrentGeneration(generation) && this.connection === connection && this.matches(callID);
+    }
     private isCurrentGeneration(generation: number): boolean { return generation === this.callGeneration; }
     private beginCallGeneration(): number {
         this.callGeneration += 1;
