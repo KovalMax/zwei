@@ -5715,7 +5715,11 @@ test('register, create conversation, and deliver a message', async ({ browser },
       await bob.getByPlaceholder('Write a message…').fill(incomingDuringCall);
       await bob.getByRole('button', {name: 'Send message'}).click();
       await expect(bob.getByText(incomingDuringCall)).toBeVisible();
-      await expect(alice.locator('.person-option').filter({hasText: 'Bob'}).locator('.unread-count')).toHaveText('1');
+      const bobChat = alice.locator('.conversation-rail').getByRole('button', {name: bobDisplayName, exact: true});
+      const bobUnread = bobChat.locator('.unread-count');
+      const incomingPeerRead = bob.getByText(incomingDuringCall).locator('xpath=ancestor::article').getByRole('img', {name: 'Read by peer'});
+      await expect(bobUnread).toHaveText('1');
+      await expect(incomingPeerRead).toHaveCount(0);
         await alice.getByPlaceholder('Name or email').fill(charlieEmail);
         await expect(alice.getByText(charlieEmail)).toBeVisible();
         await alice.getByText(charlieEmail).click();
@@ -5815,8 +5819,13 @@ test('register, create conversation, and deliver a message', async ({ browser },
         await expect(alice.locator('.chat-panel .call-minimized-banner .support-reference-feedback')).toContainText('Could not copy support reference');
         await expect(alice.getByLabel('Support reference, select and copy manually', {exact: true})).toBeVisible();
         await expect(alice.locator('.chat-panel .call-minimized-banner .support-reference-compact')).toBeAttached();
-      await expect(alice.locator('.person-option').filter({hasText: 'Bob'}).locator('.unread-count')).not.toBeVisible();
-      await expect(bob.getByText(incomingDuringCall).locator('xpath=ancestor::article').getByRole('img', {name: 'Read by peer'})).toBeVisible({timeout: 5_000});
+      await expect(bobUnread).toHaveText('1');
+      await expect(incomingPeerRead).toHaveCount(0);
+      await bobChat.click();
+      await expect(alice.getByRole('heading', {name: bobDisplayName, exact: true})).toBeVisible();
+      await expect(alice.getByText(incomingDuringCall)).toBeVisible();
+      await expect(bobUnread).toHaveCount(0);
+      await expect(incomingPeerRead).toBeVisible({timeout: 5_000});
       await alice.getByRole('button', {name: 'Return to call with Bob'}).click();
       await bob.getByRole('button', {name: 'Return to call with Alice'}).click();
       await alice.setViewportSize({width: 390, height: 844});
