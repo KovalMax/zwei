@@ -1907,8 +1907,8 @@ async function assertGroupCallLayout(page: Page, testInfo: import('@playwright/t
        await expect(roomEndTooltip).toBeVisible();
         const roomEndTooltipContrast = await waitForReadableTooltip(roomEndTooltip);
         expect(roomEndTooltipContrast.ratio, `${theme}/${viewport.width} End group call tooltip contrast: ${JSON.stringify(roomEndTooltipContrast)}`).toBeGreaterThanOrEqual(4.5);
-        await expect(roomEndTooltip).toHaveCSS('background-color', 'rgb(241, 245, 249)');
-        await expect(roomEndTooltip).toHaveCSS('color', 'rgb(23, 32, 51)');
+        await expect(roomEndTooltip).toHaveCSS('background-color', 'rgb(166, 229, 196)');
+        await expect(roomEndTooltip).toHaveCSS('color', 'rgb(22, 58, 44)');
        const roomEndTooltipBounds = await roomEndTooltip.boundingBox();
        expect(roomEndTooltipBounds?.x).toBeGreaterThanOrEqual(0);
        expect(roomEndTooltipBounds?.y).toBeGreaterThanOrEqual(0);
