@@ -281,8 +281,8 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (section === 'people') this.organization?.reload();
         if (section === 'calls') this.callFilter = 'All';
         this.section = section;
-        if (section !== 'chats' && this.groupCall?.isOngoing && !this.groupCallMinimized) this.minimizeGroupCall();
-        if (hidden && !preservePush) this.resumeVisibleThread();
+        if (section !== 'chats' && this.groupCall?.isOngoing && !this.groupCallMinimized) this.minimizeGroupCall(false);
+        if (section === 'chats' && hidden && !preservePush) this.resumeVisibleThread();
         if (this.callHistory) this.callHistory.open(this.callHistory.recent, section === 'calls' ? 'all' : undefined);
         if (section === 'me') this.profileOpened = true;
         if (this.searchQuery || this.searchComposing) {
@@ -417,8 +417,11 @@ export class HomeComponent implements OnInit, OnDestroy {
             return !chat.accessNeedsVerification && !this.groupCallMinimized && state?.phase === 'active' &&
                 state.room?.conversation_id === chat.id && (!!this.groupVideoRoom || this.stageMessages === true);
         }
-        const state = this.call.state;
-        return !this.callMinimized && state?.phase === 'active' && state.conversationID === chat.id &&
+        return this.showsDirectStage(this.call.state);
+    }
+
+    private showsDirectStage(state: CallState): boolean {
+        return !this.callMinimized && state?.phase === 'active' && state.conversationID === this.selectedConversation?.id &&
             !!(state.cameraStream || state.remoteCameraStream || state.screenShareStream || state.remoteScreenStream);
     }
 
@@ -429,9 +432,12 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     public get showingStageMessages(): boolean {
-        const sharing = this.selectedConversation?.kind === 'direct' &&
-            (this.call.state?.screenShareStream || this.call.state?.remoteScreenStream);
-        return this.videoStage && (this.stageMessages ?? (!sharing && !this.narrowStage));
+        return this.videoStage && this.stageAllowsMessages(this.call.state);
+    }
+
+    private stageAllowsMessages(state: CallState): boolean {
+        const sharing = this.selectedConversation?.kind === 'direct' && (state?.screenShareStream || state?.remoteScreenStream);
+        return this.stageMessages ?? (!sharing && !this.narrowStage);
     }
 
     public get hubOpen(): boolean {
@@ -615,6 +621,9 @@ export class HomeComponent implements OnInit, OnDestroy {
             this.socketSubscriptions.add(merge(fromEvent(viewport, 'resize'), fromEvent(viewport, 'scroll'))
                 .subscribe(() => this.updateTypingViewport()));
         }
+        this.socketSubscriptions.add(fromEvent(document, 'visibilitychange').subscribe(() => {
+            if (!document.hidden) this.resumeVisibleThread();
+        }));
         this.socketSubscriptions.add(this.authService.profile().subscribe({next: profile => {
             if (this.profile && this.profile.id !== profile.id) {
                 this.clearSessionDrafts();
@@ -662,8 +671,15 @@ export class HomeComponent implements OnInit, OnDestroy {
             }
             this.changeDetector.markForCheck();
         }));
-        this.callStateSubscription = this.call.state$.subscribe(state => this.handleCallState(state));
+        let previousDirectState: CallState | undefined;
+        this.callStateSubscription = this.call.state$.subscribe(state => {
+            const previous = previousDirectState;
+            previousDirectState = state;
+            this.handleCallState(state, previous);
+        });
         this.groupCallStateSubscription = this.groupCall?.state$.subscribe(state => {
+            const selectedGroup = this.selectedConversation?.kind === 'group';
+            const showedMessages = selectedGroup && this.showingStageMessages;
             const room = state.phase === 'active' ? state.room : undefined;
             if (room && !this.callStartedAt) {
                 this.callStartedAt = Date.now();
@@ -688,6 +704,8 @@ export class HomeComponent implements OnInit, OnDestroy {
                 this.groupCallMinimized = false;
                 if (!this.isOngoingCall()) this.resetStage();
                 if (state.phase !== 'idle') this.resumeVisibleThread();
+            } else if (selectedGroup && !showedMessages && this.showingStageMessages) {
+                this.resumeVisibleThread();
             }
             this.changeDetector.markForCheck();
         });
@@ -770,21 +788,22 @@ export class HomeComponent implements OnInit, OnDestroy {
         return this.selectedConversation ? originConversationID === this.selectedConversation.id : Boolean(originConversationID);
     }
 
-    public minimizeGroupCall(): void {
+    public minimizeGroupCall(revealThread = true): void {
         if (!this.groupCall?.isOngoing) return;
         this.groupCallMinimized = true;
-        this.resumeVisibleThread();
+        if (revealThread) this.resumeVisibleThread();
         this.changeDetector.markForCheck();
     }
 
     public restoreGroupCall(): void {
         if (!this.groupCall?.isOngoing) return;
         this.cancelPushNavigation();
-        this.changeSection('chats');
         this.groupCallMinimized = false;
+        this.changeSection('chats', true);
         const conversationID = this.groupCall.state.room?.conversation_id;
         const conversation = this.conversations.getValue().find(item => item.id === conversationID);
         if (conversation && this.selectedConversation?.id !== conversation.id) this.selectConversation(conversation, true);
+        if (conversationID && this.selectedConversation?.id === conversationID) this.resumeVisibleThread();
         this.changeDetector.markForCheck();
     }
 
@@ -961,10 +980,10 @@ export class HomeComponent implements OnInit, OnDestroy {
         ];
     }
 
-    public minimizeCall(): void {
+    public minimizeCall(revealThread = true): void {
         if (!this.isOngoingCall()) return;
         this.callMinimized = true;
-        this.markSelectedConversationRead();
+        if (revealThread) this.markSelectedConversationRead();
         this.changeDetector.markForCheck();
     }
 
@@ -1090,7 +1109,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         return hours ? `${hours.toString().padStart(2, '0')}:${formatted}` : formatted;
     }
 
-    private handleCallState(state: CallState): void {
+    private handleCallState(state: CallState, previous?: CallState): void {
         if (state.phase === 'idle' || state.phase === 'ended' || state.phase === 'error') this.pendingIncomingCallConversation = undefined;
         if (state.phase === 'active') {
             if (!this.callStartedAt) {
@@ -1099,6 +1118,8 @@ export class HomeComponent implements OnInit, OnDestroy {
                 this.startCallTimer();
             }
             this.updateCallElapsed();
+            if (previous && this.selectedConversation?.kind !== 'group' && this.showingStageMessages &&
+                !(this.showsDirectStage(previous) && this.stageAllowsMessages(previous))) this.resumeVisibleThread();
             this.changeDetector.markForCheck();
             return;
         }
@@ -2234,8 +2255,10 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.groupCall?.cancelDeferredIntentForConversation(conversation.id);
         this.stopTyping();
         this.clearRemoteTypingState();
-        if (!preserveCallSurface && this.isOngoingCall()) this.minimizeCall();
-        if (!preserveCallSurface && this.groupCall?.isOngoing) this.minimizeGroupCall();
+        if (!preserveCallSurface) {
+            this.minimizeCall(false);
+            this.minimizeGroupCall(false);
+        }
         const selectedConversation = {...conversation};
         if (this.selectedConversation?.id !== selectedConversation.id) { this.giphyPickerOpen = false; this.clearGiphyPicker(); this.clearReplies(); this.showGroupPresence = false; }
         this.mentionSuggestions = [];
@@ -2279,8 +2302,8 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.changes?.select();
         this.resetTimeline(0);
         this.switchDraft(undefined, discardDraft);
-        if (this.groupCall?.isOngoing) this.minimizeGroupCall();
-        if (this.isOngoingCall()) this.minimizeCall();
+        this.minimizeGroupCall(false);
+        this.minimizeCall(false);
         this.clearReplies();
         this.giphyPickerOpen = false;
         this.clearGiphyPicker();
@@ -3787,7 +3810,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     private canSubmitConversationRead(id: string): boolean {
-        return this.socketReady && this.selectedConversation?.id === id && !this.threadHidden &&
+        return this.socketReady && this.selectedConversation?.id === id && !this.threadHidden && !document.hidden &&
             this.canTrackConversationRead(id, this.selectedConversation);
     }
 

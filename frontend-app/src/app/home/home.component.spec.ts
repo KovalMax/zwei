@@ -4886,6 +4886,211 @@ describe('HomeComponent', () => {
         });
     }
 
+    for (const kind of ['direct', 'group'] as const) {
+        for (const destination of ['another chat', 'chats rail'] as const) {
+            it(`keeps late history unread when an active ${kind} call minimizes on navigation to ${destination}`, () => {
+                const send = vi.fn<(event: ClientSocketEvent) => boolean>().mockReturnValue(true);
+                const lateHistory = new Subject<MessageHistory>();
+                const chat = {...(kind === 'group' ? groupConversation('hidden') : conversation('hidden')), unreadCount: 1};
+                const other = conversation('other');
+                const incoming = {...ownMessage(chat.id, 9), senderId: 'peer'};
+                const call = {state: kind === 'direct' ? {phase: 'active', conversationID: chat.id} : {phase: 'idle'}, close: vi.fn()} as unknown as CallFacade;
+                const groupCall = kind === 'group' ? {isOngoing: true, state: {phase: 'active', peers: [], room: {conversation_id: chat.id}},
+                    cancelDeferredIntentForConversation: vi.fn(), close: vi.fn()} as unknown as GroupCallFacade : undefined;
+                const service = {history: (id: string) => id === chat.id ? lateHistory : of({messages: []})} as unknown as ConversationService;
+                const home = createHomeComponent(service, {} as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef,
+                    {send, close: vi.fn()} as unknown as DataProviderService, call, undefined, groupCall);
+                const reads = () => send.mock.calls.map(([event]) => event).filter(event => event.type === 'conversation.read');
+                try {
+                    home.profile = {id: 'user-me'} as Profile;
+                    home.socketReady = true;
+                    home.conversations.next([chat, other]);
+                    home.selectConversation(chat, true);
+                    expect(home.threadHidden).toBe(true);
+                    lateHistory.next({messages: [incoming]});
+                    lateHistory.complete();
+                    expect(reads()).toHaveLength(0);
+                    expect(home.conversations.value.find(item => item.id === chat.id)?.unreadCount).toBe(1);
+                    if (destination === 'another chat') home.selectConversation(other);
+                    else home.closeConversation();
+                    expect(home.selectedConversation?.id).toBe(destination === 'another chat' ? other.id : undefined);
+                    expect(kind === 'group' ? home.groupCallMinimized : home.isCallMinimized()).toBe(true);
+                    expect(reads()).toHaveLength(0);
+                    expect(home.conversations.value.find(item => item.id === chat.id)?.unreadCount).toBe(1);
+                } finally {
+                    home.ngOnDestroy();
+                    window.localStorage.removeItem('zwei_selected_conversation');
+                }
+            });
+        }
+    }
+
+    it('restores a minimized group from People without marking the previous chat read', () => {
+        const send = vi.fn<(event: ClientSocketEvent) => boolean>().mockReturnValue(true);
+        const chat = {...conversation('previous-chat'), unreadCount: 1};
+        const group = {...groupConversation('room-chat'), unreadCount: 1};
+        const groupCall = {isOngoing: true, state: {phase: 'active', peers: [], room: {conversation_id: group.id}},
+            cancelDeferredIntentForConversation: vi.fn(), close: vi.fn()} as unknown as GroupCallFacade;
+        const history = (id: string) => of({messages: [{...ownMessage(id, 9), senderId: 'peer'}]});
+        const home = createHomeComponent({history} as unknown as ConversationService, {} as AuthService,
+            {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {send, close: vi.fn()} as unknown as DataProviderService,
+            {state: {phase: 'idle'}, close: vi.fn()} as unknown as CallFacade, undefined, groupCall);
+        const reads = () => send.mock.calls.map(([event]) => event).filter(event => event.type === 'conversation.read');
+        try {
+            home.profile = {id: 'user-me'} as Profile;
+            home.socketReady = true;
+            home.conversations.next([chat, group]);
+            home.selectedConversation = chat;
+            home.messages = [{...ownMessage(chat.id, 4), senderId: 'peer'}];
+            home.changeSection('people');
+            expect(home.threadHidden).toBe(true);
+            expect(home.groupCallMinimized).toBe(true);
+            expect(reads()).toHaveLength(0);
+            home.restoreGroupCall();
+            expect(home.section).toBe('chats');
+            expect(home.selectedConversation?.id).toBe(group.id);
+            expect(home.threadHidden).toBe(true);
+            expect(reads()).toHaveLength(0);
+            expect(home.conversations.value.find(item => item.id === chat.id)?.unreadCount).toBe(1);
+            home.minimizeGroupCall();
+            expect(reads()).toEqual([{type: 'conversation.read', payload: {conversation_id: group.id, sequence: 9}}]);
+            expect(home.conversations.value.find(item => item.id === group.id)?.unreadCount).toBe(0);
+        } finally {
+            home.ngOnDestroy();
+            window.localStorage.removeItem('zwei_selected_conversation');
+        }
+    });
+
+    it('defers read submission and timeout retry until the selected thread is visible in the document', fakeAsync(async () => {
+        window.localStorage.removeItem('zwei_selected_conversation');
+        let hidden = true;
+        const visibility = vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+        const chat = {...conversation('background-tab'), unreadCount: 1};
+        const {home, send} = readHome(() => of([chat]), () => of({messages: [{...ownMessage(chat.id, 4), senderId: 'peer'}]}));
+        const reads = () => send.mock.calls.map(([event]) => event).filter(event => event.type === 'conversation.read');
+        const changeVisibility = (next: boolean) => { hidden = next; document.dispatchEvent(new Event('visibilitychange')); };
+        try {
+            home.ngOnInit();
+            home.selectConversation(chat);
+            expect(reads()).toHaveLength(0);
+            expect(home.conversations.value[0].unreadCount).toBe(1);
+            changeVisibility(false);
+            expect(reads()).toEqual([{type: 'conversation.read', payload: {conversation_id: chat.id, sequence: 4}}]);
+            expect(home.conversations.value[0].unreadCount).toBe(0);
+            changeVisibility(true);
+            await tick(10_000);
+            expect(reads()).toHaveLength(1);
+            expect(home.conversations.value[0].unreadCount).toBe(1);
+            changeVisibility(false);
+            changeVisibility(false);
+            expect(reads()).toHaveLength(2);
+            home.handleSocketEvent({version: WEBSOCKET_PROTOCOL_VERSION, type: 'conversation.read', payload: {conversation_id: chat.id, user_id: 'user-me', sequence: 4}});
+            await tick(10_000);
+            expect(reads()).toHaveLength(2);
+            expect(home.conversations.value[0].unreadCount).toBe(0);
+        } finally {
+            visibility.mockRestore();
+            home.ngOnDestroy();
+            window.localStorage.removeItem('zwei_selected_conversation');
+        }
+    }));
+
+    it('keeps hidden group history and reconciliation unread until the stage reveals Messages', () => {
+        window.localStorage.removeItem('zwei_selected_conversation');
+        const group = {...groupConversation('recovered-call'), unreadCount: 1, lastMessageAt: '2026-01-01T00:00:00.000004Z'};
+        const history = new Subject<MessageHistory>();
+        const states = new BehaviorSubject<ConnectionState>('ready');
+        const recover = vi.fn<(id: string, after: number, request: string) => boolean>().mockReturnValue(true);
+        const send = vi.fn<(event: ClientSocketEvent) => boolean>().mockReturnValue(true);
+        const groupCall = {isOngoing: true, state$: NEVER, state: {phase: 'active', peers: [], room: {conversation_id: group.id}},
+            cancelDeferredIntentForConversation: vi.fn(), close: vi.fn()} as unknown as GroupCallFacade;
+        const home = createHomeComponent({list: () => of([group]), history: () => history} as unknown as ConversationService,
+            {profile: () => of({id: 'user-me'})} as unknown as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef,
+            {send, recover, connectionStateChanges: states, getObservable: () => NEVER, close: vi.fn()} as unknown as DataProviderService,
+            {state$: NEVER, state: {phase: 'idle'}, close: vi.fn()} as unknown as CallFacade, undefined, groupCall);
+        const reads = () => send.mock.calls.map(([event]) => event).filter(event => event.type === 'conversation.read');
+        try {
+            home.ngOnInit();
+            home.selectConversation(group, true);
+            expect(home.threadHidden).toBe(true);
+            const loaded = {...ownMessage(group.id, 4), senderId: 'peer', createdAt: group.lastMessageAt};
+            history.next({messages: [loaded]});
+            history.complete();
+            expect(home.messages).toEqual([loaded]);
+            expect(reads()).toHaveLength(0);
+            states.next('recovering');
+            const request = recover.mock.lastCall;
+            if (!request) throw new Error('Expected selected history to reconcile');
+            expect(request[0]).toBe(group.id);
+            const recovered = [
+                {...socketMessage(loaded.id, loaded.clientMessageId, loaded.body), conversation_id: group.id, sender_id: loaded.senderId,
+                    sequence: loaded.sequence, created_at: loaded.createdAt},
+                {...socketMessage('recovered-peer', 'recovered-peer', 'New while offline'), conversation_id: group.id,
+                    sequence: 5, created_at: '2026-01-01T00:00:00.000005Z'},
+            ];
+            home.handleSocketEvent({version: WEBSOCKET_PROTOCOL_VERSION, type: 'conversation.reconciled', request_id: request[2], payload: {
+                ...reconciliationPayload(group.id, 5), messages: recovered.filter(message => message.sequence > request[1]),
+                own_read_sequence: 0, peer_read_sequence: 0, high_watermark: 5, has_more: false,
+            }});
+            states.next('ready');
+            expect(home.threadHidden).toBe(true);
+            expect(reads()).toHaveLength(0);
+            expect(home.conversations.value[0].unreadCount).toBe(2);
+            home.toggleStageMessages();
+            expect(home.threadHidden).toBe(false);
+            expect(reads()).toEqual([{type: 'conversation.read', payload: {conversation_id: group.id, sequence: 5}}]);
+            expect(home.conversations.value[0].unreadCount).toBe(0);
+        } finally {
+            home.ngOnDestroy();
+            window.localStorage.removeItem('zwei_selected_conversation');
+        }
+    });
+
+    for (const kind of ['direct', 'group'] as const) {
+        it(`marks unread once on a desktop ${kind} camera transition that reveals the thread`, fakeAsync(async () => {
+            window.localStorage.removeItem('zwei_selected_conversation');
+            const chat = {...(kind === 'group' ? groupConversation('camera-chat') : conversation('camera-chat')), unreadCount: 1};
+            const directState = new BehaviorSubject<CallState>((kind === 'direct' ? {phase: 'active', conversationID: chat.id} : {phase: 'idle'}) as CallState);
+            const groupState = new BehaviorSubject<GroupCallState>({
+                phase: 'active', peers: [], room: {room_id: 'camera-room', conversation_id: chat.id, generation: 1,
+                    membership_revision: 1, status: 'active', expires_at: '2026-01-01T01:00:00Z', participants: []},
+                muted: false, sharing: false, screenShareAudioEnabled: false, screenShareAudioActive: false, shareTransitioning: false,
+                inputDevices: [], outputDevices: [], audioPlaybackBlocked: false, statusLabel: 'Connected',
+            });
+            const send = vi.fn<(event: ClientSocketEvent) => boolean>().mockReturnValue(true);
+            const groupCall = kind === 'group' ? {get state() {return groupState.value;}, state$: groupState, isOngoing: true,
+                cancelDeferredIntentForConversation: vi.fn(), close: vi.fn()} as unknown as GroupCallFacade : undefined;
+            const home = createHomeComponent({list: () => of([chat]), history: () => of({messages: [{...ownMessage(chat.id, 5), senderId: 'peer'}]})} as unknown as ConversationService,
+                {profile: () => of({id: 'user-me'})} as unknown as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef,
+                {send, connectionStateChanges: of('ready'), getObservable: () => NEVER, close: vi.fn()} as unknown as DataProviderService,
+                {get state() {return directState.value;}, state$: directState, close: vi.fn()} as unknown as CallFacade, undefined, groupCall);
+            const cameraStream = new MediaStream();
+            const reads = () => send.mock.calls.map(([event]) => event).filter(event => event.type === 'conversation.read');
+            try {
+                home.narrowStage = false;
+                home.ngOnInit();
+                home.selectConversation(chat, true);
+                expect(home.threadHidden).toBe(true);
+                expect(reads()).toHaveLength(0);
+                if (kind === 'group') groupState.next({...groupState.value, cameraStream});
+                else directState.next({...directState.value, cameraStream});
+                expect(home.threadHidden).toBe(false);
+                expect(reads()).toEqual([{type: 'conversation.read', payload: {conversation_id: chat.id, sequence: 5}}]);
+                expect(home.conversations.value[0].unreadCount).toBe(0);
+                await tick(20_000);
+                expect(reads()).toHaveLength(2);
+                if (kind === 'group') groupState.next({...groupState.value, muted: true});
+                else directState.next({...directState.value, muted: true});
+                await tick(1_000);
+                expect(reads()).toHaveLength(2);
+                expect(home.conversations.value[0].unreadCount).toBe(1);
+            } finally {
+                home.ngOnDestroy();
+                window.localStorage.removeItem('zwei_selected_conversation');
+            }
+        }));
+    }
+
     it('shows an unread badge for an incoming message while the call surface is open', () => {
         const send = vi.fn().mockName('send').mockReturnValue(true);
         const selected = conversation('selected');
