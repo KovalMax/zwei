@@ -290,7 +290,10 @@
             <button class="load-more-groups" *ngIf="canLoadMoreGroups() && !groupPageError" type="button" [disabled]="groupPageLoading || groupSnapshotLoading" (click)="loadMoreGroups()" [attr.aria-busy]="groupPageLoading || groupSnapshotLoading">{{ groupSnapshotLoading ? 'Refreshing groups…' : groupPageLoading ? 'Loading groups…' : 'Load more groups' }}</button>
             <span class="visually-hidden" *ngIf="groupsExhausted" role="status">All groups loaded.</span>
         </div>
-        <div class="empty-rail" *ngIf="isLoading" role="status" aria-live="polite"><app-loading-spinner aria-hidden="true"></app-loading-spinner><span>Loading {{ archiveMode === 'active' ? 'conversations' : 'archived chats' }}…</span></div>
+        <div class="rail-loading" *ngIf="isLoading" role="status" aria-live="polite">
+            <app-loading-spinner aria-hidden="true"></app-loading-spinner>
+            <span>Loading {{ archiveMode === 'active' ? 'conversations' : 'archived chats' }}…</span>
+        </div>
         <app-notice *ngIf="conversationsError" class="conversation-list-error" kind="error" [message]="'Could not load ' + (archiveMode === 'active' ? 'chats' : 'archived chats') + '.'" actionLabel="Retry" (action)="retryConversationList()"></app-notice>
         <button #archiveModeControl class="archive-navigation" type="button" (click)="setArchiveMode(archiveMode === 'active' ? 'archived' : 'active')">
             <zwei-icon [name]="archiveMode === 'active' ? 'archive_outline' : 'arrow_back'"></zwei-icon>

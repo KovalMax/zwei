@@ -41,8 +41,32 @@ test('mobile edge swipe returns selected chat and profile without replacing back
   await page.locator('[formControlName="nickName"]').fill('Swipe');
   await page.locator('[formControlName="password"]').fill(password);
   await page.locator('[formControlName="confirmPassword"]').fill(password);
-  await page.getByRole('button', {name: 'Create account'}).click();
-  await expect(page).toHaveURL(/\/home$/);
+  let releaseConversations!: () => void;
+  const pendingConversations = new Promise<void>(resolve => { releaseConversations = resolve; });
+  const conversationsURL = '**/api/chat/conversations';
+  await page.route(conversationsURL, async route => {
+    if (route.request().method() === 'GET') await pendingConversations;
+    await route.continue();
+  });
+  try {
+    await page.getByRole('button', {name: 'Create account'}).click();
+    await expect(page).toHaveURL(/\/home$/);
+    const loader = page.locator('.rail-loading app-loading-spinner');
+    await expect(loader).toBeVisible();
+    const centerOffset = await loader.evaluate(spinner => {
+      const bounds = spinner.getBoundingClientRect();
+      const workspace = spinner.closest('.workspace')!.getBoundingClientRect();
+      return Math.hypot(
+        bounds.left + bounds.width / 2 - workspace.left - workspace.width / 2,
+        bounds.top + bounds.height / 2 - workspace.top - workspace.height / 2,
+      );
+    });
+    expect(centerOffset).toBeLessThan(2);
+  } finally {
+    releaseConversations();
+  }
+  await expect(page.locator('.rail-loading')).toBeHidden();
+  await page.unroute(conversationsURL);
   await page.getByRole('button', {name: 'Start a conversation'}).click();
   await page.getByRole('button', {name: 'New group'}).click();
   await page.locator('#group-name').fill('Swipe test group');
@@ -93,6 +117,10 @@ test('mobile edge swipe returns selected chat and profile without replacing back
   await expect(history).toBeVisible();
   await page.screenshot({path: testInfo.outputPath('selected-mobile.png')});
   await swipe(page, y);
+  await expect(page.locator('.conversation-rail')).toBeVisible();
+  const canvasColors = await page.locator('.workspace').evaluate(workspace =>
+    [workspace, document.body, document.querySelector('.app-shell')!].map(element => getComputedStyle(element).backgroundColor));
+  expect(canvasColors).toEqual([canvasColors[0], canvasColors[0], canvasColors[0]]);
   await expect(page.locator('.conversation-rail')).toBeVisible();
   await expect(history).toHaveCount(0);
   await swipe(page, 400);
