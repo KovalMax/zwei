@@ -3,11 +3,17 @@
     --grove-paper: #f4f6ef;
     --grove-panel: #fff;
     --grove-dots: rgba(22, 58, 44, .09);
+    --grove-login-canvas: #f6f4ee;
+    --grove-login-panel: var(--grove-panel);
+    --grove-login-field: #faf9f6;
 }
 html.dark-theme {
     --grove-paper: #171f1e;
     --grove-panel: #202c2a;
     --grove-dots: rgba(166, 229, 196, .07);
+    --grove-login-canvas: #171b20;
+    --grove-login-panel: #22292f;
+    --grove-login-field: #191f24;
 }
 
 main.auth-page, app-home .workspace .chat-panel:has(.chat-empty:not(.call-surface-hidden)) {
@@ -45,13 +51,9 @@ body main.auth-page .auth-card {
 }
 .dark-theme .auth-card::before { background-color: #28443e; }
 body main.grove-login {
-    background: #f6f4ee;
-    --login-field-surface: #faf9f6;
-}
-.dark-theme body main.grove-login {
-    background: #171b20;
-    --login-card-surface: #22292f;
-    --login-field-surface: #191f24;
+    background: var(--grove-login-canvas);
+    --login-card-surface: var(--grove-login-panel);
+    --login-field-surface: var(--grove-login-field);
 }
 body main.grove-login .auth-card { padding-top: var(--zwei-card-padding); }
 main.grove-login .auth-card::before { content: none; }

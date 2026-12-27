@@ -172,7 +172,7 @@ app-profile .profile-page {
     --chat-call-control-border: var(--chat-line-strong);
     --chat-call-icon: var(--zwei-brand-text);
 }
-app-home .workspace:has(.conversation-rail.hub) { background: var(--grove-paper); }
+app-home section.workspace > .conversation-rail { position: relative; }
 app-home .workspace .chat-panel .group-manager .group-settings-panel input { background: var(--grove-paper); }
 app-home .chat-panel .settings-backdrop {
     position: absolute; inset: var(--chat-header-row-min-height, 72px) 0 0;
@@ -291,7 +291,22 @@ app-home .compact-loading {
     font: 500 14px/1.5 var(--zwei-font);
 }
 app-home .compact-loading app-loading-spinner { width: 24px; height: 24px; box-shadow: none; }
-app-home .conversation-rail > .empty-rail:has(app-loading-spinner) { flex: 1; align-content: center; }
+app-home .conversation-rail > .rail-loading {
+    position: absolute;
+    inset: 50% 12px auto;
+    translate: 0 -50%;
+    display: grid;
+    justify-items: center;
+    color: var(--chat-text-strong);
+    text-align: center;
+    pointer-events: none;
+}
+app-home .rail-loading > span { position: absolute; inset: calc(100% + 8px) 0 auto; }
+@media (max-width: 760px) {
+    /* Match session restore: center in the workspace, independent of the rail chrome. */
+    app-home section.workspace { position: relative; }
+    app-home section.workspace > .conversation-rail { position: static; }
+}
 app-home :is(.past-calls, .recent-people):has(> .compact-loading):not(:has(article)) {
     display: flex; flex: 1; flex-direction: column; min-height: 0;
 }
