@@ -323,7 +323,7 @@ describe('CallFacade', () => {
         const replacement = new MockStream('microphone-2');
         (navigator.mediaDevices.getUserMedia as Mock).mockResolvedValue(replacement);
         connections[0].sender.replaceTrack.mockImplementation(async track => {
-            if (track === replacement.track) expect(replacement.track.enabled).toBe(false);
+            if (track === replacement.getAudioTracks()[0]) expect(replacement.track.enabled).toBe(false);
         });
 
         await facade.selectInputDevice('microphone-2');
@@ -678,6 +678,340 @@ describe('CallFacade', () => {
         expect(vi.mocked(send).mock.calls.some(([event]) => event.type === 'call.signal' && event.payload.signal.type === 'offer')).toBe(true);
     });
 
+    it('keeps the negotiated camera and muted microphone through screen-share start, stop, and restart', async () => {
+        events.next(incoming());
+        facade.accept();
+        events.next(accepted());
+        await flush();
+        const peer = connections[0];
+        const cameraSlot = peer.addTransceiver('video');
+        const offer = ['v=0', 'm=audio 9 UDP/TLS/RTP/SAVPF 111', 'a=mid:audio',
+            'm=video 9 UDP/TLS/RTP/SAVPF 96', `a=mid:${cameraSlot.mid}`, ''].join('\r\n');
+        events.next(signal('call-1', {type: 'offer', sdp: offer}));
+        await flush();
+        expect(facade.state.cameraReady).toBe(true);
+        peer.ontrack?.({streams: [stream], track: stream.track} as unknown as RTCTrackEvent);
+        const cameraTrack = Object.assign(new EventTarget(), {kind: 'video', readyState: 'live', stop: vi.fn()});
+        const cameraStream = {getTracks: () => [cameraTrack], getVideoTracks: () => [cameraTrack]};
+        (navigator.mediaDevices.getUserMedia as Mock).mockResolvedValueOnce(cameraStream);
+        await facade.toggleCamera();
+        facade.toggleMute();
+        expect(cameraSlot.sender.track).toBe(cameraTrack);
+
+        await facade.toggleScreenShare();
+        const firstDisplay = facade.state.screenShareStream;
+        expect(firstDisplay).toBeDefined();
+        const presentationSlot = peer.getTransceivers()[1];
+        expect(presentationSlot.sender.track).toBe(firstDisplay?.getVideoTracks()[0]);
+        expect(cameraSlot.sender.track).toBe(cameraTrack);
+
+        await facade.toggleScreenShare();
+        expect(presentationSlot.sender.track).toBeNull();
+        expect(cameraSlot.sender.track).toBe(cameraTrack);
+
+        await facade.toggleScreenShare();
+        expect(peer.getTransceivers()).toEqual([cameraSlot, presentationSlot]);
+        expect(facade.state.screenShareStream).not.toBe(firstDisplay);
+        expect(presentationSlot.sender.track).toBe(facade.state.screenShareStream?.getVideoTracks()[0]);
+        expect(facade.state.cameraStream).toBe(cameraStream);
+        expect(cameraSlot.sender.track).toBe(cameraTrack);
+        expect(cameraTrack.stop).not.toHaveBeenCalled();
+        expect(peer.sender.track).toBe(stream.track);
+        expect(stream.track.enabled).toBe(false);
+    });
+
+    it.each([
+        {pending: 'video' as const, terminal: 'hangup'},
+        {pending: 'audio' as const, terminal: 'error'},
+        {pending: 'audio' as const, terminal: 'close'},
+    ])('releases pending display on $terminal while $pending replacement is in flight', async ({pending, terminal}) => {
+        const firstPeer = await activeRecipient();
+        const senders = await stoppedDisplaySenders(firstPeer, true);
+        const sender = senders[pending];
+        if (!sender) throw new Error('Expected the timed sender.');
+        const display = new MockScreenStream(true);
+        (navigator.mediaDevices.getDisplayMedia as Mock).mockResolvedValueOnce(display);
+        let finishReplacement = (): void => undefined;
+        sender.replaceTrack.mockImplementationOnce(track => new Promise<void>(resolve => {
+            finishReplacement = () => { sender.track = track; resolve(); };
+        }));
+
+        const starting = facade.toggleScreenShare();
+        await flush();
+        const pendingTrack = pending === 'video' ? display.track : display.audioTrack;
+        expect(sender.replaceTrack).toHaveBeenLastCalledWith(pendingTrack);
+        expect(facade.state.screenShareStream).toBeUndefined();
+        if (terminal === 'hangup') facade.end();
+        else if (terminal === 'error') readyChanges.next(false);
+        else facade.close();
+
+        expect(firstPeer.close).toHaveBeenCalledOnce();
+        expectDisplayReleased(display);
+        const endOfFirstCall = send.mock.calls.length;
+        if (terminal !== 'close') {
+            const nextPeer = await activeRecipient('call-2');
+            const nextDisplay = new MockScreenStream(true);
+            (navigator.mediaDevices.getDisplayMedia as Mock).mockResolvedValueOnce(nextDisplay);
+            await facade.toggleScreenShare();
+
+            finishReplacement();
+            await starting;
+
+            expect(facade.state.callID).toBe('call-2');
+            expect(facade.state.screenShareStream).toBe(nextDisplay);
+            expect(nextPeer.getSenders().some(item => item.track === nextDisplay.getAudioTracks()[0])).toBe(true);
+            expect(nextDisplay.track.stop).not.toHaveBeenCalled();
+            expect(nextDisplay.audioTrack?.stop).not.toHaveBeenCalled();
+            if (pending === 'video') expect(senders.audio?.replaceTrack).not.toHaveBeenCalledWith(display.audioTrack);
+        } else {
+            finishReplacement();
+            await starting;
+            expect(facade.state.phase).toBe('idle');
+        }
+        expect(send.mock.calls.slice(endOfFirstCall).every(([event]) => event.payload.call_id !== 'call-1')).toBe(true);
+        expectDisplayReleased(display);
+    });
+
+    it('detaches a partially installed display after optional audio replacement fails', async () => {
+        const peer = await activeRecipient();
+        const {video, audio} = await stoppedDisplaySenders(peer, true);
+        if (!audio) throw new Error('Expected the display audio sender.');
+        const display = new MockScreenStream(true);
+        (navigator.mediaDevices.getDisplayMedia as Mock).mockResolvedValueOnce(display);
+        audio.replaceTrack.mockRejectedValueOnce(new Error('audio sender failed'));
+        send.mockClear();
+
+        await facade.toggleScreenShare();
+
+        expectDisplayReleased(display);
+        expect(video.track).toBeNull();
+        expect(audio.track).toBeNull();
+        expect(peer.sender.track).toBe(stream.track);
+        expect(facade.state.screenShareStream).toBeUndefined();
+        expect(facade.state.phase).toBe('active');
+        expect(facade.state.errorLabel).toBe('Screen sharing could not start.');
+        expect(send.mock.calls.some(([event]) => event.payload.signal?.type === 'screen-share-started')).toBe(false);
+        expect(send.mock.calls.some(([event]) => event.payload.signal?.type === 'offer')).toBe(true);
+    });
+
+    it('releases both tracks when display audio ends before replacement returns', async () => {
+        const {video, audio} = await stoppedDisplaySenders(await activeRecipient(), true);
+        if (!audio) throw new Error('Expected the display audio sender.');
+        const display = new MockScreenStream(true);
+        const audioTrack = display.audioTrack;
+        if (!audioTrack) throw new Error('Expected the display audio track.');
+        (navigator.mediaDevices.getDisplayMedia as Mock).mockResolvedValueOnce(display);
+        let finishAudio = (): void => undefined;
+        audio.replaceTrack.mockImplementationOnce(track => new Promise<void>(resolve => {
+            finishAudio = () => { audio.track = track; resolve(); };
+        }));
+        send.mockClear();
+
+        const starting = facade.toggleScreenShare();
+        await flush();
+        expect(audio.replaceTrack).toHaveBeenLastCalledWith(audioTrack);
+        audioTrack.readyState = 'ended';
+        audioTrack.onended?.(new Event('ended'));
+        expectDisplayReleased(display);
+        finishAudio();
+        await starting;
+
+        expect(video.track).toBeNull();
+        expect(audio.track).toBeNull();
+        expectDisplayReleased(display);
+        expect(facade.state.screenShareStream).toBeUndefined();
+        expect(send.mock.calls.some(([event]) => event.payload.signal?.type === 'screen-share-started')).toBe(false);
+    });
+
+    it('never starts an old audio detach or its timeout after a later call wins', fakeAsync(async () => {
+        const peer = await activeRecipient();
+        const {video, audio} = await stoppedDisplaySenders(peer, true);
+        if (!audio) throw new Error('Expected the display audio sender.');
+        const display = new MockScreenStream(true);
+        (navigator.mediaDevices.getDisplayMedia as Mock).mockResolvedValueOnce(display);
+        await facade.toggleScreenShare();
+        audio.replaceTrack.mockClear();
+        audio.replaceTrack.mockImplementationOnce(() => new Promise<void>(() => undefined));
+        let finishVideo = (): void => undefined;
+        video.replaceTrack.mockImplementationOnce(track => new Promise<void>(resolve => {
+            finishVideo = () => { video.track = track; resolve(); };
+        }));
+
+        const stopping = facade.toggleScreenShare();
+        await tick();
+        expect(video.replaceTrack).toHaveBeenLastCalledWith(null);
+        expectDisplayReleased(display);
+        facade.end();
+        const secondPeer = await activeRecipient('call-2');
+
+        finishVideo();
+        await tick();
+        await tick(1_501);
+        await stopping;
+
+        expect(audio.replaceTrack).not.toHaveBeenCalled();
+        expect(secondPeer.close).not.toHaveBeenCalled();
+        expect(facade.state).toMatchObject({callID: 'call-2', phase: 'active'});
+        expectDisplayReleased(display);
+    }));
+
+    it('releases a published display during a pending offer and suppresses old signaling', async () => {
+        const firstPeer = await activeRecipient();
+        const share = new MockScreenStream(true);
+        (navigator.mediaDevices.getDisplayMedia as Mock).mockResolvedValueOnce(share);
+        const setLocalDescription = firstPeer.setLocalDescription.bind(firstPeer);
+        let finishOffer = (): void => undefined;
+        const offer = vi.spyOn(firstPeer, 'setLocalDescription').mockImplementationOnce(() =>
+            new Promise<void>(resolve => {
+                finishOffer = () => { void setLocalDescription().then(resolve); };
+            }));
+        const starting = facade.toggleScreenShare();
+        await flush();
+        expect(offer).toHaveBeenCalledOnce();
+        expect(facade.state.screenShareStream).toBe(share);
+        facade.end();
+        expectDisplayReleased(share);
+        const nextPeer = await activeRecipient('call-2');
+        send.mockClear();
+
+        finishOffer();
+        await starting;
+
+        expect(send).not.toHaveBeenCalled();
+        expect(nextPeer.close).not.toHaveBeenCalled();
+        expect(facade.state).toMatchObject({callID: 'call-2', phase: 'active'});
+        expectDisplayReleased(share);
+    });
+
+    it('releases display audio as soon as the browser ends published video during an offer', async () => {
+        const peer = await activeRecipient();
+        facade.setScreenShareAudioEnabled(true);
+        const firstDisplay = new MockScreenStream(true);
+        (navigator.mediaDevices.getDisplayMedia as Mock).mockResolvedValueOnce(firstDisplay);
+        const setLocalDescription = peer.setLocalDescription.bind(peer);
+        let finishOffer = (): void => undefined;
+        const offer = vi.spyOn(peer, 'setLocalDescription').mockImplementationOnce(() =>
+            new Promise<void>(resolve => {
+                finishOffer = () => { void setLocalDescription().then(resolve); };
+            }));
+
+        const starting = facade.toggleScreenShare();
+        await flush();
+        expect(offer).toHaveBeenCalledOnce();
+        expect(facade.state.screenShareStream).toBe(firstDisplay);
+        const endVideo = firstDisplay.track.onended;
+        if (!endVideo) throw new Error('Expected the display video termination handler.');
+        firstDisplay.track.readyState = 'ended';
+        endVideo(new Event('ended'));
+
+        expectDisplayReleased(firstDisplay);
+        expect(send.mock.calls.some(([event]) => event.payload.signal?.type === 'screen-share-stopped')).toBe(false);
+        finishOffer();
+        await starting;
+        await vi.waitFor(() => {
+            expect(send.mock.calls.filter(([event]) => event.payload.signal?.type === 'screen-share-stopped')).toHaveLength(1);
+        });
+        expect(facade.state.screenShareStream).toBeUndefined();
+        expectDisplayReleased(firstDisplay);
+
+        const nextDisplay = new MockScreenStream(true);
+        (navigator.mediaDevices.getDisplayMedia as Mock).mockResolvedValueOnce(nextDisplay);
+        await facade.toggleScreenShare();
+        endVideo(new Event('ended'));
+        await flush();
+
+        expect(facade.state.screenShareStream).toBe(nextDisplay);
+        expect(nextDisplay.track.stop).not.toHaveBeenCalled();
+        expect(nextDisplay.audioTrack?.stop).not.toHaveBeenCalled();
+        expect(send.mock.calls.filter(([event]) => event.payload.signal?.type === 'screen-share-stopped')).toHaveLength(1);
+    });
+
+    it.each(['video', 'audio'] as const)('announces the stop and detaches the other sender when display %s detach fails', async failed => {
+        const peer = await activeRecipient();
+        const cameraSender = peer.addTransceiver('video').sender;
+        const cameraTrack = new MockScreenStream().getVideoTracks()[0];
+        await cameraSender.replaceTrack(cameraTrack);
+        facade.setScreenShareAudioEnabled(true);
+        const display = new MockScreenStream(true);
+        (navigator.mediaDevices.getDisplayMedia as Mock).mockResolvedValueOnce(display);
+        await facade.toggleScreenShare();
+        const video = peer.getSenders().find(sender => sender.track === display.getVideoTracks()[0]);
+        const audio = peer.getSenders().find(sender => sender.track === display.getAudioTracks()[0]);
+        if (!video || !audio) throw new Error('Expected separate display senders.');
+        const failingSender = failed === 'video' ? video : audio;
+        const otherSender = failed === 'video' ? audio : video;
+        failingSender.replaceTrack.mockRejectedValueOnce(new Error('detach failed'));
+        send.mockClear();
+
+        await facade.toggleScreenShare();
+
+        expect(failingSender.replaceTrack).toHaveBeenCalledWith(null);
+        expect(otherSender.replaceTrack).toHaveBeenCalledWith(null);
+        expect(otherSender.track).toBeNull();
+        expect(send.mock.calls.filter(([event]) => event.payload.signal?.type === 'screen-share-stopped')).toHaveLength(1);
+        expect(facade.state).toMatchObject({phase: 'active', screenShareAudioActive: false, statusLabel: 'Screen sharing could not stop.'});
+        expect(facade.state.screenShareStream).toBeUndefined();
+        expect(cameraSender.track).toBe(cameraTrack);
+        expect(peer.sender.track).toBe(stream.track);
+        expect(peer.close).not.toHaveBeenCalled();
+        expectDisplayReleased(display);
+    });
+
+    it('keeps the caller peer and its display if acceptance is repeated', async () => {
+        await facade.start('conversation-1', 'peer-1');
+        events.next(ringing());
+        events.next(accepted());
+        await flush();
+        const peer = connections[0];
+        peer.ontrack?.({streams: [stream], track: stream.track} as unknown as RTCTrackEvent);
+        const share = new MockScreenStream();
+        (navigator.mediaDevices.getDisplayMedia as Mock).mockResolvedValueOnce(share);
+        await facade.toggleScreenShare();
+        events.next(accepted());
+        await flush();
+
+        expect(connections).toEqual([peer]);
+        expect(facade.state).toMatchObject({phase: 'active', screenShareStream: share});
+        expect(peer.getSenders().some(sender => sender.track === share.getVideoTracks()[0])).toBe(true);
+        expect(share.track.stop).not.toHaveBeenCalled();
+    });
+
+    async function activeRecipient(callID = 'call-1'): Promise<MockPeerConnection> {
+        events.next({version: WEBSOCKET_PROTOCOL_VERSION, type: 'call.incoming', payload: {...callPayload('ringing'), call_id: callID}});
+        facade.accept();
+        events.next({version: WEBSOCKET_PROTOCOL_VERSION, type: 'call.accepted', payload: {...callPayload('active'), call_id: callID, ice_servers: []}});
+        await flush();
+        const peer = connections[connections.length - 1];
+        peer.ontrack?.({streams: [stream], track: stream.track} as unknown as RTCTrackEvent);
+        expect(facade.state).toMatchObject({phase: 'active', callID});
+        return peer;
+    }
+
+    async function stoppedDisplaySenders(peer: MockPeerConnection, withAudio = false): Promise<{video: MockSender; audio?: MockSender}> {
+        facade.setScreenShareAudioEnabled(withAudio);
+        const display = new MockScreenStream(withAudio);
+        (navigator.mediaDevices.getDisplayMedia as Mock).mockResolvedValueOnce(display);
+        await facade.toggleScreenShare();
+        const video = peer.getSenders().find(sender => sender.track === display.getVideoTracks()[0]);
+        const audio = peer.getSenders().find(sender => sender.track === display.getAudioTracks()[0]);
+        if (!video || (withAudio && !audio)) throw new Error('Expected dedicated presentation senders.');
+        events.next(signal('call-1', {type: 'answer', sdp: 'answer-sdp'}));
+        await flush();
+        await facade.toggleScreenShare();
+        events.next(signal('call-1', {type: 'answer', sdp: 'answer-sdp'}));
+        await flush();
+        return {video, audio};
+    }
+
+    function expectDisplayReleased(display: MockScreenStream): void {
+        expect(display.track.stop).toHaveBeenCalledOnce();
+        expect(display.track.onended).toBeNull();
+        if (display.audioTrack) {
+            expect(display.audioTrack.stop).toHaveBeenCalledOnce();
+            expect(display.audioTrack.onended).toBeNull();
+        }
+    }
+
     it('requests, forwards, and removes optional display audio with the screen share', async () => {
         const screen = new MockScreenStream(true);
         (navigator.mediaDevices.getDisplayMedia as Mock).mockResolvedValue(screen);
@@ -760,11 +1094,12 @@ describe('CallFacade', () => {
         events.next(accepted());
         await flush();
         connections[0].ontrack?.({streams: [stream], track: stream.track} as unknown as RTCTrackEvent);
+        const {video: videoSender} = await stoppedDisplaySenders(connections[0]);
+        send.mockClear();
         const display = new MockScreenStream();
-        (navigator.mediaDevices.getUserMedia as Mock).mockResolvedValue(stream);
         (navigator.mediaDevices.getDisplayMedia as Mock).mockResolvedValue(display);
-        const videoSender = connections[0].addTrack({kind: 'video'} as MediaStreamTrack) as unknown as {track: MediaStreamTrack | null; replaceTrack: Mock};
         videoSender.replaceTrack.mockImplementation((track: MediaStreamTrack | null) => {
+            videoSender.track = track;
             if (track?.kind === 'video') {
                 display.track.readyState = 'ended';
                 display.track.onended?.(new Event('ended'));
@@ -777,7 +1112,8 @@ describe('CallFacade', () => {
         expect(facade.state.screenShareStream).toBeUndefined();
         expect(facade.state.phase).toBe('active');
         expect(vi.mocked(send).mock.calls.some(([event]) => event.type === 'call.signal' && event.payload.signal.type === 'screen-share-started')).toBe(false);
-        expect(display.track.stop).toHaveBeenCalled();
+        expect(display.track.stop).toHaveBeenCalledOnce();
+        expect(videoSender.track).toBeNull();
     });
 
     it('rejects an already-ended captured screen track before installing handlers or publishing share state', async () => {
@@ -804,9 +1140,10 @@ describe('CallFacade', () => {
         events.next(accepted());
         await tick();
         connections[0].ontrack?.({streams: [stream], track: stream.track} as unknown as RTCTrackEvent);
+        const {video: videoSender} = await stoppedDisplaySenders(connections[0]);
+        send.mockClear();
         const display = new MockScreenStream();
         (navigator.mediaDevices.getDisplayMedia as Mock).mockResolvedValue(display);
-        const videoSender = connections[0].addTrack({kind: 'video'} as MediaStreamTrack) as unknown as {track: MediaStreamTrack | null; replaceTrack: Mock};
         let finishReplacement: (() => void) | undefined;
         videoSender.replaceTrack.mockImplementation((track: MediaStreamTrack | null) => new Promise<void>(resolve => {
             finishReplacement = () => { videoSender.track = track; resolve(); };
@@ -959,11 +1296,16 @@ describe('CallFacade', () => {
         const toggle = facade.toggleScreenShare();
         await flush();
         facade.close();
-        const screen = new MockScreenStream();
+        const screen = new MockScreenStream(true);
+        screen.track.onended = vi.fn();
+        if (screen.audioTrack) screen.audioTrack.onended = vi.fn();
         resolveDisplay(screen as unknown as MediaStream);
         await toggle;
 
-        expect(screen.track.stop).toHaveBeenCalled();
+        expect(screen.track.stop).toHaveBeenCalledOnce();
+        expect(screen.audioTrack?.stop).toHaveBeenCalledOnce();
+        expect(screen.track.onended).toBeNull();
+        expect(screen.audioTrack?.onended).toBeNull();
         expect(facade.state.phase).toBe('idle');
     });
 
@@ -1032,6 +1374,7 @@ class MockScreenStream {
 
 class MockRemoteAudioTrack {
     public readonly kind = 'audio';
+    public readyState: MediaStreamTrackState = 'live';
     public onended: ((event?: Event) => void) | null = null;
     public readonly stop = vi.fn().mockName('stop').mockImplementation(() => this.onended?.());
 }
@@ -1045,6 +1388,11 @@ class MockRemoteAudioStream {
     public getAudioTracks(): MediaStreamTrack[] { return this.tracks as unknown as MediaStreamTrack[]; }
 }
 
+class MockSender {
+    public constructor(public track: MediaStreamTrack | null) {}
+    public readonly replaceTrack = vi.fn(async (track: MediaStreamTrack | null) => { this.track = track; });
+}
+
 class MockPeerConnection {
     public onicecandidate: ((event: RTCPeerConnectionIceEvent) => void) | null = null;
     public ontrack: ((event: RTCTrackEvent) => void) | null = null;
@@ -1055,28 +1403,32 @@ class MockPeerConnection {
     public remoteDescription?: RTCSessionDescriptionInit;
     public close = vi.fn().mockName('close');
     public constructor(public readonly configuration: RTCConfiguration) { }
-    public readonly sender = { track: null as MediaStreamTrack | null, replaceTrack: vi.fn().mockName('replaceTrack').mockResolvedValue(undefined) };
+    public readonly sender = new MockSender(null);
     private readonly senders = [this.sender];
     private readonly transceivers: RTCRtpTransceiver[] = [];
     public getTransceivers(): RTCRtpTransceiver[] { return this.transceivers; }
     public addTransceiver(track: string | MediaStreamTrack): RTCRtpTransceiver {
+        const sender = new MockSender(typeof track === 'string' ? null : track);
+        this.senders.push(sender);
         const transceiver = {
             mid: String(this.transceivers.length + 1),
             direction: 'sendrecv',
             receiver: {track: {kind: typeof track === 'string' ? track : track.kind}},
-            sender: typeof track === 'string' ? {replaceTrack: vi.fn().mockResolvedValue(undefined)} : this.addTrack(track),
+            sender,
         } as unknown as RTCRtpTransceiver;
         this.transceivers.push(transceiver);
         return transceiver;
     }
     public addTrack(track: MediaStreamTrack): RTCRtpSender {
-        if (track.kind === 'audio' && this.sender.track === null)
+        if (track.kind === 'audio' && this.sender.track === null) {
             this.sender.track = track;
-        else
-            this.senders.push({ track, replaceTrack: vi.fn().mockName('replaceTrack').mockResolvedValue(undefined) });
-        return this.senders[this.senders.length - 1] as unknown as RTCRtpSender;
+            return this.sender as unknown as RTCRtpSender;
+        }
+        const sender = new MockSender(track);
+        this.senders.push(sender);
+        return sender as unknown as RTCRtpSender;
     }
-    public getSenders(): RTCRtpSender[] { return this.senders as unknown as RTCRtpSender[]; }
+    public getSenders(): MockSender[] { return this.senders; }
     public async createOffer(): Promise<RTCSessionDescriptionInit> { return { type: 'offer', sdp: 'offer-sdp' }; }
     public async createAnswer(): Promise<RTCSessionDescriptionInit> { return { type: 'answer', sdp: 'answer-sdp' }; }
     public async setLocalDescription(description?: RTCSessionDescriptionInit): Promise<void> {
