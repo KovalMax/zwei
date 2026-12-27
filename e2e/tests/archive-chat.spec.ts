@@ -458,7 +458,7 @@ test('archive and explicitly restore direct and group chats per user; inbound me
           const firstRow = list.locator('.conversation-row').first();
           const conversationLabel = await firstRow.locator('.person-option').getAttribute('aria-label');
           expect(conversationLabel, `${state}: conversation needs an accessible name`).toBeTruthy();
-          const action = firstRow.getByRole('button', {name: `${actionVerb} ${conversationLabel}`});
+          const action = list.getByRole('button', {name: `${actionVerb} ${conversationLabel}`, exact: true});
           await expect(action).toBeVisible();
           await expect(action).not.toHaveAttribute('aria-busy');
           await expect(action.locator('svg path')).toBeVisible();
@@ -553,14 +553,20 @@ test('archive and explicitly restore direct and group chats per user; inbound me
             expect(focus.listScrollTop, `${state}: focus test should start at list top`).toBe(0);
             await expect(tooltip).toBeVisible();
             await expect(tooltip).toHaveText(actionTooltip);
-            await alice.screenshot({path: testInfo.outputPath(`archive-${surface}-${theme}-${viewport.width}x${viewport.height}-action-keyboard-focus.png`)});
+            await alice.screenshot({
+              path: testInfo.outputPath(`archive-${surface}-${theme}-${viewport.width}x${viewport.height}-action-keyboard-focus.png`),
+              animations: 'disabled',
+            });
             await action.evaluate(element => element.blur());
             await expect(tooltip).toBeHidden();
             await list.evaluate(element => { element.scrollTop = 0; element.dispatchEvent(new Event('scroll')); });
           }
           await alice.screenshot({path: testInfo.outputPath(`archive-${surface}-${theme}-${viewport.width}x${viewport.height}-top.png`)});
-          await list.evaluate(element => { element.scrollTop = element.scrollHeight; element.dispatchEvent(new Event('scroll')); });
-          await expect.poll(() => list.evaluate(element => element.scrollTop + element.clientHeight >= element.scrollHeight - 1)).toBe(true);
+          await expect.poll(() => list.evaluate(element => {
+            // Recompute the end if a late row update changes the scroll extent.
+            element.scrollTo({top: element.scrollHeight, behavior: 'instant'});
+            return element.scrollTop + element.clientHeight >= element.scrollHeight - 1;
+          }), {message: `${state}: scroll to the current list end`}).toBe(true);
           await expectRailContained(alice, `${state} list end`, 'end');
           await alice.screenshot({path: testInfo.outputPath(`archive-${surface}-${theme}-${viewport.width}x${viewport.height}-end.png`)});
         }

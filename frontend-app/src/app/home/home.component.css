@@ -101,8 +101,6 @@
 :host-context(.light-theme) .person-option.selected { background: #e2eefb; }
 :host-context(.light-theme) .person-option.selected .conversation-copy strong { color: #172033; }
 :host-context(.light-theme) .conversation-copy strong { color: #172033; }
-:host-context(.light-theme) .chat-panel, :host-context(.light-theme) .message-history { background: #f6f8fc; }
-:host-context(.light-theme) .message-history { background: radial-gradient(circle at 30% 20%, rgba(69, 100, 133, .08), transparent 36%), #f6f8fc; }
 :host-context(.light-theme) .call-panel { --chat-call-text: #172033; --chat-call-control-border: #6d89a7; --chat-call-control-text: #172033; --chat-call-icon: #2f6fae; --chat-call-icon-disabled: #5b7797; }
 :host-context(.light-theme) .call-minimized-banner { border-color: #cfd9e8; background: #fff; color: #172033; }
 :host-context(.light-theme) .call-minimized-summary small { color: #667085; }

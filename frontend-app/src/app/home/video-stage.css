@@ -144,26 +144,26 @@
     align-self: start;
 }
 .video-stage .call-panel-full .camera-tiles.focused { --call-camera-max-height: 48dvh; }
-.video-stage:has(.direct-camera-stage) .video-toolbar {
+.video-stage:has(app-direct-call-surface:is(.direct-camera-stage, .call-screen-active)) .video-toolbar {
     background: var(--grove-panel); color: var(--chat-text-strong);
 }
-.video-stage:has(.direct-camera-stage) .video-toolbar button { background: var(--grove-paper); color: inherit; border-radius: 22px; }
-.video-stage .direct-camera-stage app-call-surface-frame {
+.video-stage:has(app-direct-call-surface:is(.direct-camera-stage, .call-screen-active)) .video-toolbar button { background: var(--grove-paper); color: inherit; border-radius: 22px; }
+.video-stage app-direct-call-surface:is(.direct-camera-stage, .call-screen-active) app-call-surface-frame {
     --zwei-call-panel-gutters: 0px; --zwei-call-card-padding: 8px; background: var(--grove-panel);
     padding: 0;
 }
-.video-stage .stage-column .direct-camera-stage .zwei-call-frame {
+.video-stage .stage-column app-direct-call-surface:is(.direct-camera-stage, .call-screen-active) .zwei-call-frame {
     border: 0; border-radius: 0; box-shadow: none; --chat-surface: var(--grove-panel);
 }
-.video-stage .direct-camera-stage .zwei-call-frame-header { display: none; }
-.video-stage .direct-camera-stage .zwei-call-frame-footer { border: 0; padding-block: 4px max(4px, env(safe-area-inset-bottom)); }
-.video-stage .direct-camera-stage .call-card-content { padding: 0; }
-app-home .video-stage .direct-camera-stage .call-actions .direct-call-control-row {
+.video-stage app-direct-call-surface:is(.direct-camera-stage, .call-screen-active) .zwei-call-frame-header { display: none; }
+.video-stage app-direct-call-surface:is(.direct-camera-stage, .call-screen-active) .zwei-call-frame-footer { border: 0; padding-block: 4px max(4px, env(safe-area-inset-bottom)); }
+.video-stage app-direct-call-surface:is(.direct-camera-stage, .call-screen-active) .call-card-content { padding: 0; }
+app-home .video-stage app-direct-call-surface:is(.direct-camera-stage, .call-screen-active) .call-actions .direct-call-control-row {
     display: flex; justify-content: center; gap: 4px; width: 100%; flex-wrap: nowrap;
 }
-app-home .video-stage .direct-camera-stage .direct-call-control-row app-call-icon-actions { flex: 0 0 auto; }
-app-home .video-stage .direct-camera-stage .direct-call-control-row .call-presentation-icon-actions { width: auto; flex-wrap: nowrap; gap: 4px; }
-app-home .video-stage .direct-camera-stage .call-actions .direct-call-control-row button {
+app-home .video-stage app-direct-call-surface:is(.direct-camera-stage, .call-screen-active) .direct-call-control-row app-call-icon-actions { flex: 0 0 auto; }
+app-home .video-stage app-direct-call-surface:is(.direct-camera-stage, .call-screen-active) .direct-call-control-row .call-presentation-icon-actions { width: auto; flex-wrap: nowrap; gap: 4px; }
+app-home .video-stage app-direct-call-surface:is(.direct-camera-stage, .call-screen-active) .call-actions .direct-call-control-row button {
     flex: 0 0 44px; inline-size: 44px; block-size: 44px;
     min-inline-size: 44px; max-inline-size: 44px; min-block-size: 44px; max-block-size: 44px;
     box-sizing: border-box; padding: 0; border: 0; border-radius: 50%;
@@ -172,11 +172,11 @@ app-home .video-stage .direct-camera-stage .call-actions .direct-call-control-ro
 app-home .video-stage .direct-camera-stage .call-actions .direct-call-control-row button:not(.direct-call-end-button) {
     background: var(--grove-paper); color: var(--chat-text-strong);
 }
-app-home .video-stage .direct-camera-stage .call-actions .direct-call-control-row button:is(.call-action-active, [aria-expanded=true]) {
+app-home .video-stage app-direct-call-surface:is(.direct-camera-stage, .call-screen-active) .call-actions .direct-call-control-row button:is(.call-action-active, [aria-expanded=true]) {
     background: var(--zwei-mint); color: var(--zwei-mint-ink);
 }
-.video-stage .direct-camera-stage .camera-stage-devices { display: grid; place-items: center; padding: 0; cursor: pointer; }
-.video-stage .direct-camera-stage .camera-stage-devices:focus-visible { outline: 2px solid var(--zwei-focus); outline-offset: -2px; }
+.video-stage app-direct-call-surface .camera-stage-devices { display: grid; place-items: center; padding: 0; cursor: pointer; }
+.video-stage app-direct-call-surface .camera-stage-devices:focus-visible { outline: 2px solid var(--zwei-focus); outline-offset: -2px; }
 .video-stage .stage-column .direct-camera-stage .camera-tiles figure {
     position: relative; border: 0; background: var(--grove-paper); color: var(--chat-text-strong);
 }
@@ -355,11 +355,8 @@ app-home .workspace .direct-audio-stage .call-actions .direct-call-control-row b
     color: var(--zwei-mint-ink);
 }
 .workspace .chat-panel .chat-header button.video-entry { margin-left: auto; margin-right: 8px; }
-.video-stage .stage-column .call-panel-full.call-screen-active:has(.device-disclosure[aria-expanded=true]) {
+.video-stage .stage-column .call-panel-full.call-screen-active:has(.camera-stage-devices[aria-expanded=true]) {
     --zwei-call-card-max-width: 720px;
-}
-.video-stage .stage-column .call-panel-full.call-screen-active .zwei-call-frame {
-    background: var(--chat-surface);
 }
 /* The video toolbar owns the header in split and focused layouts. Audio
    uses the frame's header, never a second conversation header. */
