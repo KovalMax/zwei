@@ -53,6 +53,7 @@ test('mobile edge swipe returns selected chat and profile without replacing back
     await expect(page).toHaveURL(/\/home$/);
     const loader = page.locator('.rail-loading app-loading-spinner');
     await expect(loader).toBeVisible();
+    await expect(page.locator('.rail-loading')).toHaveText('Loading chats…');
     const centerOffset = await loader.evaluate(spinner => {
       const bounds = spinner.getBoundingClientRect();
       const workspace = spinner.closest('.workspace')!.getBoundingClientRect();

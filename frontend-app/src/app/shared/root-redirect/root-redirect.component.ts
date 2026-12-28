@@ -5,10 +5,9 @@ import {AuthService} from '../../auth/auth.service';
 @Component({
     standalone: false,
     selector: 'app-root-redirect',
-    template: '<div role="status" aria-live="polite" aria-atomic="true"><span class="visually-hidden">Restoring session</span><app-loading-spinner aria-hidden="true"></app-loading-spinner></div>',
+    template: '<div class="workspace-loading" role="status" aria-live="polite" aria-atomic="true"><app-loading-spinner aria-hidden="true"></app-loading-spinner><span>Loading chats…</span></div>',
     styles: [`
         :host { display: grid; height: 100%; place-items: center; }
-        [role="status"] { line-height: 0; }
     `],
 })
 export class RootRedirectComponent implements OnInit {

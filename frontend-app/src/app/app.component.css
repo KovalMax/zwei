@@ -14,6 +14,9 @@
 }
 @supports (-webkit-touch-callout: none) {
     @media (display-mode: standalone) {
+        /* iOS draws white status text over the app with black-translucent. */
+        .app-shell { border-top-color: var(--zwei-mint-ink); }
+
         /* Keep the home-indicator area opaque, including during route changes. */
         .app-shell::after {
             content: '';

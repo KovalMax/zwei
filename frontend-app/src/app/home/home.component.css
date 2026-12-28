@@ -89,16 +89,16 @@
 .message-pending-label { display: block; margin-top: 2px; color: var(--chat-muted); font-size: 10px; text-align: right; }
 
 :host-context(.light-theme) .rail-heading h1, :host-context(.light-theme) .chat-header h2, :host-context(.light-theme) .chat-empty h3 { color: #172033; }
-:host-context(.light-theme) .search-field ::ng-deep .mat-mdc-text-field-wrapper { background: #f6f8fc; }
+:host-context(.light-theme) .search-field ::ng-deep .mat-mdc-text-field-wrapper { background: var(--grove-paper); }
 :host-context(.light-theme) .search-field ::ng-deep .mdc-notched-outline > *:not(.mdc-notched-outline__notch) { border-color: #cfd9e8 !important; }
 :host-context(.light-theme) .search-field ::ng-deep .mdc-notched-outline__notch { border-top-color: #cfd9e8 !important; border-bottom-color: #cfd9e8 !important; border-left-color: transparent !important; }
 :host-context(.light-theme) .search-result { color: #172033; }
-:host-context(.light-theme) .search-result:hover { background: #f1f4f9; }
+:host-context(.light-theme) .search-result:hover { background: var(--grove-paper); }
 :host-context(.light-theme) .search-result small { color: #667085; }
-:host-context(.light-theme) .search-result zwei-icon { color: #4c86c6; }
+:host-context(.light-theme) .search-result zwei-icon { color: var(--zwei-brand-edge); }
 :host-context(.light-theme) .person-option { color: #172033; }
-:host-context(.light-theme) .person-option:hover { background: #f1f4f9; }
-:host-context(.light-theme) .person-option.selected { background: #e2eefb; }
+:host-context(.light-theme) .person-option:hover { background: var(--grove-paper); }
+:host-context(.light-theme) .person-option.selected { background: var(--zwei-brand-surface); }
 :host-context(.light-theme) .person-option.selected .conversation-copy strong { color: #172033; }
 :host-context(.light-theme) .conversation-copy strong { color: #172033; }
 :host-context(.light-theme) .call-panel { --chat-call-text: #172033; --chat-call-control-border: #6d89a7; --chat-call-control-text: #172033; --chat-call-icon: #2f6fae; --chat-call-icon-disabled: #5b7797; }
