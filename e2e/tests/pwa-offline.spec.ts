@@ -272,10 +272,10 @@ for (const outcome of ['success', 'unauthorized'] as const) {
       }
       const status = page.locator('app-root-redirect').getByRole('status');
       await expect(status).toBeVisible();
-      await expect(status).toHaveText('Restoring session');
+      await expect(status).toHaveText('Loading chats…');
       await expect(status).toHaveAttribute('aria-live', 'polite');
       await expect(status).toHaveAttribute('aria-atomic', 'true');
-      await expect(status.locator('.visually-hidden')).toHaveCSS('position', 'absolute');
+      await expect(status.getByText('Loading chats…')).toBeVisible();
       await page.emulateMedia({reducedMotion: 'reduce'});
       await expect.poll(() => bubbles.evaluateAll(nodes => nodes.map(n => n.getAnimations().length))).toEqual([0, 0]);
       release();

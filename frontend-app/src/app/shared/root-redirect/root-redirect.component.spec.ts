@@ -22,7 +22,7 @@ describe('RootRedirectComponent', () => {
         const status: HTMLElement | null = fixture.nativeElement.querySelector('[role="status"]');
         expect(status?.getAttribute('aria-live')).toBe('polite');
         expect(status?.getAttribute('aria-atomic')).toBe('true');
-        expect(status?.querySelector('.visually-hidden')?.textContent).toBe('Restoring session');
+        expect(status?.querySelector('span')?.textContent).toBe('Loading chats…');
         expect(status?.querySelector('app-loading-spinner')?.getAttribute('aria-hidden')).toBe('true');
     });
 });

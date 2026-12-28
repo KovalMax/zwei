@@ -380,6 +380,21 @@ html.dark-theme .admin-page th { background: var(--grove-panel); }
 .light-theme .composer textarea, .light-theme .composer .mdc-floating-label { color: var(--chat-text) !important; }
 
 app-root { display: block; height: 100dvh; overflow: hidden; }
+.workspace-loading {
+    position: relative;
+    display: grid;
+    justify-items: center;
+    color: var(--chat-text-strong);
+    text-align: center;
+    font: 600 14px/1.5 var(--zwei-font);
+}
+.workspace-loading > span {
+    position: absolute;
+    inset: calc(100% + var(--zwei-space-sm)) auto auto 50%;
+    translate: -50% 0;
+    width: max-content;
+    max-width: min(80vw, 18rem);
+}
 @supports (-webkit-touch-callout: none) {
     @media (display-mode: standalone), (max-width: 760px), (pointer: coarse) {
         app-root :is(input:not([type]), input:is([type=text], [type=search], [type=email], [type=password], [type=tel], [type=url]), textarea, select) {
