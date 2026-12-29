@@ -17,7 +17,7 @@ export class AdminComponent implements OnInit {
     public mediaLoading = false;
     public mediaSaving = false;
     public mediaError = '';
-    public users: AdminUser[] = [];
+    public nonPendingUsers: AdminUser[] = [];
     public invitations: Invitation[] = [];
     public invitationEmail = new FormControl('', {nonNullable: true, validators: [Validators.required, Validators.email]});
     public isLoading = true;
@@ -82,7 +82,7 @@ export class AdminComponent implements OnInit {
         })).subscribe({
             next: users => {
                 if (generation !== this.reloadGeneration) return;
-                this.users = users;
+                this.nonPendingUsers = users.filter(user => user.kyc_status !== 2);
                 this.pendingUsers = users.filter(user => user.kyc_status === 2);
                 this.accountsFailed = false;
                 this.changeDetector.markForCheck();

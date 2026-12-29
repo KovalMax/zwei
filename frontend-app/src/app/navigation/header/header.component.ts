@@ -32,6 +32,10 @@ export class HeaderComponent implements OnInit, OnDestroy {
     constructor(private authService: AuthService, private router: Router, private changeDetector: ChangeDetectorRef, public readonly pwa: PwaService, private readonly push: PushEnrollmentService, private readonly actions: AccountActions, private readonly host: HostService) {
     }
 
+    public get brandName(): string {
+        return this.host.isAdminHost() ? 'Zwei administration' : 'zwei';
+    }
+
     public get workspace(): boolean {
         const path = this.router.url?.split(/[?#]/)[0];
         return !this.host.isAdminHost() && (path === '/home' || path === '/profile');

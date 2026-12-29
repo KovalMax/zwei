@@ -1,4 +1,6 @@
+:host { display: block; height: 100%; }
 :host main.admin-page[aria-labelledby] {
+    overflow: clip;
     background: var(--grove-paper);
     padding: clamp(12px, 2vw, 32px);
     font-family: var(--zwei-font);
@@ -6,6 +8,8 @@
 :host main.admin-page section.admin-card {
     width: min(100%, 1480px);
     display: grid;
+    height: 100%;
+    grid-template-rows: auto minmax(0, 1fr);
     grid-template-columns: 196px minmax(0, 1fr);
     gap: 24px;
     padding: clamp(16px, 2vw, 32px);
@@ -22,19 +26,24 @@
     padding-bottom: 16px;
     border-bottom: 1px solid var(--chat-line);
 }
-.admin-brand {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    color: var(--zwei-brand-text);
-    font-size: 14px;
-    font-weight: 800;
-}
-.admin-brand img { width: 32px; border-radius: 10px; }
 .admin-page .admin-card :is(h1, h2) { font-family: var(--zwei-font); color: var(--chat-text-strong); }
 .admin-content section h2 { margin-top: 0; }
 .admin-content .action-button { min-width: 44px; min-height: 44px; }
-.admin-content { min-width: 0; overflow-wrap: anywhere; }
+.admin-content, .invitation-section {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow-wrap: anywhere;
+}
+.invitation-section { flex: 1; }
+.admin-content .table-wrap {
+    min-height: 0;
+    max-height: none;
+}
+.invitation-controls, .activation-feedback { flex-shrink: 0; max-height: 50%; overflow: auto; }
+.media-source-section { overflow: auto; }
+.admin-content .admin-loading { min-height: 0; flex: 1; }
 .admin-card .admin-nav {
     display: grid;
     align-self: start;
@@ -73,9 +82,23 @@
 .admin-card .admin-heading button { min-height: 44px; }
 .admin-card .admin-content .table-wrap { border-radius: 16px; }
 @media (max-width: 900px) {
-    :host main.admin-page section.admin-card { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+    :host main.admin-page section.admin-card {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto auto minmax(0, 1fr);
+        gap: 16px;
+    }
     .admin-card .admin-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .admin-card .admin-nav button { padding: 6px; justify-content: center; }
     .admin-card .admin-heading > div { flex: 1 1 160px; }
     .admin-card .admin-heading p { display: none; }
+}
+@media (max-height: 600px), (max-width: 360px) {
+    :host main.admin-page[aria-labelledby], :host main.admin-page section.admin-card { padding: 6px; gap: 8px; }
+    .admin-card .admin-heading { padding-bottom: 4px; flex-wrap: nowrap; }
+    .admin-card .admin-heading p { display: none; }
+    .admin-card .admin-heading h1 { margin: 0; font-size: 22px; }
+    .admin-card .admin-nav { padding: 4px; gap: 4px; }
+}
+@media (min-width: 560px) and (max-width: 900px) and (max-height: 600px) {
+    .admin-card .admin-nav { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
