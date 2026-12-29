@@ -124,6 +124,11 @@ test('admin media source settings use enabled contract and deny anonymous reads'
     expect(geometry.right).toBeLessThanOrEqual(geometry.viewportWidth + 1);
     expect(geometry.height).toBeGreaterThan(0);
     await page.screenshot({path: testInfo.outputPath('admin-media-sources-mobile.png')});
+    await page.setViewportSize({width: 667, height: 375});
+    await checkbox.scrollIntoViewIfNeeded();
+    await expect(checkbox).toBeInViewport({ratio: 1});
+    await expect(page.locator('.admin-nav')).toBeInViewport({ratio: 1});
+    await page.setViewportSize({width: 390, height: 844});
     await page.evaluate(() => {
       document.documentElement.classList.add('dark-theme');
       document.body.classList.add('dark-theme');
@@ -189,9 +194,20 @@ async function captureTableBounds(page: Page, testInfo: TestInfo, name: string):
   const table = page.locator('.table-wrap').first();
   const rows = table.locator('tbody tr');
   const adminScroller = page.locator('.admin-page');
-  const initialAdminScrollTop = await adminScroller.evaluate(element => element.scrollTop);
+  const heading = page.getByRole('heading', {name: 'KYC review'});
+  const initialHeading = await heading.boundingBox();
+  await expect(heading).toBeInViewport({ratio: 1});
+  await expect(page.locator('.topbar .brand')).toHaveText('Zwei administration');
+  await expect(page.getByText('Zwei administration', {exact: true})).toHaveCount(1);
+  await expect(page.locator('.topbar .brand-mark')).toBeInViewport({ratio: 1});
+  expect(await page.locator('.topbar').evaluate(bar => {
+    const text = bar.querySelector('.brand-name')!.getBoundingClientRect();
+    const menu = bar.querySelector('.account-button')!.getBoundingClientRect();
+    return text.right <= menu.left && menu.right <= innerWidth && text.bottom <= bar.getBoundingClientRect().bottom;
+  })).toBe(true);
+  await expect(page.locator('.admin-card img, .admin-card h2')).toHaveCount(0);
+  await expect(page.getByRole('table', {name: 'Accounts'})).toBeVisible();
   const initialTableScrollTop = await table.evaluate(element => element.scrollTop);
-  await adminScroller.evaluate(element => { element.scrollTop = 0; });
   await table.evaluate(element => { element.scrollTop = 0; });
   await expect(rows.first()).toBeVisible();
   const firstRowGeometry = await rows.first().evaluate(row => {
@@ -208,21 +224,10 @@ async function captureTableBounds(page: Page, testInfo: TestInfo, name: string):
   });
   expect(end.scrollTop).toBeGreaterThanOrEqual(Math.max(0, end.scrollHeight - end.clientHeight) - 1);
   await expect(rows.last()).toBeVisible();
-  // The table is internally scrollable, but the admin page can also scroll.
-  // Move the outer page only as much as needed to show the end row while
-  // keeping the table's sticky header visible in the same viewport.
-  await adminScroller.evaluate(scroller => {
-    const row = scroller.querySelector('.table-wrap tbody tr:last-child');
-    if (!row) throw new Error('KYC account table must contain a final row');
-    const scrollerRect = scroller.getBoundingClientRect();
-    const rowRect = row.getBoundingClientRect();
-    const visibleTop = Math.max(0, scrollerRect.top);
-    const visibleBottom = Math.min(window.innerHeight, scrollerRect.bottom);
-    const delta = rowRect.bottom > visibleBottom
-      ? Math.ceil(rowRect.bottom - visibleBottom)
-      : rowRect.top < visibleTop ? Math.floor(rowRect.top - visibleTop) : 0;
-    scroller.scrollTop += delta;
-  });
+  expect(await adminScroller.evaluate(element => element.scrollHeight - element.clientHeight)).toBeLessThanOrEqual(1);
+  expect(await heading.boundingBox()).toEqual(initialHeading);
+  await expect(page.locator('.admin-card')).toBeInViewport({ratio: 1});
+  await expect(table).toBeInViewport({ratio: 1});
   const lastRowGeometry = await rows.last().evaluate(row => {
     const rect = row.getBoundingClientRect();
     const table = row.closest<HTMLElement>('.table-wrap');
@@ -265,7 +270,8 @@ async function captureTableBounds(page: Page, testInfo: TestInfo, name: string):
   expect(lastRowGeometry.tableRight, `${name} table must remain horizontally contained`).toBeLessThanOrEqual(lastRowGeometry.documentClientWidth);
   expect(lastRowGeometry.tableScrollWidth, `${name} table scrollport must expose its horizontal content`).toBeGreaterThanOrEqual(lastRowGeometry.tableClientWidth);
   await page.screenshot({path: testInfo.outputPath(`${name}-end.png`), fullPage: false});
-  await adminScroller.evaluate((element, scrollTop) => { element.scrollTop = scrollTop; }, initialAdminScrollTop);
+  expect(lastRowGeometry.adminScrollTop).toBe(0);
+  expect(lastRowGeometry.top).toBeGreaterThanOrEqual(lastRowGeometry.headerBottom - 1);
   await table.evaluate((element, scrollTop) => { element.scrollTop = scrollTop; }, initialTableScrollTop);
 }
 
@@ -665,6 +671,9 @@ test('pending registration, admin approval, activation email, and blocked login'
   await adminLogin(admin);
   await admin.screenshot({path: testInfo.outputPath('kyc-admin-dark.png'), fullPage: false});
   await captureTableBounds(admin, testInfo, 'kyc-admin-accounts');
+  await admin.setViewportSize({width: 390, height: 460});
+  await captureTableBounds(admin, testInfo, 'kyc-dark-short-mobile');
+  expect(await admin.locator('.table-wrap').evaluate(table => table.scrollHeight > table.clientHeight)).toBe(true);
   const setupAccountRow = admin.locator('tbody tr').filter({hasText: pendingEmail});
   await expect(setupAccountRow).toContainText('Active');
   await expect(setupAccountRow.getByRole('button', {name: 'Activate account'})).toBeDisabled();
@@ -688,7 +697,7 @@ test('pending registration, admin approval, activation email, and blocked login'
       await expect(mobileRow.getByText(pendingEmail)).toBeVisible();
       await expect(mobileRow.getByRole('button', {name: 'Activate account'})).toBeDisabled();
       await expect(mobileRow.getByRole('button', {name: 'Block account'})).toBeVisible();
-      await expect(admin.getByText('Email and row actions stay visible.')).toBeVisible();
+      await expect(admin.getByText('Email and row actions stay visible.')).toHaveCount(0);
       const pinnedGeometry = await mobileRow.evaluate(row => {
         const table = row.closest<HTMLElement>('.table-wrap');
         const email = row.querySelector<HTMLElement>('td:first-child');
@@ -718,6 +727,11 @@ test('pending registration, admin approval, activation email, and blocked login'
   await expect(activeRow.getByRole('button', {name: 'Block account'})).toBeEnabled();
   await activeRow.getByRole('button', {name: 'Block account'}).click();
   await expect(admin.getByText('Account blocked.')).toBeVisible();
+  await expect(activeRow).toContainText('Blocked');
+  await admin.getByRole('button', {name: /^Approvals/}).click();
+  await expect(activeRow).toHaveCount(0);
+  await admin.getByRole('button', {name: 'Accounts'}).click();
+  await expect(activeRow).toContainText('Blocked');
   // Blocking may invalidate the active page before reload, so no refresh is guaranteed.
   await user.goto("/home");
   await expect(user).toHaveURL(/\/login$/);
@@ -764,7 +778,13 @@ test('pending registration, admin approval, activation email, and blocked login'
   await expect(admin.locator('html')).toHaveClass(/light-theme/);
   await expect.poll(() => admin.locator('.admin-page').evaluate(element => getComputedStyle(element).backgroundColor)).toBe('rgb(244, 246, 239)');
   await admin.keyboard.press('Escape');
+  await expect(admin.getByRole('menu')).toBeHidden();
   await admin.screenshot({path: testInfo.outputPath('kyc-admin-light.png'), fullPage: false});
+  await captureTableBounds(admin, testInfo, 'kyc-light-mobile');
+  await admin.setViewportSize({width: 1024, height: 480});
+  await captureTableBounds(admin, testInfo, 'kyc-light-short-desktop');
+  await assertPinnedTableSurfacesAreOpaque(admin);
+  await admin.setViewportSize({width: 390, height: 844});
   await admin.getByRole('button', {name: 'Account menu'}).click();
   await admin.getByRole('menuitem', {name: 'Switch to dark theme'}).click();
   await expect(admin.locator('html')).toHaveClass(/dark-theme/);
@@ -870,10 +890,13 @@ test('approval before password setup rotates the emailed setup token', async ({b
   const admin = await adminContext.newPage();
   await adminLogin(admin);
   const queue = admin.getByRole('button', {name: /^Approvals/});
+  const row = admin.locator('tbody tr').filter({hasText: email});
+  await expect(admin.getByRole('table', {name: 'Accounts'})).toBeVisible();
+  await expect(row).toHaveCount(0);
+  await expect(admin.locator('tbody .status-2')).toHaveCount(0);
   await queue.click();
   await expect(queue).toHaveAttribute('aria-current', 'page');
-  await expect(admin.getByRole('heading', {name: 'Pending approvals'})).toBeVisible();
-  const row = admin.locator('tbody tr').filter({hasText: email});
+  await expect(admin.getByRole('table', {name: 'Pending approvals'})).toBeVisible();
   await expect(row).toContainText('Pending');
   await expect(admin.locator('tbody .status:not(.status-2)')).toHaveCount(0);
   for (const width of [2560, 1440, 1024, 390]) {
@@ -894,7 +917,7 @@ test('approval before password setup rotates the emailed setup token', async ({b
   const approval = admin.waitForResponse(response => response.url().includes('/api/admin/users/') && response.url().endsWith('/activate') && response.request().method() === 'POST');
   await row.getByRole('button', {name: 'Activate'}).click();
   expect((await approval).status()).toBe(204);
-  await expect(admin.getByRole('heading', {name: 'Pending approvals'})).toBeVisible();
+  await expect(admin.getByRole('table', {name: 'Pending approvals'})).toBeVisible();
   await expect(row).toHaveCount(0);
   await admin.getByRole('button', {name: 'Accounts'}).click();
   await expect(row).toContainText('Active');
@@ -1006,6 +1029,8 @@ test('invitation code activates and logs in an account, then cannot be reused', 
     for (const viewport of [{width: 1440, height: 900}, {width: 390, height: 844}]) {
       await admin.setViewportSize(viewport);
       await assertInvitationFieldContrastAndContainment(admin);
+      await expect(admin.getByRole('button', {name: 'Create invitation'})).toBeInViewport({ratio: 1});
+      await expect(admin.getByRole('heading', {name: 'Invitation codes'})).toBeInViewport({ratio: 1});
       const input = admin.locator('.invitation-form input');
       await input.focus();
       await admin.keyboard.press('Tab');

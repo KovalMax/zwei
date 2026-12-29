@@ -6,6 +6,7 @@ import {AccountActions} from '../account-actions.service';
 import {Profile} from '../../auth/profile.model';
 import {AppModule} from '../../app.module';
 import {AuthService} from '../../auth/auth.service';
+import {HostService} from '../../auth/host.service';
 import {Router} from '@angular/router';
 import {EMPTY, Subject} from 'rxjs';
 import {PushEnrollmentService} from '../../pwa/push-enrollment.service';
@@ -27,6 +28,15 @@ describe('HeaderComponent', () => {
     beforeEach(() => {
         fixture = TestBed.createComponent(HeaderComponent);
         component = fixture.componentInstance;
+    });
+
+    it.each([true, false])('uses host-specific toolbar branding (KYC: %s)', admin => {
+        vi.spyOn(TestBed.inject(HostService), 'isAdminHost').mockReturnValue(admin);
+        fixture.detectChanges();
+        const brand: HTMLAnchorElement = fixture.nativeElement.querySelector('.topbar .brand');
+        expect(brand.textContent?.trim()).toBe(admin ? 'Zwei administration' : 'zwei');
+        expect(brand.getAttribute('aria-label')).toBe(admin ? 'Zwei administration home' : 'zwei home');
+        expect(brand.querySelectorAll('img')).toHaveLength(1);
     });
 
     it.each(['/home#calls', '/profile?tab=Account', '/admin'])('keeps logout recovery and scopes the toolbar on %s', route => {

@@ -3,6 +3,7 @@
 .brand { display: inline-flex; align-items: center; gap: 10px; min-height: var(--zwei-target); font: 700 20px/1 var(--zwei-font); letter-spacing: -.04em; }
 .brand:focus-visible { outline: 2px solid var(--zwei-brand-edge); outline-offset: 2px; }
 .brand-mark { display: block; width: 30px; height: 30px; }
+.brand-name { white-space: normal; }
 .topbar-spacer { flex: 1; }
 .connection-pill { display: inline-flex; align-items: center; gap: 8px; color: #aeb8c9; font-size: 12px; }
 .status-dot { width: 7px; height: 7px; border-radius: 50%; background: #71d0a4; box-shadow: 0 0 0 4px rgba(113, 208, 164, .13); }

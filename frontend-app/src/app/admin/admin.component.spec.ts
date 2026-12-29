@@ -8,7 +8,7 @@ import { AdminComponent } from './admin.component';
 import {AdminModule} from './admin.module';
 
 describe('AdminComponent', () => {
-    let admins: Pick<MockedObject<AdminService>, 'resendActivationLink' | 'activateUser' | 'users' | 'invitations' | 'giphyMediaSource' | 'updateGiphyMediaSource'>;
+    let admins: Pick<MockedObject<AdminService>, 'resendActivationLink' | 'activateUser' | 'blockUser' | 'users' | 'invitations' | 'giphyMediaSource' | 'updateGiphyMediaSource'>;
     let changeDetector: Pick<MockedObject<ChangeDetectorRef>, 'markForCheck'>;
     let component: AdminComponent;
     const user: AdminUser = {
@@ -25,6 +25,7 @@ describe('AdminComponent', () => {
         admins = {
             resendActivationLink: vi.fn().mockName("AdminService.resendActivationLink"),
             activateUser: vi.fn().mockName('AdminService.activateUser'),
+            blockUser: vi.fn().mockReturnValue(of(void 0)),
             users: vi.fn().mockName("AdminService.users"),
             invitations: vi.fn().mockName("AdminService.invitations"),
             giphyMediaSource: vi.fn().mockName('AdminService.giphyMediaSource'),
@@ -36,6 +37,53 @@ describe('AdminComponent', () => {
         admins.users.mockReturnValue(of([]));
         admins.invitations.mockReturnValue(of([]));
         component = new AdminComponent(admins as unknown as AdminService, changeDetector as unknown as ChangeDetectorRef);
+    });
+
+    it('names the table for the selected view without duplicating toolbar branding', async () => {
+        await TestBed.configureTestingModule({
+            imports: [AdminModule],
+            providers: [{provide: AdminService, useValue: admins}],
+        }).compileComponents();
+        const fixture = TestBed.createComponent(AdminComponent);
+        fixture.detectChanges();
+        const card: HTMLElement = fixture.nativeElement.querySelector('.admin-card');
+        expect(card.querySelector('table')?.getAttribute('aria-label')).toBe('Accounts');
+        card.querySelector<HTMLButtonElement>('nav button')?.click();
+        fixture.detectChanges();
+        expect(card.querySelector('table')?.getAttribute('aria-label')).toBe('Pending approvals');
+        expect(card.textContent).not.toContain('Zwei administration');
+    });
+
+    it('keeps blocked accounts in Accounts and shows pending users only in Approvals', async () => {
+        const pending: AdminUser = {...user, id: '2', email: 'pending@example.test', kyc_status: 2};
+        const blocked: AdminUser = {...user, id: '3', email: 'blocked@example.test', kyc_status: 3};
+        admins.users.mockReturnValueOnce(of([pending, blocked, user]))
+            .mockReturnValue(of([pending, blocked, {...user, kyc_status: 3}]));
+        await TestBed.configureTestingModule({
+            imports: [AdminModule],
+            providers: [{provide: AdminService, useValue: admins}],
+        }).compileComponents();
+        const fixture = TestBed.createComponent(AdminComponent);
+        fixture.detectChanges();
+        const card: HTMLElement = fixture.nativeElement.querySelector('.admin-card');
+        const emails = () => Array.from(card.querySelectorAll('tbody tr td:first-child'), cell => cell.textContent.trim());
+        const select = (name: string) => {
+            Array.from(card.querySelectorAll<HTMLButtonElement>('nav button')).find(button => button.textContent.includes(name))?.click();
+            fixture.detectChanges();
+        };
+        expect(emails()).toEqual([blocked.email, user.email]);
+        select('Approvals');
+        expect(emails()).toEqual([pending.email]);
+        select('Accounts');
+        expect(emails()).toEqual([blocked.email, user.email]);
+        card.querySelector<HTMLButtonElement>('[aria-label="Block account"]:enabled')?.click();
+        fixture.detectChanges();
+        expect(admins.blockUser).toHaveBeenCalledWith(user.id);
+        expect(emails()).toEqual([blocked.email, user.email]);
+        expect(card.querySelectorAll('[aria-label="Block account"]:enabled')).toHaveLength(0);
+        expect(card.querySelectorAll('[aria-label="Activate account"]:enabled')).toHaveLength(2);
+        select('Approvals');
+        expect(emails()).toEqual([pending.email]);
     });
 
     it('resends an activation link and refreshes the account list', () => {

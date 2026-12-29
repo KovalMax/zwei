@@ -2,7 +2,6 @@
     <section class="admin-card">
         <div class="admin-heading">
             <div>
-                <span class="admin-brand"><img src="assets/zwei-app-icon.svg" alt="">Zwei administration</span>
                 <h1 id="admin-title">KYC review</h1>
                 <p>Approve new accounts, block access, and issue invitations.</p>
             </div>
@@ -26,12 +25,9 @@
         @if (accountsFailed) {
             <app-notice kind="error" message="Could not load accounts." actionLabel="Retry" (action)="reload()"></app-notice>
         } @else {
-        @let rows = activeView === 'approvals' ? pendingUsers : users;
-        <section aria-labelledby="accounts-title">
-            <h2 id="accounts-title">{{ activeView === 'approvals' ? 'Pending approvals' : 'Accounts' }}</h2>
-            <p class="table-scroll-hint" id="accounts-scroll-hint">Scroll horizontally to review account details. Email and row actions stay visible.</p>
+        @let rows = activeView === 'approvals' ? pendingUsers : nonPendingUsers;
             <div class="table-wrap" role="region" aria-label="Account list; scroll horizontally for details" tabindex="0">
-                <table aria-describedby="accounts-scroll-hint">
+                <table [attr.aria-label]="activeView === 'approvals' ? 'Pending approvals' : 'Accounts'">
                     <thead><tr><th>Email</th><th>Name</th><th>Status</th><th>Email verification</th><th>Actions</th></tr></thead>
                     <tbody>
                         <tr *ngFor="let user of rows">
@@ -48,18 +44,19 @@
                     </tbody>
                 </table>
             </div>
-        </section>
 
         }
         }
         <section *ngIf="!isLoading && activeView === 'invitations'" class="invitation-section" aria-labelledby="invitations-title">
+            <div class="invitation-controls">
             <h2 id="invitations-title">Invitation codes</h2>
             <form class="invitation-form" (ngSubmit)="createInvitation()">
                 <mat-form-field appearance="outline"><mat-label>Invite email</mat-label><input matInput type="email" [formControl]="invitationEmail" autocomplete="email"></mat-form-field>
                 <button mat-flat-button color="primary" type="submit" [disabled]="invitationEmail.invalid || isCreatingInvitation">Create invitation</button>
             </form>
             <p *ngIf="createdCode" class="created-code" role="status">New code: <code>{{ createdCode }}</code></p>
-            <div class="table-wrap">
+            </div>
+            <div class="table-wrap" role="region" aria-label="Invitation list" tabindex="0">
                 <table>
                     <thead><tr><th>Email</th><th>Expires</th><th>State</th><th></th></tr></thead>
                     <tbody>
