@@ -21,6 +21,24 @@ import (
 
 type testClient struct{}
 
+type unavailablePublisher struct{ onlinePresence }
+
+func (unavailablePublisher) PublishPresenceIfCurrent(context.Context, uuid.UUID, bool) (bool, error) {
+	return false, errors.New("private adapter details")
+}
+
+func TestPresencePublishFailureIsRedacted(t *testing.T) {
+	var buf bytes.Buffer
+	h := NewHubWithLogger(nil, nil, unavailablePublisher{}, nil, nil, nil, nil, slog.New(slog.NewJSONHandler(&buf, nil)))
+	h.publishPresenceChange(t.Context(), uuid.New(), true)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	h.publishPresenceChange(ctx, uuid.New(), true)
+	if strings.Count(buf.String(), `"stage":"publish"`) != 1 || strings.Contains(buf.String(), "private") {
+		t.Fatal("expected a single sanitized warning outside shutdown")
+	}
+}
+
 func (testClient) Identity() sharedauth.Identity { return sharedauth.Identity{} }
 func (testClient) SendJSON(any) bool             { return true }
 func (testClient) Close()                        {}

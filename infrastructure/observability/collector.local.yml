@@ -1,0 +1,49 @@
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        max_request_body_size: 65536
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 128
+    spike_limit_mib: 32
+  filter/realtime:
+    error_mode: propagate
+    logs:
+      log_record:
+        - 'not IsMatch(attributes["event.name"], "^group[.]call[.](start|discover|join|leave|end|disconnect|presenter[.](start|stop))$")'
+        - 'not IsMatch(attributes["support_ref"], "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")'
+        - 'attributes["event.name"] == "group.call.disconnect" and attributes["outcome"] != "participant_removed" and attributes["outcome"] != "room_ended"'
+        - 'attributes["event.name"] != "group.call.disconnect" and attributes["outcome"] != "accepted" and attributes["outcome"] != "rejected" and attributes["outcome"] != "failed"'
+  transform/realtime:
+    error_mode: propagate
+    log_statements:
+      - context: log
+        statements:
+          - 'set(body, attributes["event.name"])'
+          - 'keep_keys(attributes, ["event.name", "support_ref", "outcome"])'
+          - 'keep_keys(resource.attributes, [])'
+          - 'set(resource.attributes["service.name"], "zwei-realtime")'
+          - 'set(resource.attributes["deployment.environment.name"], "local")'
+          - 'keep_keys(instrumentation_scope.attributes, [])'
+          - 'set(instrumentation_scope.name, "zwei")'
+          - 'set(instrumentation_scope.version, "")'
+          - 'set(severity_text, "")'
+
+exporters:
+  file:
+    path: /var/lib/zwei-otel/realtime.jsonl
+    rotation:
+      max_megabytes: 5
+      max_backups: 3
+      max_days: 7
+
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, filter/realtime, transform/realtime]
+      exporters: [file]

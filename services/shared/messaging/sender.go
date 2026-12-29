@@ -187,25 +187,33 @@ func (s *Sender) Send(ctx context.Context, request SendRequest) (Message, bool, 
 		}
 		result.Mentions = append([]Mention(nil), request.Mentions...)
 	}
-	result.RecipientIDs, err = s.recipientIDs(ctx, tx, request.SenderID, request.ConversationID)
-	if err != nil {
-		return Message{}, false, ErrPersistence
-	}
-	if _, err = tx.Exec(ctx, `INSERT INTO message_delivery (message_id, device_id) SELECT $1, d.id FROM devices d JOIN conversation_members m ON m.user_id = d.user_id WHERE m.conversation_id = $2 AND m.active AND m.user_id <> $3 AND d.revoked_at IS NULL`, result.ID, request.ConversationID, request.SenderID); err != nil {
-		return Message{}, false, ErrPersistence
-	}
-	if _, err = tx.Exec(ctx, `INSERT INTO user_read_cursors (user_id, conversation_id, last_read_sequence, unread_count) SELECT m.user_id, $1, m.visible_from_sequence - 1, 1 FROM conversation_members m WHERE m.conversation_id = $1 AND m.active AND m.user_id <> $2 ON CONFLICT (user_id, conversation_id) DO UPDATE SET unread_count = user_read_cursors.unread_count + 1, updated_at = now()`, request.ConversationID, request.SenderID); err != nil {
-		return Message{}, false, ErrPersistence
-	}
+	// Membership is stable under the conversation lock. Send these statements
+	// in one round trip, in order, and check every result before committing.
+	var batch pgx.Batch
+	batch.Queue(recipientQuery, request.ConversationID, request.SenderID).Query(func(rows pgx.Rows) error {
+		recipients, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		result.RecipientIDs = recipients
+		return err
+	})
+	batch.Queue(`INSERT INTO message_delivery (message_id, device_id)
+		SELECT $1, d.id FROM devices d JOIN conversation_members m ON m.user_id = d.user_id
+		WHERE m.conversation_id = $2 AND m.active AND m.user_id <> $3 AND d.revoked_at IS NULL`,
+		result.ID, request.ConversationID, request.SenderID)
+	batch.Queue(`INSERT INTO user_read_cursors (user_id, conversation_id, last_read_sequence, unread_count)
+		SELECT m.user_id, $1, m.visible_from_sequence - 1, 1 FROM conversation_members m
+		WHERE m.conversation_id = $1 AND m.active AND m.user_id <> $2
+		ON CONFLICT (user_id, conversation_id) DO UPDATE
+		SET unread_count = user_read_cursors.unread_count + 1, updated_at = now()`, request.ConversationID, request.SenderID)
 	// Push intents carry only opaque IDs. Their 24-hour window is also capped by
 	// the message's retention expiry; creation is atomic with message delivery.
-	if _, err = tx.Exec(ctx, `INSERT INTO message_push_outbox
+	batch.Queue(`INSERT INTO message_push_outbox
 		(message_id, conversation_id, sender_id, recipient_id, expires_at)
 		SELECT $1, $2, $3, member.user_id,
 			LEAST(COALESCE($4::timestamptz, now() + interval '24 hours'), now() + interval '24 hours')
 		FROM conversation_members member
 		WHERE member.conversation_id = $2 AND member.active AND member.user_id <> $3
-		ON CONFLICT (message_id, recipient_id, event_type) DO NOTHING`, result.ID, request.ConversationID, request.SenderID, expires); err != nil {
+		ON CONFLICT (message_id, recipient_id, event_type) DO NOTHING`, result.ID, request.ConversationID, request.SenderID, expires)
+	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 		return Message{}, false, ErrPersistence
 	}
 	if err = tx.Commit(ctx); err != nil {
@@ -239,19 +247,12 @@ func AllocateMessageSequence(ctx context.Context, tx pgx.Tx, conversationID uuid
 	return sequence, activityAt, err
 }
 
+const recipientQuery = `SELECT user_id FROM conversation_members WHERE conversation_id = $1 AND active AND user_id <> $2`
+
 func (s *Sender) recipientIDs(ctx context.Context, tx pgx.Tx, senderID, conversationID uuid.UUID) ([]uuid.UUID, error) {
-	rows, err := tx.Query(ctx, `SELECT user_id FROM conversation_members WHERE conversation_id = $1 AND active AND user_id <> $2`, conversationID, senderID)
+	rows, err := tx.Query(ctx, recipientQuery, conversationID, senderID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var recipients []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		recipients = append(recipients, id)
-	}
-	return recipients, rows.Err()
+	return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 }

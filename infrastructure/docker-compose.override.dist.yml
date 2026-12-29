@@ -10,6 +10,7 @@ services:
   auth:
     volumes:
       - ../services:/app/services
+      - ../migrations:/app/migrations:ro
 
   chat:
     volumes:

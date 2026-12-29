@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
+	"github.com/KovalMax/zwei/services/internal/runtime"
 	"github.com/KovalMax/zwei/services/realtime/internal/application"
 	sharedauth "github.com/KovalMax/zwei/services/shared/auth"
 )
@@ -99,10 +100,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if hasBudget {
 			releaseCtx, cancel := context.WithTimeout(context.Background(), closeTimeout)
 			defer cancel()
-			_ = budget.ReleaseConnection(releaseCtx, identity.UserID, connectionID)
+			if err := budget.ReleaseConnection(releaseCtx, identity.UserID, connectionID); err != nil {
+				slog.Error("websocket upgrade lease release failed")
+			}
 		}
 		return
 	}
+	runtime.WebSocketUpgraded(w)
 	ctx, cancel := context.WithCancel(h.context)
 	client := &client{socket: socket, identity: identity, hub: h.hub, send: make(chan []byte, 16), sendAvailable: make(chan struct{}, 1), commands: make(chan []byte, commandBufferSize), rejections: make(chan []byte, commandBufferSize), ready: make(chan struct{}), closeRequest: make(chan struct{}, 1), done: make(chan struct{}), cancel: cancel, budget: budget, connectionID: connectionID, protocol: application.ProtocolVersion, sessions: h.sessions, sessionCheckInterval: h.sessionCheckInterval}
 	if hasBudget {
@@ -155,6 +159,9 @@ func (h *Handler) authenticate(ctx context.Context, ticket string) (sharedauth.I
 	}
 	consumed, err := h.tickets.ConsumeWebSocketTicket(ctx, ticket)
 	if err != nil || !consumed {
+		if err != nil {
+			slog.ErrorContext(ctx, "websocket ticket consumption failed")
+		}
 		return sharedauth.Identity{}, errors.New("invalid websocket ticket")
 	}
 	return identity, nil
@@ -235,7 +242,9 @@ func (c *client) Close() {
 		c.commandMu.Unlock()
 		if c.budget != nil {
 			budgetCtx, cancelBudget := context.WithTimeout(context.Background(), closeTimeout)
-			_ = c.budget.ReleaseConnection(budgetCtx, c.identity.UserID, c.connectionID)
+			if err := c.budget.ReleaseConnection(budgetCtx, c.identity.UserID, c.connectionID); err != nil {
+				slog.Error("websocket lease release failed")
+			}
 			cancelBudget()
 		}
 		_ = c.socket.Close()
@@ -438,6 +447,7 @@ func (c *client) requestCloseWithStatusLocked(code int, reason string) {
 func (c *client) marshalEvent(value any) ([]byte, bool) {
 	payload, err := json.Marshal(value)
 	if err != nil {
+		slog.Error("websocket event encoding failed")
 		return nil, false
 	}
 	if c.protocol != application.ProtocolVersion {
@@ -464,6 +474,9 @@ func (c *client) readPump(ctx context.Context) {
 	for {
 		messageType, payload, err := c.socket.ReadMessage()
 		if err != nil {
+			if ctx.Err() == nil && !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+				slog.WarnContext(ctx, "websocket read failed")
+			}
 			return
 		}
 		if messageType != websocket.TextMessage {
@@ -599,6 +612,7 @@ func (c *client) commandPump(ctx context.Context) {
 					rejectionType = "call.rejected"
 				}
 			}
+			slog.WarnContext(ctx, "websocket command rejected", "category", rejectionType)
 			errorMessage := err.Error()
 			if rejectionType == "call.rejected" {
 				errorMessage = publicRejectionMessage(err)
@@ -666,6 +680,7 @@ func (c *client) writePump(ctx context.Context) {
 				err := c.writeAvailabilitySnapshot(job.peers, job.online, job.states)
 				job.done <- err == nil
 				if err != nil {
+					slog.WarnContext(ctx, "websocket snapshot write failed")
 					return
 				}
 				continue
@@ -679,6 +694,7 @@ func (c *client) writePump(ctx context.Context) {
 			default:
 			}
 			if err != nil {
+				slog.WarnContext(ctx, "websocket message write failed")
 				return
 			}
 		case payload := <-c.rejections:
@@ -688,6 +704,7 @@ func (c *client) writePump(ctx context.Context) {
 			c.queuedRejectionBytes -= cap(payload)
 			c.sendMu.Unlock()
 			if err != nil {
+				slog.WarnContext(ctx, "websocket rejection write failed")
 				return
 			}
 		case <-c.closeRequest:
@@ -714,9 +731,15 @@ func (c *client) writePump(ctx context.Context) {
 			}
 			cancel()
 			if validationErr != nil {
+				if errors.Is(validationErr, sharedauth.ErrSessionUnavailable) {
+					slog.ErrorContext(ctx, "websocket session check unavailable")
+				} else {
+					slog.WarnContext(ctx, "websocket session invalid")
+				}
 				return
 			}
 			if c.socket.WriteControl(websocket.PingMessage, nil, time.Now().Add(writeTimeout)) != nil {
+				slog.WarnContext(ctx, "websocket ping failed")
 				return
 			}
 		case <-ctx.Done():

@@ -20,6 +20,10 @@ RUN test -n "$SERVICE" && go build -trimpath -ldflags="-s -w" -o /usr/bin/servic
 
 FROM base AS dev
 
+# Go's race detector needs a native C toolchain.
+RUN apk add --no-cache gcc musl-dev
+ENV CGO_ENABLED=1
+
 CMD ["/usr/bin/service"]
 
 FROM gcr.io/distroless/base-debian13:nonroot AS prod

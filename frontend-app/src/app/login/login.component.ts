@@ -12,7 +12,7 @@ import {ControlsOf} from '../shared/model/controlOf';
 import {getDeviceID, Login} from './login';
 import {HostService} from '../auth/host.service';
 import {AUTH_LOCK_RECOVERY, AuthCookieLockUnavailableError} from '../auth/auth-cookie-lock.service';
-import {browserSessionErrorMessage} from '../auth/browser-session-error';
+import {browserCookieCapacityMessage, browserSessionErrorMessage} from '../auth/browser-session-error';
 
 @Component({
     standalone: false,
@@ -337,7 +337,7 @@ export class LoginComponent implements OnInit, OnDestroy {
         if (error instanceof AuthCookieLockUnavailableError) return error.message;
         if (error instanceof BrowserAuthMaintenanceError) return error.message;
         if (error instanceof BrowserCookieLedgerError && error.kind === 'capacity') {
-            return 'We couldn’t sign you in on this device. Try again, or use another browser.';
+            return browserCookieCapacityMessage;
         }
         if (typeof error === 'string') {
             return error;
@@ -358,6 +358,9 @@ export class LoginComponent implements OnInit, OnDestroy {
     private codeErrorMessage(error: unknown, operation: 'request' | 'verify'): string {
         if (error instanceof AuthCookieLockUnavailableError) return error.message;
         if (error instanceof BrowserAuthMaintenanceError) return error.message;
+        if (error instanceof BrowserCookieLedgerError && error.kind === 'capacity') {
+            return browserCookieCapacityMessage;
+        }
         if (error instanceof HttpErrorResponse) {
             const protocolMessage = browserSessionErrorMessage(error.status, error.error);
             if (protocolMessage) return protocolMessage;

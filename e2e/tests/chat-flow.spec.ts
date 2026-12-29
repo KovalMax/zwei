@@ -7717,6 +7717,51 @@ test('measures visible Home rail and composer text contrast in light and dark th
   }
 });
 
+test('HTTP send reaches the live recipient once across an idempotent retry', async ({browser}) => {
+  const sender = await browser.newContext();
+  const recipient = await browser.newContext();
+  try {
+    const author = await sender.newPage();
+    const peer = await recipient.newPage();
+    const email = uniqueEmail('http-author');
+    const contact = uniqueEmail('http-peer');
+    const clientId = crypto.randomUUID();
+    const barrierId = crypto.randomUUID();
+    const received: string[] = [];
+    peer.on('websocket', socket => socket.on('framereceived', ({payload}) => {
+      if (typeof payload !== 'string' || !payload.includes('message.created')) return;
+      const event = JSON.parse(payload);
+      if (event.type === 'message.created' && [clientId, barrierId].includes(event.payload.client_message_id)) {
+        received.push(event.payload.id);
+      }
+    }));
+    await register(author, email, 'HttpAuthor');
+    await register(peer, contact, 'HttpPeer');
+    await Promise.all([waitForLiveConnection(author), waitForLiveConnection(peer)]);
+    const token = await authenticatedToken(sender, email, 'http-fanout');
+    const headers = {Authorization: `${token.token_type} ${token.access_token}`};
+    const other = await userID(sender, token, contact);
+    const created = await sender.request.post(`${chatBase}/api/chat/conversations`, {headers, data: {other_user_id: other}});
+    expect(created.status()).toBe(201);
+    const conversation = await created.json() as {id: string};
+    const post = async (client_message_id: string, status: number): Promise<string> => {
+      const response = await sender.request.post(`${chatBase}/api/chat/v2/conversations/${conversation.id}/messages`, {
+        headers, data: {client_message_id, body: 'HTTP live delivery', content_type: 'text'},
+      });
+      expect(response.status()).toBe(status);
+      return (await response.json() as {id: string}).id;
+    };
+    const first = await post(clientId, 201);
+    await expect.poll(() => received.slice()).toEqual([first]);
+    expect(await post(clientId, 200)).toBe(first);
+    // Observe a later publication on the same connection before counting deliveries.
+    const next = await post(barrierId, 201);
+    await expect.poll(() => received.slice()).toEqual([first, next]);
+  } finally {
+    await Promise.allSettled([sender.close(), recipient.close()]);
+  }
+});
+
 test('group HTTP surface enforces ownership and membership visibility', async ({ browser }) => {
   const ownerEmail = uniqueEmail('group-owner');
   const memberEmail = uniqueEmail('group-member');

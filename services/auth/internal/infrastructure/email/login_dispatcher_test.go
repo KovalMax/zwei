@@ -1,7 +1,11 @@
 package email
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,6 +16,43 @@ import (
 type blockingLoginSender struct{ started chan struct{} }
 
 type quickLoginSender struct{ sent chan struct{} }
+
+type failedLoginSender struct{}
+
+func (failedLoginSender) SendLoginCode(context.Context, string, string) error {
+	return errors.New("private SMTP detail")
+}
+
+func TestLoginWorkerLogsFailuresWithoutPrivateData(t *testing.T) {
+	var buf bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	defer slog.SetDefault(previous)
+	synctest.Test(t, func(t *testing.T) {
+		d, err := newLoginDispatcher(failedLoginSender{}, 1, 3, time.Millisecond)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close(t.Context())
+		for _, prepare := range []func(context.Context) (bool, error){
+			func(context.Context) (bool, error) { return false, errors.New("private storage detail") },
+			func(context.Context) (bool, error) { return true, nil },
+			func(context.Context) (bool, error) { return false, nil },
+		} {
+			r, ok := d.Reserve()
+			if !ok || !r.Submit("private@example.test", "12345678", prepare) {
+				t.Fatal("job rejected")
+			}
+			time.Sleep(2 * time.Millisecond)
+			synctest.Wait()
+		}
+	})
+	logs := buf.String()
+	if strings.Count(logs, "\n") != 2 || !strings.Contains(logs, "preparation failed") ||
+		!strings.Contains(logs, "delivery failed") || strings.Contains(logs, "private") || strings.Contains(logs, "12345678") {
+		t.Fatal("missing or unsafe login worker diagnostics")
+	}
+}
 
 func TestLoginDispatcherDropsAgedRealAndDecoyJobs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

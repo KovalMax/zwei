@@ -313,6 +313,12 @@ func TestBrowserV3LedgerLifecycle(t *testing.T) {
 	}
 
 	proofCookie := proof.Name + "=" + refreshToken
+	call("retire/recover", scopedBody, 401, proofCookie)
+	call("retire/recover", scopedBody, 409, scopeCookie, proofCookie)
+	call("retire/recover", scopedBody, 409, scopeCookie, proofCookie, browserV3ConfirmedPrefix+uuid.NewString()+"=invalid")
+	if store.prepared || store.retired {
+		t.Fatal("unobserved or ambiguous cookie was changed")
+	}
 	call("observe", proofBody, 409, scopeCookie)
 	call("observe", proofBody, 409, scopeCookie, proof.Name+"="+browserV3Encoding.EncodeToString(receipt[:]))
 	call("observe", proofBody, 200, scopeCookie, proofCookie)
@@ -345,6 +351,14 @@ func TestBrowserV3LedgerLifecycle(t *testing.T) {
 		}
 	}
 	receiptCookie := cookies[1].Name + "=" + cookies[1].Value
+	store.prepared = false
+	response = call("retire/recover", scopedBody, 204, scopeCookie, proofCookie)
+	recovered := response.Result().Cookies()
+	if !store.prepared || store.retired || len(recovered) != 2 || recovered[0].Name != proof.Name ||
+		recovered[0].MaxAge != -1 || recovered[1].Name != cookies[1].Name || response.Body.Len() != 0 {
+		t.Fatal("recovery must use exact deletion and wait for an independent cookie echo")
+	}
+	call("retire/recover", scopedBody, 409, scopeCookie, receiptCookie, proofCookie)
 	call("retire/confirm", proofBody, 409, scopeCookie)
 	call("retire/confirm", proofBody, 409, scopeCookie, receiptCookie, proof.Name+"=malformed")
 	call("retire/confirm", proofBody, 400, scopeCookie, receiptCookie, "not-a-pair")
@@ -353,6 +367,11 @@ func TestBrowserV3LedgerLifecycle(t *testing.T) {
 	if store.retired {
 		t.Fatal("unconfirmed or incomplete retirement refunded a debit")
 	}
+	response = call("retire/recover", scopedBody, 204, scopeCookie, receiptCookie, "theme=dark")
+	if !store.retired || len(response.Result().Cookies()) != 1 || response.Result().Cookies()[0].Name != cookies[1].Name {
+		t.Fatal("recovery did not acknowledge the exact echoed receipt")
+	}
+	store.retired = false
 	response = call("retire/confirm", proofBody, 204, scopeCookie, receiptCookie, "theme=dark")
 	if !store.retired || len(response.Result().Cookies()) != 1 || response.Result().Cookies()[0].Name != cookies[1].Name ||
 		response.Result().Cookies()[0].MaxAge != -1 {
