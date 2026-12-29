@@ -1,5 +1,6 @@
 import {audioDevices, AudioOutputSink, hasAudioOutputSink} from './audio-devices';
-import {Injectable, OnDestroy} from '@angular/core';
+import {Injectable, OnDestroy, Optional} from '@angular/core';
+import {ClientDiagnosticsService} from '../shared/client-diagnostics.service';
 import {preferredCapture, readPreference} from '../shared/browser-preferences';
 import {BehaviorSubject, Subscription} from 'rxjs';
 import {DataProviderService, GroupCallActiveSyncPayload, GroupCallDiscoveredSocketEvent, GroupCallParticipant, GroupCallRoomEventPayload, GroupCallRoomPayload, GroupCallRoomSocketEvent, GroupCallSignal, GroupCallSignalSocketEvent, GroupCallSyncedSocketEvent, ICEServer, isGroupRoomEventPayload, MessageSocketEvent} from './data-provider.service';
@@ -224,7 +225,7 @@ export class GroupCallFacade implements OnDestroy {
     private readonly pendingMicrophones = new Set<MediaStream>();
     public readonly state$ = this.stateSubject.asObservable();
 
-    public constructor(private readonly dataProvider: DataProviderService) {
+    public constructor(private readonly dataProvider: DataProviderService, @Optional() private readonly diagnostics?: ClientDiagnosticsService) {
         this.subscription = this.dataProvider.getObservable().subscribe(event => this.handleEvent(event));
         this.subscription.add(this.dataProvider.readyChanges.subscribe(ready => {
             if (!ready && this.pendingControlReconciliation) {
@@ -590,8 +591,11 @@ export class GroupCallFacade implements OnDestroy {
             }, {once: true});
             if (!await this.claimPresentation(attempt)) throw new Error('Presenter ownership was not confirmed.');
             await this.enqueuePresentationOperation(() => this.attachPresentation(capture));
-        } catch {
+        } catch (error) {
             if (this.ownsPresentationAttempt(attempt) && !attempt.revoked) {
+                if (!(error instanceof DOMException && (error.name === 'AbortError' || error.name === 'NotAllowedError'))) {
+                    this.diagnostics?.beginAttempt()('group_call', 'screen_share_failed', 0, undefined, room.support_ref);
+                }
                 await this.finishPresentation(attempt, attempt.capture?.videoEnded ? 'The selected screen ended before sharing started.' : 'Presentation was not started.');
             }
         }
@@ -2469,6 +2473,10 @@ export class GroupCallFacade implements OnDestroy {
             else if ((statusLabel === credentialsWarning || statusLabel === peerRestartWarning || statusLabel === iceFailure || statusLabel === iceUncertainWarning) && state.room) statusLabel = this.participantStatus(state.room);
         }
         const errorLabel = this.failedPeers.size ? iceFailure : this.uncertainPeers.size ? iceUncertainWarning : state.errorLabel === iceFailure || state.errorLabel === iceUncertainWarning ? undefined : state.errorLabel;
+        const outcome = state.cameraError && state.cameraError !== this.state.cameraError ? 'camera_failed'
+            : state.audioPlaybackBlocked && !this.state.audioPlaybackBlocked ? 'playback_blocked'
+            : errorLabel && errorLabel !== this.state.errorLabel ? 'call_failed' : undefined;
+        if (outcome) this.diagnostics?.beginAttempt()('group_call', outcome, 0, undefined, state.supportRef);
         this.stateSubject.next(Object.freeze({...state, statusLabel, errorLabel, peers: [...state.peers]}));
         if (this.videoGeneration === this.generation && this.state.phase === 'active' && this.state.localStream) {
             this.videoGeneration = undefined;

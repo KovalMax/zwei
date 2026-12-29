@@ -1,5 +1,6 @@
 import {HttpClient} from '@angular/common/http';
-import {Inject, Injectable, InjectionToken} from '@angular/core';
+import {Inject, Injectable, InjectionToken, Optional} from '@angular/core';
+import {ClientDiagnosticsService} from '../shared/client-diagnostics.service';
 import {webSocket, WebSocketSubject, WebSocketSubjectConfig} from 'rxjs/webSocket';
 import {backends} from '../../environments/environment';
 import {BehaviorSubject, Observable, Subject, Subscription} from 'rxjs';
@@ -552,7 +553,8 @@ export class DataProviderService {
     private recoveryRequestID?: string;
     private presenceSnapshotReceived = false;
 
-    public constructor(private http: HttpClient, @Inject(WEBSOCKET_FACTORY) private readonly socketFactory: WebSocketFactory, @Inject(RECONNECT_RANDOM) private readonly reconnectRandom: () => number = Math.random) {}
+    public constructor(private http: HttpClient, @Inject(WEBSOCKET_FACTORY) private readonly socketFactory: WebSocketFactory, @Inject(RECONNECT_RANDOM) private readonly reconnectRandom: () => number = Math.random,
+                       @Optional() private readonly diagnostics?: ClientDiagnosticsService) {}
 
     public getObservable(): Observable<MessageSocketEvent> {
         if (!this.started) {
@@ -717,6 +719,7 @@ export class DataProviderService {
 
     private scheduleReconnect(): void {
         if (this.closed || this.reconnectTimer !== undefined) return;
+        if (this.reconnectAttempt === 2) this.diagnostics?.beginAttempt()('realtime', 'reconnect_stalled');
         this.connectionGeneration += 1;
         this.ticketSubscription?.unsubscribe();
         this.ticketSubscription = undefined;

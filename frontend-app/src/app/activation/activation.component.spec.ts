@@ -8,17 +8,23 @@ import {BrowserCookieLedgerError} from '../auth/browser-cookie-ledger.model';
 import {PasswordSetupOutcome} from '../auth/auth.service';
 import {AuthCookieLockUnavailableError} from '../auth/auth-cookie-lock.service';
 import {HttpErrorResponse} from '@angular/common/http';
+import {ClientDiagnosticsService} from '../shared/client-diagnostics.service';
 
 describe('ActivationComponent', () => {
     let fixture: ComponentFixture<ActivationComponent>;
     let component: ActivationComponent;
+    const report = vi.fn();
     const token = 'A'.repeat(43);
 
     beforeEach(async () => {
+        report.mockClear();
         localStorage.removeItem('zwei.auth.v3.session:https://auth.localhost');
         await TestBed.configureTestingModule({
             imports: [AppModule],
-            providers: [{provide: ActivatedRoute, useValue: {snapshot: {queryParamMap: {get: () => null}}}}],
+            providers: [
+                {provide: ActivatedRoute, useValue: {snapshot: {queryParamMap: {get: () => null}}}},
+                {provide: ClientDiagnosticsService, useValue: {beginAttempt: () => report}},
+            ],
         }).compileComponents();
         history.replaceState(null, '', `/activate#setup=${token}`);
         fixture = TestBed.createComponent(ActivationComponent);
@@ -26,6 +32,14 @@ describe('ActivationComponent', () => {
     });
 
     afterEach(() => { localStorage.removeItem('zwei.auth.v3.session:https://auth.localhost'); history.replaceState(null, '', '/'); });
+
+    it('explains how to recover if the password page is refreshed without its link', () => {
+        history.replaceState(null, '', '/activate');
+        fixture.detectChanges();
+        expect(fixture.nativeElement.textContent).toContain('The link is missing from this page');
+        expect(fixture.nativeElement.textContent).not.toContain('invalid or expired');
+        expect(report.mock.calls).toEqual([['unknown', 'link_missing']]);
+    });
 
     it('keeps the reset link usable after correcting a multibyte password', () => {
         history.replaceState(null, '', `/activate#reset=${token}`);
@@ -62,6 +76,11 @@ describe('ActivationComponent', () => {
         expect(component.setupToken).toBeNull();
         expect(navigate).not.toHaveBeenCalled();
         expect(component.title).toBe('Password changed');
+        expect(report.mock.calls).toEqual([
+            ['password_reset', 'form_ready'],
+            ['password_reset', 'submit_started'],
+            ['password_reset', 'submit_succeeded'],
+        ]);
     });
 
     it('submits the fragment token and accepts the returned session before navigating home', () => {

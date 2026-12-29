@@ -19,6 +19,11 @@ http:
         average: 30
         period: 1m
         burst: 100
+    zwei-client-diagnostics-rate-limit:
+      rateLimit:
+        average: 20
+        period: 1m
+        burst: 10
     zwei-cookie-bootstrap-rate-limit:
       rateLimit:
         # Uses Traefik's transport peer IP, not untrusted forwarded headers.
@@ -66,6 +71,13 @@ http:
       tls:
         certResolver: letsencrypt
       middlewares: [zwei-chat-camera-headers, zwei-security-headers]
+    zwei-client-diagnostics:
+      rule: Host(`chat.false.tel`) && Path(`/api/auth/client-diagnostics`)
+      entryPoints: [websecure]
+      service: zwei-auth
+      tls:
+        certResolver: letsencrypt
+      middlewares: [zwei-security-headers, zwei-client-diagnostics-rate-limit]
     zwei-admin-frontend:
       rule: Host(`kyc.chat.false.tel`)
       entryPoints: [websecure]

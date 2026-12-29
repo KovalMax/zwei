@@ -18,13 +18,14 @@ import (
 )
 
 type Handler struct {
-	auth           *application.Service
-	admins         *application.AdminService
-	sessions       *sharedauth.SessionValidator
-	adminIPs       *IPAllowlist
-	allowedOrigins map[string]struct{}
-	vapidPublicKey string
-	giphyAPIKey    string
+	diagnosticsBudget clientDiagnosticsBudget
+	auth              *application.Service
+	admins            *application.AdminService
+	sessions          *sharedauth.SessionValidator
+	adminIPs          *IPAllowlist
+	allowedOrigins    map[string]struct{}
+	vapidPublicKey    string
+	giphyAPIKey       string
 }
 
 func NewHandler(auth *application.Service, admins *application.AdminService, sessions *sharedauth.SessionValidator, adminIPs *IPAllowlist, allowedOrigins map[string]struct{}, vapidPublicKey string, giphyAPIKey ...string) *Handler {
@@ -44,6 +45,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/auth/ws-ticket", h.websocketTicket)
 	mux.HandleFunc("POST /api/auth/activate", h.activate)
 	mux.HandleFunc("POST /api/auth/activate/reset", h.resetPassword)
+	mux.HandleFunc("POST /api/auth/client-diagnostics", h.clientDiagnostics)
 	mux.HandleFunc("PUT /api/admin/users/{id}/email", h.manageAccess)
 	mux.HandleFunc("POST /api/admin/users/{id}/reset", h.manageAccess)
 	mux.HandleFunc("GET /api/auth/me", h.me)

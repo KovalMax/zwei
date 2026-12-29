@@ -50,7 +50,7 @@ func (h *browserV3Cookies) requestV3OTP(w http.ResponseWriter, r *http.Request, 
 			}
 		}
 		if err != nil || len(challenge) != 32 || proof != expected {
-			w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
+			w.Header().Set("Access-Control-Expose-Headers", "Retry-After, X-Request-ID")
 			writeOTPFailure(w, err)
 			return nil
 		}
@@ -95,7 +95,7 @@ func (h *browserV3Cookies) otpOperation() browserV3Operation {
 				case errors.Is(err, application.ErrLoginOTPSourceLimited), errors.Is(err, application.ErrLoginOTPCooldown),
 					errors.Is(err, application.ErrLoginOTPWrongCode), errors.Is(err, application.ErrLoginOTPInvalid),
 					errors.Is(err, application.ErrLoginOTPBudgetExceeded), errors.Is(err, application.ErrRefreshToken):
-					w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
+					w.Header().Set("Access-Control-Expose-Headers", "Retry-After, X-Request-ID")
 					writeOTPFailure(w, err)
 					return nil
 				case err != nil:
@@ -139,7 +139,7 @@ func (h *browserV3Cookies) otpRecoveryOperation(restart bool) browserV3Operation
 				if errors.Is(err, application.ErrBrowserCookieScope) || errors.Is(err, application.ErrBrowserV3Inactive) {
 					return err
 				}
-				w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
+				w.Header().Set("Access-Control-Expose-Headers", "Retry-After, X-Request-ID")
 				if restart && errors.Is(err, application.ErrLoginOTPNotExpired) && retry >= 1 && retry <= 660 {
 					w.Header().Set("Retry-After", strconv.Itoa(retry))
 					runtime.WriteJSON(w, http.StatusConflict, map[string]string{"error": "login code still active", "reason": "challenge_not_expired"})

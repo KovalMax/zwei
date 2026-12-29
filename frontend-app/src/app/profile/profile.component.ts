@@ -8,6 +8,8 @@ import {SharedModule} from '../shared/shared.module';
 import {AuthService} from '../auth/auth.service';
 import {Profile} from '../auth/profile.model';
 import {HostService} from '../auth/host.service';
+import {ClientDiagnosticsService} from '../shared/client-diagnostics.service';
+import {HttpErrorResponse} from '@angular/common/http';
 import {AlertMode, BrowserNotificationService} from '../notifications/notification.service';
 import {firstValueFrom, Subscription, timer} from 'rxjs';
 import {PushEnrollmentService} from '../pwa/push-enrollment.service';
@@ -64,7 +66,8 @@ export class ProfileComponent implements OnInit, OnDestroy {
                 @Optional() @Inject(PushEnrollmentService) public readonly push?: PushEnrollmentService,
                 @Inject(AccountActions) protected readonly actions?: AccountActions,
                 @Optional() @Inject(Router) private readonly router?: Router,
-                @Optional() @Inject(PwaService) protected readonly pwa?: PwaService) {
+                @Optional() @Inject(PwaService) protected readonly pwa?: PwaService,
+                @Optional() private readonly diagnostics?: ClientDiagnosticsService) {
         this.backRoute = host.isAdminHost() ? '/admin' : '/home';
         this.backLabel = host.isAdminHost() ? 'Back to KYC admin' : 'Back to chats';
     }
@@ -85,10 +88,15 @@ export class ProfileComponent implements OnInit, OnDestroy {
         this.pushError = '';
         this.pushSuccess = false;
         this.changeDetector.markForCheck();
+        const report = this.diagnostics?.beginAttempt();
         try {
             await this.push.enrollFromUserGesture();
             this.pushSuccess = true;
         } catch (error) {
+            if (!(error instanceof HttpErrorResponse) &&
+                !(error instanceof Error && ['denied', 'permission-required', 'unsupported', 'push-operation-cancelled'].includes(error.message))) {
+                report?.('push', 'push_enrollment_failed');
+            }
             this.pushError = error instanceof Error && error.message === 'denied'
                 ? 'Notifications are blocked. Allow them in this browser’s site settings, then try again.'
                 : error instanceof Error && error.message === 'push-service-timeout'

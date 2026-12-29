@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 type accessWriter struct {
@@ -51,6 +53,8 @@ func WebSocketUpgraded(w http.ResponseWriter) {
 
 func withAccessLog(logger *slog.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestID := uuid.NewString()
+		w.Header().Set("X-Request-ID", requestID)
 		a := &accessWriter{ResponseWriter: w, start: time.Now()}
 		defer func() {
 			p := recover()
@@ -84,7 +88,7 @@ func withAccessLog(logger *slog.Logger, next http.Handler) http.Handler {
 				method = "OTHER"
 			}
 			logger.Log(r.Context(), level, "http request", "method", method, "route", route, "status", a.status,
-				"duration_ms", float64(a.elapsed)/float64(time.Millisecond), "failure", a.failure)
+				"duration_ms", float64(a.elapsed)/float64(time.Millisecond), "failure", a.failure, "request_id", requestID)
 			if p != nil {
 				panic(http.ErrAbortHandler)
 			}

@@ -125,12 +125,12 @@ func TestWithCORSRejectsUnknownPreflightOrigin(t *testing.T) {
 	}
 }
 
-func TestWithCORSExposesOnlyRetryAfterToAllowedOrigins(t *testing.T) {
+func TestWithCORSExposesRetryAfterAndRequestIDToAllowedOrigins(t *testing.T) {
 	handler := WithCORS(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Retry-After", "3599")
 		w.WriteHeader(http.StatusTooManyRequests)
 	}), map[string]struct{}{"https://chat.localhost": {}})
-	for _, tc := range []struct{ origin, exposed string }{{"https://chat.localhost", "Retry-After"}, {"https://untrusted.example", ""}, {"", ""}} {
+	for _, tc := range []struct{ origin, exposed string }{{"https://chat.localhost", "Retry-After, X-Request-ID"}, {"https://untrusted.example", ""}, {"", ""}} {
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
 		req.Header.Set("Origin", tc.origin)
 		res := httptest.NewRecorder()

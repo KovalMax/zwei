@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { DOCUMENT } from '@angular/common';
 import { SwUpdate } from '@angular/service-worker';
+import {ClientDiagnosticsService} from '../shared/client-diagnostics.service';
 import { Subject } from 'rxjs';
 
 import { PwaService } from './pwa.service';
@@ -27,19 +28,41 @@ async function settleBadgeOperations(): Promise<void> {
 
 describe('PwaService', () => {
     const versionUpdates = new Subject<any>();
+    const report = vi.fn();
+    const unrecoverable = new Subject<{reason: string}>();
     const updates = {
         isEnabled: false,
         versionUpdates,
+        unrecoverable,
         checkForUpdate: vi.fn().mockName('checkForUpdate').mockResolvedValue(false),
         activateUpdate: vi.fn().mockName('activateUpdate').mockResolvedValue(true),
     };
 
     beforeEach(() => {
-        TestBed.configureTestingModule({ providers: [{ provide: SwUpdate, useValue: updates }] });
+        report.mockClear();
+        TestBed.configureTestingModule({ providers: [
+            {provide: SwUpdate, useValue: updates},
+            {provide: ClientDiagnosticsService, useValue: {beginAttempt: () => report}},
+        ] });
         sessionStorage.clear();
         updates.isEnabled = false;
         updates.checkForUpdate.mockReset().mockResolvedValue(false);
         updates.activateUpdate.mockClear();
+    });
+
+    it('reports update failures without sending worker error details', async () => {
+        updates.isEnabled = true;
+        updates.checkForUpdate.mockRejectedValueOnce(new Error('private request details'));
+        const service = TestBed.inject(PwaService);
+        versionUpdates.next({type: 'VERSION_INSTALLATION_FAILED', error: 'private URL'});
+        unrecoverable.next({reason: 'private worker error'});
+        await settleBadgeOperations();
+        expect(report.mock.calls).toEqual([
+            ['worker_update', 'update_install_failed'],
+            ['worker_update', 'worker_unrecoverable'],
+            ['worker_update', 'update_check_failed'],
+        ]);
+        service.ngOnDestroy();
     });
 
     it('discovers updates on startup and return to the page without activating them', async () => {
