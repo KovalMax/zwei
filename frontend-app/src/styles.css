@@ -396,6 +396,21 @@ app-root { display: block; height: 100dvh; overflow: hidden; }
     max-width: min(80vw, 18rem);
 }
 @supports (-webkit-touch-callout: none) {
+    @media (display-mode: standalone) {
+        /* Paint the status area from first layout and use the viewport edges
+           as the shell bounds when WebKit recalculates after rotation. */
+        html, body { background: var(--zwei-mint-ink); }
+        app-root {
+            position: fixed;
+            inset: 0;
+            height: auto;
+            box-sizing: border-box;
+            padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+                0 env(safe-area-inset-left, 0px);
+            background: var(--zwei-mint-ink);
+        }
+    }
+
     @media (display-mode: standalone), (max-width: 760px), (pointer: coarse) {
         app-root :is(input:not([type]), input:is([type=text], [type=search], [type=email], [type=password], [type=tel], [type=url]), textarea, select) {
             font-size: 16px;
