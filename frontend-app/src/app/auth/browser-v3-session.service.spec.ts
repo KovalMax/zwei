@@ -650,6 +650,34 @@ describe('BrowserV3SessionService (staged)', () => {
         expect(adapter.logoutSessionEnded()).toBe(false);
     });
 
+    it('recovers copied cookies without local retirement history before sending credentials once', async () => {
+        const result = firstValueFrom(adapter.login(login));
+        await confirmScope();
+        for (let step = 0; step < 4; step++) {
+            (await post('cookies/reserve', {...selectors, purpose: 'password'})).flush(
+                {reason: 'browser_cookie_capacity', recovery_available: true}, {status: 431, statusText: 'Capacity'});
+            http.expectNone(root + 'login');
+            (await post('cookies/retire/recover', {scope_id: scope})).flush(null, {status: 204, statusText: 'No Content'});
+        }
+        await reserve('password');
+        (await post('login', {...selectors, email: login.email, password: login.password, device_id: login.deviceId})).flush(response());
+        (await post('cookies/observe', {scope_id: scope, cookie_name: cookieName})).flush({newly_observed: true});
+        await expect(result).resolves.toMatchObject({binding});
+    });
+
+    it('bounds copied-cookie recovery even when the browser ignores cookie updates', async () => {
+        const result = firstValueFrom(adapter.login(login)).catch(error => error);
+        await confirmScope();
+        for (let step = 0; step <= 4; step++) {
+            (await post('cookies/reserve', {...selectors, purpose: 'password'})).flush(
+                {reason: 'browser_cookie_capacity', recovery_available: true}, {status: 431, statusText: 'Capacity'});
+            if (step < 4) (await post('cookies/retire/recover', {scope_id: scope})).flush(null, {status: 204, statusText: 'No Content'});
+        }
+        await expect(result).resolves.toMatchObject({kind: 'capacity'});
+        http.expectNone(root + 'login');
+        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').pending).toBeNull();
+    });
+
     it('does not dispatch a writer when the ledger reports capacity, even after an interrupted reserve', async () => {
         localStorage.setItem(sessionKey, JSON.stringify({
             scopeId: scope, binding: null,

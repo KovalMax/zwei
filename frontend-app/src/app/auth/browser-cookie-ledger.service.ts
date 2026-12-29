@@ -10,7 +10,7 @@ import {
 import {BrowserCookieIssuancePurpose, BrowserCookieLedgerDeadline, BrowserCookieLedgerError, BrowserCookieLedgerStatus, BrowserCookieRequestStatus, BrowserCookieReservation} from './browser-cookie-ledger.model';
 import {HostService} from './host.service';
 
-type LedgerRoute = 'bootstrap' | 'confirm' | 'observe' | 'reserve' | 'status' | 'retire' | 'retire/confirm' | 'retire/expired' | 'scope/conflict' | 'request/status';
+type LedgerRoute = 'bootstrap' | 'confirm' | 'observe' | 'reserve' | 'status' | 'retire' | 'retire/confirm' | 'retire/expired' | 'retire/recover' | 'scope/conflict' | 'request/status';
 type SessionRoute = 'login' | 'refresh' | 'register/invitation' | 'activate/setup' | 'login/code/request' | 'login/code/verify' |
     'login/code/fence' | 'login/code/restart' | 'logout' | 'logout/retry' | 'logout/settle';
 
@@ -36,6 +36,7 @@ export interface SelectedBrowserCookieScope {
     retire(cookieName: string): Observable<BrowserCookieLedgerDeadline>;
     confirmRetirement(cookieName: string): Observable<void>;
     recoverExpiredProof(cookieName: string): Observable<void>;
+    recoverRetirement(): Observable<void>;
 }
 
 /** Credentialed v3 adapter; no v2 fallback or token/session adoption. */
@@ -222,6 +223,7 @@ export class BrowserCookieLedgerService {
             retire: name => proof('retire', name, 200).pipe(map(mapLedgerDeadline)),
             confirmRetirement: name => proof('retire/confirm', name, 204).pipe(map(() => undefined)),
             recoverExpiredProof: name => proof('retire/expired', name, 204).pipe(map(() => undefined)),
+            recoverRetirement: () => post(endpoint, 'retire/recover', () => ({scope_id: scopeId}), 204).pipe(map(() => undefined)),
         };
     }
 
@@ -266,7 +268,8 @@ export class BrowserCookieLedgerService {
             catchError(error => {
                 assertCurrent();
                 if (error instanceof HttpErrorResponse && error.status === 431 && ledgerErrorReason(error.error) === 'browser_cookie_capacity') {
-                    return throwError(() => new BrowserCookieLedgerError('capacity'));
+                    const recovery = route === 'reserve' && field(error.error, 'recovery_available') === true;
+                    return throwError(() => new BrowserCookieLedgerError('capacity', recovery));
                 }
                 return throwError(() => error);
             }),

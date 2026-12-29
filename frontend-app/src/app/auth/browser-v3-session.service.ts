@@ -366,9 +366,24 @@ export class BrowserV3SessionService {
     ): Observable<BrowserCookieLedgerDeadline> {
         const {purpose} = reservation;
         const candidates = tx.current.retiring.values();
+        // A full scope needs at most two free slots: one for login and one
+        // reserved for rotation. Each deletion requires a separate echo.
+        let recoverySteps = purpose === 'rotation' ? 2 : 4;
         const retireNext = (capacityError: BrowserCookieLedgerError): Observable<void> => defer(() => {
             const candidate = candidates.next();
-            if (candidate.done) throw capacityError;
+            if (candidate.done) {
+                if (!capacityError.recoveryAvailable || purpose === 'setup' || !recoverySteps) {
+                    throw capacityError;
+                }
+                this.assertInterested(interested);
+                tx.assertCurrent();
+                recoverySteps--;
+                return scope.recoverRetirement().pipe(catchError(error => {
+                    if (error instanceof HttpErrorResponse && error.status === 409 &&
+                        field(error.error, 'error') === 'browser cookie operation not available') throw capacityError;
+                    throw error;
+                }));
+            }
             return this.retireRevokedProof(scope, tx, candidate.value, interested).pipe(catchError(error => {
                 // Keep unconfirmed entries, but let another revoked proof make room.
                 if (error instanceof HttpErrorResponse && error.status === 409 &&

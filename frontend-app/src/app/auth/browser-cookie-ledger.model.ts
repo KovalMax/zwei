@@ -33,7 +33,7 @@ type BrowserCookieLedgerErrorKind = 'invalid-request' | 'invalid-response' | 'sc
 export class BrowserCookieLedgerError extends Error {
     override name = 'BrowserCookieLedgerError';
 
-    constructor(readonly kind: BrowserCookieLedgerErrorKind) {
+    constructor(readonly kind: BrowserCookieLedgerErrorKind, readonly recoveryAvailable = false) {
         super(kind);
     }
 }

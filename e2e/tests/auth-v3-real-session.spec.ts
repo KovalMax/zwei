@@ -334,6 +334,56 @@ test('real HTTPS v3 password and OTP sessions rotate, restore, and revoke', asyn
   await logout(page);
 });
 
+for (const mode of ['password', 'otp'] as const) {
+  test(`${mode} sign-in recovers a full copied cookie jar without local storage`, async ({page, browser, request}) => {
+    test.setTimeout(120_000);
+    const email = `copied-${crypto.randomUUID()}@example.test`;
+    // All workers share the local edge's 1,000 requests/minute bucket.
+    // Pace these bursts of rotations and preflights before the next spec.
+    await new Promise(resolve => setTimeout(resolve, 6000));
+    const password = crypto.randomUUID() + 'Aa1!';
+    await registerWithInvitation(page, browser, email, password);
+    for (let i = 0; i < 7; i++) await reloadSession(page);
+    const cookies = await page.context().cookies(auth);
+    expect(cookies.filter(cookie => cookie.name.startsWith('__Host-zwei_v3_refresh_')).length).toBe(8);
+    const sessionKey = `zwei.auth.v3.session:${new URL(auth).origin}`;
+    const original = await page.evaluate(key => JSON.parse(localStorage.getItem(key)!).binding.cookieName, sessionKey);
+    const copy = await browser.newContext({ignoreHTTPSErrors: true, serviceWorkers: 'block'});
+    try {
+      await copy.addCookies(cookies);
+      const login = await copy.newPage();
+      const reservations: number[] = [];
+      let submissions = 0;
+      login.on('response', response => {
+        if (response.request().method() !== 'POST') return;
+        if (response.url() === `${auth}/api/auth/v3/cookies/reserve`) reservations.push(response.status());
+        if (response.url() === `${auth}/api/auth/v3/login` || response.url() === `${auth}/api/auth/v3/login/code/verify`) submissions++;
+      });
+      await login.goto(`${chat}/login`);
+      expect(await login.evaluate(key => localStorage.getItem(key), sessionKey)).toBeNull();
+      if (mode === 'password') {
+        await loginWithPassword(login, email, password);
+      } else {
+        await login.getByLabel('Email address').fill(email);
+        await login.getByRole('button', {name: 'Send sign-in code'}).click();
+        await login.getByLabel('Sign-in code', {exact: true}).fill(await readMailpitCode(request, email));
+        await login.getByRole('button', {name: 'Sign in', exact: true}).click();
+        await expect(login).toHaveURL(/\/home$/);
+      }
+      expect(reservations[0]).toBe(431);
+      expect(reservations.at(-1)).toBe(201);
+      expect(submissions).toBe(1);
+      expect((await copy.cookies(auth)).some(cookie => cookie.name === original)).toBe(true);
+      await reloadSession(page);
+      await expect(workspaceProfile(page)).toBeVisible();
+      await reloadSession(login);
+      await expect(workspaceProfile(login)).toBeVisible();
+    } finally {
+      await copy.close();
+    }
+  });
+}
+
 test('recovers an interrupted rotation at the cookie limit without signing out a sibling tab', async ({page, browser}) => {
   test.setTimeout(120_000);
   const email = `v3-recovery-${crypto.randomUUID()}@example.test`;

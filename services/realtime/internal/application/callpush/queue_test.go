@@ -1,9 +1,11 @@
 package callpush
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -292,6 +294,10 @@ func TestAcceptedSubscriptionIsNotResentWhileAnotherRetries(t *testing.T) {
 }
 
 func TestTransientRetriesUseCappedBackoffAndAttemptCeiling(t *testing.T) {
+	var buf bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	defer slog.SetDefault(previous)
 	id := uuid.New()
 	repo := &repoFake{eligible: true, subs: []messagepush.Subscription{{ID: id}}}
 	sender := &senderFake{statuses: []int{500, 500, 500, 500, 500, 500}}
@@ -301,6 +307,9 @@ func TestTransientRetriesUseCappedBackoffAndAttemptCeiling(t *testing.T) {
 	q.process(context.Background(), Job{CallID: uuid.New(), StarterID: uuid.New(), Recipients: []uuid.UUID{uuid.New()}, ExpiresAt: expiry})
 	if len(sender.subscriptions) != maxCallPushAttempts {
 		t.Fatalf("attempts=%d want ceiling=%d", len(sender.subscriptions), maxCallPushAttempts)
+	}
+	if strings.Count(buf.String(), "call push retries exhausted") != 1 || strings.Contains(buf.String(), id.String()) {
+		t.Fatal("expected one sanitized exhaustion warning")
 	}
 	if len(repo.deleted) != 0 {
 		t.Fatalf("exhausted retries deleted persisted subscription IDs=%v", repo.deleted)

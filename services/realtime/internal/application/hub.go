@@ -338,8 +338,9 @@ func (r *Registration) Prepare(ctx, lifetimeCtx context.Context) bool {
 	connected := true
 	if h.coord != nil {
 		becameOnline, err := h.coord.Connect(ctx, userID, presenceConnectionID(client))
+		h.warnPresenceFailure(ctx, "connect", err)
 		if tracker := h.activity; tracker != nil && err == nil && becameOnline {
-			_ = tracker.Activity(ctx, userID)
+			h.warnPresenceFailure(ctx, "activity", tracker.Activity(ctx, userID))
 		}
 		if err == nil {
 			wasOnline = !becameOnline
@@ -354,7 +355,8 @@ func (r *Registration) Prepare(ctx, lifetimeCtx context.Context) bool {
 	if !lockPresence(transitionCtx, order) {
 		if h.coord != nil {
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(lifetimeCtx), 2*time.Second)
-			_, _ = h.coord.Disconnect(cleanupCtx, userID, presenceConnectionID(client))
+			_, err := h.coord.Disconnect(cleanupCtx, userID, presenceConnectionID(client))
+			h.warnPresenceFailure(cleanupCtx, "disconnect", err)
 			cancel()
 			reconcileCtx, cancelReconcile := context.WithTimeout(context.WithoutCancel(lifetimeCtx), 2*time.Second)
 			h.reconcilePresence(reconcileCtx, userID)
@@ -368,7 +370,8 @@ func (r *Registration) Prepare(ctx, lifetimeCtx context.Context) bool {
 	h.mu.RUnlock()
 	if (!stillPresent || !connected) && h.coord != nil {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		_, _ = h.coord.Disconnect(cleanupCtx, userID, presenceConnectionID(client))
+		_, err := h.coord.Disconnect(cleanupCtx, userID, presenceConnectionID(client))
+		h.warnPresenceFailure(cleanupCtx, "disconnect", err)
 		cancel()
 	}
 	if !wasOnline || !connected {
@@ -434,12 +437,14 @@ func (h *Hub) sendPresenceSnapshot(ctx context.Context, client Client) bool {
 		var err error
 		peers, err = h.presence.PeerIDs(snapshotCtx, client.Identity().UserID)
 		if err != nil {
+			h.warnPresenceFailure(snapshotCtx, "snapshot_peers", err)
 			requestPresenceReconnect(client)
 			return false
 		}
 	}
 	if h.coord != nil {
 		online, err := h.coord.Online(snapshotCtx, peers)
+		h.warnPresenceFailure(snapshotCtx, "snapshot_online", err)
 		if err != nil || snapshotCtx.Err() != nil {
 			requestPresenceReconnect(client)
 			return false
@@ -471,6 +476,7 @@ func (h *Hub) reconnectPresenceRecipients(peers []uuid.UUID) {
 func (h *Hub) sendPresenceSnapshotForPeers(ctx context.Context, client Client, peers []uuid.UUID, online map[uuid.UUID]bool) bool {
 	states, err := h.projectPresence(ctx, online)
 	if err != nil {
+		h.warnPresenceFailure(ctx, "snapshot_projection", err)
 		requestPresenceReconnect(client)
 		return false
 	}
@@ -531,6 +537,8 @@ func (h *Hub) Remove(ctx context.Context, client Client) {
 		disconnectCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		if transition, err := h.coord.Disconnect(disconnectCtx, client.Identity().UserID, presenceConnectionID(client)); err == nil {
 			becameOffline = transition
+		} else {
+			h.warnPresenceFailure(disconnectCtx, "disconnect", err)
 		}
 		cancel()
 	}
@@ -591,6 +599,7 @@ func (h *Hub) Remove(ctx context.Context, client Client) {
 
 func (h *Hub) reconcilePresence(ctx context.Context, userID uuid.UUID) {
 	online, err := h.coord.Online(ctx, []uuid.UUID{userID})
+	h.warnPresenceFailure(ctx, "reconcile", err)
 	if err == nil {
 		h.publishPresenceTransition(ctx, userID, online[userID])
 	}
@@ -656,6 +665,7 @@ func (h *Hub) publishPresence(ctx context.Context, peers []uuid.UUID, userID uui
 	if h.publishers.presence != nil {
 		current, err := h.coord.Online(ctx, []uuid.UUID{userID})
 		if err != nil {
+			h.warnPresenceFailure(ctx, "online", err)
 			for _, recipient := range recipients {
 				requestPresenceReconnect(recipient)
 			}
@@ -673,6 +683,7 @@ func (h *Hub) publishPresence(ctx context.Context, peers []uuid.UUID, userID uui
 	}
 	projection := map[uuid.UUID]bool{userID: online}
 	states, err := h.projectPresence(ctx, projection)
+	h.warnPresenceFailure(ctx, "projection", err)
 	if err != nil || (online && !projection[userID]) || (!online && !h.visibleDisconnect(ctx, userID)) {
 		return
 	}
@@ -688,6 +699,7 @@ func (h *Hub) publishPresence(ctx context.Context, peers []uuid.UUID, userID uui
 func (h *Hub) publishPresenceChange(ctx context.Context, userID uuid.UUID, online bool) {
 	if publisher := h.publishers.presence; publisher != nil {
 		published, err := publisher.PublishPresenceIfCurrent(ctx, userID, online)
+		h.warnPresenceFailure(ctx, "publish", err)
 		if err != nil || !published {
 			return
 		}
@@ -698,7 +710,7 @@ func (h *Hub) publishPresenceChange(ctx context.Context, userID uuid.UUID, onlin
 	}
 	h.deliverPresenceIfCurrent(ctx, userID, online)
 	if h.coord != nil {
-		_ = h.coord.Publish(ctx, userID, online)
+		h.warnPresenceFailure(ctx, "publish", h.coord.Publish(ctx, userID, online))
 	}
 }
 
@@ -1067,7 +1079,7 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 			return &RequestError{RequestID: request.RequestID, Err: errors.New("presence refresh rate limit exceeded")}
 		}
 		if tracker := h.activity; tracker != nil && request.Payload.Activity {
-			_ = tracker.Activity(ctx, client.Identity().UserID)
+			h.warnPresenceFailure(ctx, "activity", tracker.Activity(ctx, client.Identity().UserID))
 		}
 		if !h.sendPresenceSnapshot(ctx, client) {
 			return &RequestError{RequestID: request.RequestID, Err: errors.New("presence unavailable")}
@@ -1151,7 +1163,7 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 			return &RequestError{RequestID: request.RequestID, Err: errors.New("conversation not found")}
 		}
 		if coordinator := h.publishers.typing; coordinator != nil {
-			_ = coordinator.PublishTyping(ctx, request.Payload.ConversationID, client.Identity().UserID, request.Type == "typing.start")
+			h.warnPresenceFailure(ctx, "typing", coordinator.PublishTyping(ctx, request.Payload.ConversationID, client.Identity().UserID, request.Type == "typing.start"))
 		}
 		return nil
 	}
@@ -1900,7 +1912,9 @@ func (h *Hub) handleGroupRoom(ctx context.Context, client Client, requestID, eve
 	}
 	if err == nil && callPushJob != nil {
 		if queue := h.callPushQueue(); queue != nil {
-			queue.Enqueue(*callPushJob)
+			if !queue.Enqueue(*callPushJob) {
+				slog.WarnContext(ctx, "group call push enqueue rejected")
+			}
 		}
 	}
 	if err == nil && ackFailed {
@@ -2388,7 +2402,9 @@ func (h *Hub) handleCall(ctx context.Context, client Client, requestID, eventTyp
 		if err == nil {
 			h.publishCall(ctx, CallChange{Type: "started", Call: call})
 			if queue := h.callPushQueue(); queue != nil {
-				queue.Enqueue(callpush.Job{CallID: call.ID, ConversationID: call.ConversationID, StarterID: call.CallerID, Recipients: []uuid.UUID{call.RecipientID}, ExpiresAt: call.ExpiresAt})
+				if !queue.Enqueue(callpush.Job{CallID: call.ID, ConversationID: call.ConversationID, StarterID: call.CallerID, Recipients: []uuid.UUID{call.RecipientID}, ExpiresAt: call.ExpiresAt}) {
+					slog.WarnContext(ctx, "direct call push enqueue rejected")
+				}
 			}
 		}
 	case "call.recover":
@@ -2502,6 +2518,12 @@ func (h *Hub) logCallLifecycle(ctx context.Context, message string, call Call, a
 	}
 	fields := []any{"call_id", call.ID, "support_ref", call.SupportRef, "conversation_id", call.ConversationID, "caller_id", call.CallerID, "recipient_id", call.RecipientID, "status", call.Status}
 	h.logger.InfoContext(ctx, message, boundedCallLogArgs(append(fields, args...)...)...)
+}
+
+func (h *Hub) warnPresenceFailure(ctx context.Context, stage string, err error) {
+	if err != nil && h.logger != nil && !errors.Is(ctx.Err(), context.Canceled) {
+		h.logger.WarnContext(ctx, "presence operation failed", "stage", stage)
+	}
 }
 
 func (h *Hub) logCallWarning(ctx context.Context, message string, err error, args ...any) {

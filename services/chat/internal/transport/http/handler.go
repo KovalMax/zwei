@@ -22,7 +22,7 @@ import (
 type Handler struct {
 	changes       application.MessageChangeStore
 	receipts      application.ReceiptStore
-	sender        *messaging.Sender
+	sender        application.MessageSender
 	sessions      *sharedauth.SessionValidator
 	conversations *postgres.Repository
 	history       historyStore
@@ -41,7 +41,7 @@ type archiveService interface {
 	Set(context.Context, uuid.UUID, uuid.UUID, bool) error
 }
 
-func NewHandler(sender *messaging.Sender, sessions *sharedauth.SessionValidator, conversations *postgres.Repository, history historyStore, groups *application.Groups, archive archiveService, organizer *application.Organizer, limiter application.RequestLimiter) *Handler {
+func NewHandler(sender application.MessageSender, sessions *sharedauth.SessionValidator, conversations *postgres.Repository, history historyStore, groups *application.Groups, archive archiveService, organizer *application.Organizer, limiter application.RequestLimiter) *Handler {
 	return &Handler{sender: sender, sessions: sessions, conversations: conversations, receipts: conversations, changes: conversations, history: history, groups: groups, archive: archive, organizer: organizer, limiter: limiter}
 }
 

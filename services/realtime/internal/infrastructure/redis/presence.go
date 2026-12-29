@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/KovalMax/zwei/services/realtime/internal/application"
+	"github.com/KovalMax/zwei/services/shared/messagefanout"
 	"github.com/KovalMax/zwei/services/shared/messaging"
 	"github.com/google/uuid"
 	redis "github.com/redis/go-redis/v9"
@@ -22,7 +23,7 @@ const (
 	presenceChannel       = "zwei:presence"
 	conversationChannel   = "zwei:conversation"
 	typingChannel         = "zwei:typing"
-	messageChannel        = "zwei:message"
+	messageChannel        = messagefanout.Channel
 	readChannel           = "zwei:read"
 	presenceTTL           = 30 * time.Second
 	websocketTicketTTL    = 30 * time.Second
@@ -65,11 +66,7 @@ type TypingChange struct {
 	Started        bool      `json:"started"`
 }
 
-type MessageChange struct {
-	Message      messaging.Message `json:"message"`
-	RecipientID  uuid.UUID         `json:"recipient_id"`
-	RecipientIDs []uuid.UUID       `json:"recipient_ids"`
-}
+type MessageChange = messagefanout.Change
 
 type ReadChange struct {
 	ConversationID      uuid.UUID   `json:"conversation_id"`
@@ -265,11 +262,7 @@ func (c *PresenceCoordinator) PublishTyping(ctx context.Context, conversationID,
 }
 
 func (c *PresenceCoordinator) PublishMessage(ctx context.Context, message messaging.Message) error {
-	payload, err := json.Marshal(MessageChange{Message: message, RecipientID: message.RecipientID, RecipientIDs: message.RecipientIDs})
-	if err != nil {
-		return err
-	}
-	return c.client.Publish(ctx, messageChannel, payload).Err()
+	return messagefanout.Publish(ctx, c.client, message)
 }
 
 func (c *PresenceCoordinator) PublishRead(ctx context.Context, readerID uuid.UUID, recipientIDs []uuid.UUID, conversationID uuid.UUID, sequence, visibleFromSequence int64) error {

@@ -365,6 +365,17 @@ describe('LoginComponent', () => {
         }
     });
 
+    it('explains browser cookie capacity when verifying a sign-in code', () => {
+        const auth = TestBed.inject(AuthService);
+        vi.spyOn(auth, 'requestLoginCode').mockReturnValue(of('challenge'));
+        vi.spyOn(auth, 'verifyLoginCode').mockReturnValue(throwError(() => new BrowserCookieLedgerError('capacity')));
+        component.email.setValue('person@example.com');
+        component.onSubmit();
+        component.codeForm.controls.code.setValue('01234567');
+        component.onSubmit();
+        expect(component.errorMessage).toContain('sign-in cookie limit');
+    });
+
     it('blocks duplicate requests and recovery controls while a request is pending', () => {
         const pending = new Subject<string>();
         const request = vi.spyOn(TestBed.inject(AuthService), 'requestLoginCode').mockReturnValue(pending);

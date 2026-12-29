@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"log/slog"
 	"net/http"
+	"os"
 	"time"
 )
 
@@ -70,6 +70,7 @@ func NewHealthHandler(service string) *http.ServeMux {
 }
 
 func RunHTTP(ctx context.Context, logger *slog.Logger, server *http.Server) error {
+	server.Handler = withAccessLog(logger, server.Handler)
 	serverErr := make(chan error, 1)
 	go func() {
 		logger.Info("http server started", "address", server.Addr)
@@ -89,8 +90,11 @@ func RunHTTP(ctx context.Context, logger *slog.Logger, server *http.Server) erro
 	}
 }
 
-func NewLogger() *slog.Logger {
-	return slog.Default()
+// ConfigureLogger gives HTTP requests and background workers the same service label.
+func ConfigureLogger(service string) *slog.Logger {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("service", service)
+	slog.SetDefault(logger)
+	return logger
 }
 
 func WriteJSON(w http.ResponseWriter, status int, value any) {
@@ -124,6 +128,6 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(value); err != nil {
-		log.Printf("write JSON response: %v", err)
+		slog.Error("JSON response encoding failed")
 	}
 }

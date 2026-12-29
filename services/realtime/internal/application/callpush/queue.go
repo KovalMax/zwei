@@ -3,6 +3,7 @@ package callpush
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -147,6 +148,7 @@ func (q *Queue) processRecipient(ctx context.Context, job Job, recipient uuid.UU
 		_, subscriptions, eligible, err := q.repository.Resolve(stateCtx, job, recipient)
 		stateCancel()
 		if err != nil {
+			warnPushFailure(ctx, "resolve")
 			stateFailures++
 			if stateFailures >= maxCallPushAttempts || !q.wait(ctx, job.ExpiresAt, retryBackoff(stateFailures)) {
 				return
@@ -160,6 +162,7 @@ func (q *Queue) processRecipient(ctx context.Context, job Job, recipient uuid.UU
 		presence, err := q.presence.Online(stateCtx, []uuid.UUID{recipient})
 		stateCancel()
 		if err != nil {
+			warnPushFailure(ctx, "presence")
 			stateFailures++
 			if stateFailures >= maxCallPushAttempts || !q.wait(ctx, job.ExpiresAt, retryBackoff(stateFailures)) {
 				return
@@ -199,6 +202,7 @@ func (q *Queue) processRecipient(ctx context.Context, job Job, recipient uuid.UU
 			currentName, current, eligible, err := q.repository.Resolve(stateCtx, job, recipient)
 			stateCancel()
 			if err != nil {
+				warnPushFailure(ctx, "recheck_subscription")
 				attempts[subscription.ID]++
 				nextAttempt[subscription.ID] = q.now().Add(retryBackoff(attempts[subscription.ID]))
 				continue
@@ -210,6 +214,7 @@ func (q *Queue) processRecipient(ctx context.Context, job Job, recipient uuid.UU
 			presence, err = q.presence.Online(stateCtx, []uuid.UUID{recipient})
 			stateCancel()
 			if err != nil {
+				warnPushFailure(ctx, "recheck_presence")
 				attempts[subscription.ID]++
 				nextAttempt[subscription.ID] = q.now().Add(retryBackoff(attempts[subscription.ID]))
 				continue
@@ -223,6 +228,7 @@ func (q *Queue) processRecipient(ctx context.Context, job Job, recipient uuid.UU
 				continue
 			}
 			if attempts[subscription.ID] >= maxCallPushAttempts {
+				warnPushFailure(ctx, "exhausted")
 				outcomes[subscription.ID] = subscriptionExhausted
 				continue
 			}
@@ -233,6 +239,7 @@ func (q *Queue) processRecipient(ctx context.Context, job Job, recipient uuid.UU
 			}
 			body, err := payload(job, currentName)
 			if err != nil {
+				warnPushFailure(ctx, "encode")
 				return
 			}
 			attemptCtx, cancel := context.WithDeadline(ctx, job.ExpiresAt)
@@ -246,15 +253,19 @@ func (q *Queue) processRecipient(ctx context.Context, job Job, recipient uuid.UU
 				// Provider invalidation is definitive even if best-effort local deletion
 				// encounters a transient storage failure: do not retry this endpoint.
 				deleteCtx, deleteCancel := context.WithDeadline(ctx, job.ExpiresAt)
-				_ = q.repository.DeleteSubscription(deleteCtx, subscription.ID, currentSub.Fingerprint)
+				if err := q.repository.DeleteSubscription(deleteCtx, subscription.ID, currentSub.Fingerprint); err != nil {
+					warnPushFailure(ctx, "delete_subscription")
+				}
 				deleteCancel()
 				outcomes[subscription.ID] = subscriptionDeleted
 				continue
 			}
 			attempts[subscription.ID]++
 			if attempts[subscription.ID] >= maxCallPushAttempts {
+				warnPushFailure(ctx, "exhausted")
 				outcomes[subscription.ID] = subscriptionExhausted
 			} else {
+				warnPushFailure(ctx, "provider")
 				nextAttempt[subscription.ID] = q.now().Add(retryBackoff(attempts[subscription.ID]))
 			}
 		}
@@ -279,6 +290,17 @@ func (q *Queue) processRecipient(ctx context.Context, job Job, recipient uuid.UU
 			return
 		}
 	}
+}
+
+func warnPushFailure(ctx context.Context, stage string) {
+	if ctx.Err() != nil {
+		return
+	}
+	if stage == "exhausted" {
+		slog.WarnContext(ctx, "call push retries exhausted")
+		return
+	}
+	slog.WarnContext(ctx, "call push failed", "stage", stage)
 }
 
 func findCallSubscription(subscriptions []messagepush.Subscription, id uuid.UUID) (messagepush.Subscription, bool) {

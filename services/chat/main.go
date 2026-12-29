@@ -23,6 +23,7 @@ func main() {
 		}
 		return
 	}
+	logger := runtime.ConfigureLogger("chat")
 	ctx, cancel := runtime.SignalContext()
 	defer cancel()
 	secret := os.Getenv("JWT_SECRET")
@@ -38,7 +39,8 @@ func main() {
 		panic(err)
 	}
 	encryptionSecret := getenv("MESSAGE_ENCRYPTION_KEY", "local-development-key-change-me")
-	limiter, err := redisinfra.NewRequestLimiter(getenv("REDIS_URL", "redis://redis:6379/0"))
+	redisURL := getenv("REDIS_URL", "redis://redis:6379/0")
+	limiter, err := redisinfra.NewRequestLimiter(redisURL)
 	if err != nil {
 		panic(err)
 	}
@@ -47,7 +49,7 @@ func main() {
 		panic(err)
 	}
 	conversations := postgres.NewConversationRepository(db, encryptionSecret)
-	journal, err := redisinfra.NewCallJournal(getenv("REDIS_URL", "redis://redis:6379/0"))
+	journal, err := redisinfra.NewCallJournal(redisURL)
 	if err != nil {
 		panic(err)
 	}
@@ -58,7 +60,13 @@ func main() {
 	}()
 	defer func() { cancel(); <-done }()
 	archive := application.NewArchive(conversations)
-	handler := httptransport.NewHandler(messaging.NewSender(db, encryptionSecret), sharedauth.NewSessionValidator(db, []byte(secret)), conversations, postgres.NewHistoryRepository(db, encryptionSecret), application.NewGroups(conversations), archive, application.NewOrganizer(conversations), limiter)
+	publisher, err := redisinfra.NewMessagePublisher(redisURL)
+	if err != nil {
+		panic("invalid message publisher configuration")
+	}
+	defer publisher.Close()
+	sender := application.NewLiveSender(messaging.NewSender(db, encryptionSecret), publisher.Publish)
+	handler := httptransport.NewHandler(sender, sharedauth.NewSessionValidator(db, []byte(secret)), conversations, postgres.NewHistoryRepository(db, encryptionSecret), application.NewGroups(conversations), archive, application.NewOrganizer(conversations), limiter)
 	mux := runtime.NewHealthHandler("chat")
 	handler.Register(mux)
 	origins, err := runtime.ParseOrigins(getenv("ALLOWED_ORIGINS", "https://chat.localhost"))
@@ -67,7 +75,7 @@ func main() {
 	}
 	server := &http.Server{Addr: ":" + getenv("CHAT_PORT", "8082"), Handler: runtime.WithCORS(cacheControl(mux), origins)}
 	runtime.ConfigureHTTPServer(server)
-	if err := runtime.RunHTTP(ctx, runtime.NewLogger(), server); err != nil {
+	if err := runtime.RunHTTP(ctx, logger, server); err != nil {
 		panic(err)
 	}
 }

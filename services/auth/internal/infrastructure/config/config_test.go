@@ -168,6 +168,7 @@ func TestLoginOTPRequiresIndependentKeysAndSecureSMTP(t *testing.T) {
 }
 
 func TestLoginOTPRolloutGateDefaultsOffWithoutPasswordLockout(t *testing.T) {
+	t.Setenv("AUTH_V3_ACTIVATION_READY", "")
 	t.Setenv("JWT_SECRET", "0123456789abcdef0123456789abcdef")
 	t.Setenv("PUSH_SUBSCRIPTION_ENCRYPTION_KEY_V1", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
 	t.Setenv("PUSH_SUBSCRIPTION_FINGERPRINT_KEY", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")

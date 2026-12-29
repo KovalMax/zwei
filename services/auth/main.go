@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -36,6 +37,7 @@ func main() {
 		}
 		return
 	}
+	logger := runtime.ConfigureLogger("auth")
 	ctx, cancel := runtime.SignalContext()
 	defer cancel()
 	cfg, err := config.Load()
@@ -119,7 +121,9 @@ func main() {
 		defer func() {
 			shutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			_ = dispatcher.Close(shutdown)
+			if err := dispatcher.Close(shutdown); err != nil {
+				slog.Error("login dispatcher shutdown failed")
+			}
 		}()
 	}
 	if err := validateBrowserV3Bindings(cfg, origins); err != nil {
@@ -148,6 +152,7 @@ func main() {
 	beforeV3 := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/auth/v2" || strings.HasPrefix(r.URL.Path, "/api/auth/v2/") {
 			// Check the epoch even for old CORS preflight requests.
+			r.Pattern = "/api/auth/v2/"
 			legacy.ServeHTTP(w, r)
 			return
 		}
@@ -157,7 +162,7 @@ func main() {
 		cfg.BrowserV3CookieBootstrapKey, cfg.BrowserV3CookieBindings, repository.BrowserV3EpochActive, browserV3)
 	server := &http.Server{Addr: ":" + cfg.Port, Handler: httpHandler}
 	runtime.ConfigureHTTPServer(server)
-	if err := runtime.RunHTTP(ctx, runtime.NewLogger(), server); err != nil {
+	if err := runtime.RunHTTP(ctx, logger, server); err != nil {
 		panic(err)
 	}
 }

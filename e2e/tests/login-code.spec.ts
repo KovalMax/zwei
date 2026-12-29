@@ -232,7 +232,7 @@ for (const theme of ['light', 'dark']) for (const viewport of viewports) {
   for (const failure of [
     {status: 409, reason: 'client_upgrade_required', text: 'app needs an update', verificationText: 'app needs an update'},
     {status: 409, reason: 'browser_cookie_ledger_capacity', text: 'clearing cookies or using another browser will not resolve it', verificationText: 'configured browser-session capacity'},
-    {status: 431, reason: 'browser_cookie_capacity', text: 'sign you in on this device', verificationText: 'temporarily unavailable'},
+    {status: 431, reason: 'browser_cookie_capacity', text: 'sign-in cookie limit', verificationText: 'sign-in cookie limit'},
   ]) {
     test(`independent session ${failure.reason} warnings ${theme} ${viewport.width}`, async ({browser}, info) => {
       const routes = async (page: Page) => {

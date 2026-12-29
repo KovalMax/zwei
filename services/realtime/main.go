@@ -36,8 +36,7 @@ func main() {
 		}
 		return
 	}
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	slog.SetDefault(logger)
+	logger := runtime.ConfigureLogger("realtime")
 	ctx, cancel := runtime.SignalContext()
 	defer cancel()
 
@@ -130,7 +129,9 @@ func main() {
 					hub.DeliverGroupProjection(subscriptionContext, change.ConversationID, change.MembershipRevision, change.Deleted, change.UserIDs)
 					return
 				}
-				_ = hub.DeliverConversationCreated(subscriptionContext, change.ConversationID, change.UserIDs)
+				if err := hub.DeliverConversationCreated(subscriptionContext, change.ConversationID, change.UserIDs); err != nil && subscriptionContext.Err() == nil {
+					logger.Error("conversation delivery failed")
+				}
 			})
 		})
 	})
@@ -141,7 +142,9 @@ func main() {
 				if change.Started {
 					eventType = "typing.started"
 				}
-				_ = hub.DeliverTypingToConversation(subscriptionContext, eventType, change.ConversationID, change.UserID)
+				if err := hub.DeliverTypingToConversation(subscriptionContext, eventType, change.ConversationID, change.UserID); err != nil && subscriptionContext.Err() == nil {
+					logger.Warn("typing delivery failed")
+				}
 			})
 		})
 	})
@@ -177,22 +180,7 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				calls, err := coordination.ExpireCalls(ctx)
-				if err == nil {
-					hub.NotifyExpiredCalls(ctx, calls)
-				}
-				// This service-owned loop claims logical group-room expiries and
-				// stops with the process context. Redis TTL retains only a short
-				// terminal snapshot; it cannot itself notify the room participants.
-				if rooms, err := coordination.ExpireGroupRooms(ctx, 100); err == nil {
-					for _, room := range rooms {
-						if hub.NotifyExpiredGroupRoom(ctx, room) == nil {
-							if err := coordination.AckExpiredGroupRoom(ctx, room); err != nil {
-								logger.Warn("group call expiry acknowledgement failed")
-							}
-						}
-					}
-				}
+				processCallExpiries(ctx, coordination, hub, logger)
 			}
 		}
 	})
@@ -350,6 +338,45 @@ type conversationEventOutbox interface {
 	Release(context.Context, ...postgresinfra.ConversationCreatedEvent) error
 }
 
+type expiryStore interface {
+	ExpireCalls(context.Context) ([]application.Call, error)
+	ExpireGroupRooms(context.Context, int) ([]application.GroupRoom, error)
+	AckExpiredGroupRoom(context.Context, application.GroupRoom) error
+}
+
+type expiryNotifier interface {
+	NotifyExpiredCalls(context.Context, []application.Call)
+	NotifyExpiredGroupRoom(context.Context, application.GroupRoom) error
+}
+
+// Redis TTL cannot notify participants. Acknowledge only published expiries.
+func processCallExpiries(ctx context.Context, store expiryStore, hub expiryNotifier, logger *slog.Logger) {
+	warn := func(stage string) {
+		if ctx.Err() == nil {
+			logger.WarnContext(ctx, "call expiry failed", "stage", stage)
+		}
+	}
+	if calls, err := store.ExpireCalls(ctx); err != nil {
+		warn("direct")
+	} else {
+		hub.NotifyExpiredCalls(ctx, calls)
+	}
+	rooms, err := store.ExpireGroupRooms(ctx, 100)
+	if err != nil {
+		warn("group")
+		return
+	}
+	for _, room := range rooms {
+		if err := hub.NotifyExpiredGroupRoom(ctx, room); err != nil {
+			warn("notify")
+			continue
+		}
+		if err := store.AckExpiredGroupRoom(ctx, room); err != nil {
+			warn("ack")
+		}
+	}
+}
+
 type conversationEventNotifier interface {
 	NotifyConversationCreated(context.Context, uuid.UUID, []uuid.UUID) error
 	NotifyGroupProjection(context.Context, uuid.UUID, int64, bool, []uuid.UUID) error
@@ -380,6 +407,9 @@ func processConversationEvents(ctx context.Context, outbox conversationEventOutb
 	events, err := outbox.ClaimConversationCreated(claimCtx, conversationOutboxBatchSize)
 	cancelClaim()
 	if err != nil {
+		if ctx.Err() == nil {
+			slog.ErrorContext(ctx, "conversation outbox claim failed")
+		}
 		return
 	}
 	for len(events) > 0 && ctx.Err() == nil {
@@ -391,6 +421,7 @@ func processConversationEvents(ctx context.Context, outbox conversationEventOutb
 			if ctx.Err() != nil {
 				break
 			}
+			slog.ErrorContext(ctx, "conversation outbox processing failed")
 			if err := releaseConversationEvents(ctx, outbox, event); err != nil && ctx.Err() != nil {
 				break
 			}
@@ -449,6 +480,7 @@ func superviseSubscription(ctx context.Context, consume func(context.Context) er
 		} else if err == nil {
 			backoff = time.Second
 		} else {
+			slog.WarnContext(ctx, "subscription failed", "retry_after", backoff)
 			timer := time.NewTimer(backoff)
 			select {
 			case <-ctx.Done():

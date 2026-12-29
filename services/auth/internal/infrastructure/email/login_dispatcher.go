@@ -3,6 +3,7 @@ package email
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -75,6 +76,7 @@ func newLoginDispatcher(sender loginCodeSender, workers, capacity int, occupancy
 					}
 					// Keep the age check as a backstop if a worker runs late.
 					if !current {
+						slog.WarnContext(ctx, "login email job expired")
 						continue
 					}
 					// SMTP errors can contain private information in other
@@ -82,10 +84,16 @@ func newLoginDispatcher(sender loginCodeSender, workers, capacity int, occupancy
 					prepareCtx, prepareCancel := context.WithTimeout(ctx, 5*time.Second)
 					deliver, err := job.prepare(prepareCtx)
 					prepareCancel()
+					if err != nil && ctx.Err() == nil {
+						slog.ErrorContext(ctx, "login email preparation failed")
+					}
 					if err == nil && deliver && ctx.Err() == nil {
 						sendCtx, sendCancel := context.WithTimeout(ctx, 10*time.Second)
-						_ = sender.SendLoginCode(sendCtx, job.recipient, job.code)
+						err := sender.SendLoginCode(sendCtx, job.recipient, job.code)
 						sendCancel()
+						if err != nil && ctx.Err() == nil {
+							slog.ErrorContext(ctx, "login email delivery failed")
+						}
 					}
 					// Real and decoy jobs occupy a worker for the same bounded
 					// period, reducing queue-saturation eligibility leakage.

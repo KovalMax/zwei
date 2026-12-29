@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"strings"
@@ -48,7 +49,9 @@ func WithBrowserV3Cookies(next http.Handler, base *Handler, ledger application.B
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != browserV3Root && !strings.HasPrefix(r.URL.Path, browserV3Prefix) {
-			next.ServeHTTP(w, withoutBrowserV3Cookies(r))
+			filtered := withoutBrowserV3Cookies(r)
+			next.ServeHTTP(w, filtered)
+			r.Pattern = filtered.Pattern
 			return
 		}
 		if len(bindings) == 0 {
@@ -97,6 +100,8 @@ func (h *browserV3Cookies) operation(path string) browserV3Operation {
 		return browserV3Operation{required: "scope_id cookie_name", run: h.retire}
 	case browserV3CookiePrefix + "retire/confirm":
 		return browserV3Operation{required: "scope_id cookie_name", run: h.confirmRetirement}
+	case browserV3CookiePrefix + "retire/recover":
+		return browserV3Operation{required: "scope_id", run: h.recoverRetirement}
 	case browserV3CookiePrefix + "scope/conflict":
 		return browserV3Operation{required: "scope_id discard_scope_id", run: h.recoverScopeConflict}
 	case browserV3CookiePrefix + "retire/expired":
@@ -108,6 +113,9 @@ func (h *browserV3Cookies) operation(path string) browserV3Operation {
 			ready := false
 			if h.readiness != nil {
 				active, err := h.readiness(r.Context())
+				if err != nil {
+					slog.ErrorContext(r.Context(), "browser readiness lookup failed")
+				}
 				ready = err == nil && active
 			}
 			runtime.WriteJSON(w, http.StatusOK, map[string]bool{"ready": ready})
@@ -144,6 +152,8 @@ func (h *browserV3Cookies) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusNotFound, "route not found")
 		return
 	}
+	// operation accepts only exact, static paths.
+	r.Pattern = r.URL.EscapedPath()
 	w.Header().Add("Vary", "Origin")
 	origin, allowed := h.bindings[r.Host]
 	origins := r.Header.Values("Origin")
@@ -481,6 +491,14 @@ func (h *browserV3Cookies) reserve(w http.ResponseWriter, r *http.Request, field
 			return err
 		}
 		deadline, err := h.ledger.ReserveBrowserCookie(r.Context(), scope, cmd)
+		if errors.Is(err, application.ErrBrowserCookieCapacity) &&
+			(cmd.Purpose == application.BrowserCookiePassword || cmd.Purpose == application.BrowserCookieOTP ||
+				cmd.Purpose == application.BrowserCookieRotation) {
+			runtime.WriteJSON(w, http.StatusRequestHeaderFieldsTooLarge, map[string]any{
+				"error": "browser cookie capacity", "reason": "browser_cookie_capacity", "recovery_available": true,
+			})
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -518,13 +536,9 @@ func (h *browserV3Cookies) retire(w http.ResponseWriter, r *http.Request, fields
 		if err != nil {
 			return err
 		}
-		if deletion.Name != proof.Name || deletion.Key == [32]byte{} {
-			return errors.New("invalid deletion handoff")
+		if err := writeDeletionHandoff(w, proof.Name, receipt, deletion); err != nil {
+			return err
 		}
-		writeBrowserV3Cookie(w, proof.Name, "", -1)
-		// Acknowledgments may outlive the deletion-send deadline. Bound the
-		// browser's retention separately; lack of a receipt never refunds.
-		writeBrowserV3Cookie(w, receipt, browserV3Encoding.EncodeToString(deletion.Key[:]), browserV3ReceiptMaxAge)
 		runtime.WriteJSON(w, http.StatusOK, struct {
 			Deadline time.Time `json:"deadline"`
 		}{deletion.Deadline.UTC()})

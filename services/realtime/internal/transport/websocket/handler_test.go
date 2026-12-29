@@ -325,12 +325,32 @@ func TestServeHTTPReturnsV4RejectionForRejectedGroupCall(t *testing.T) {
 	}
 }
 
+// Other hijacked sockets may still be closing while the process logger is captured.
+type socketLogs struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *socketLogs) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func captureSocketLogs(t *testing.T) func() string {
+	var logs socketLogs
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return func() string {
+		logs.mu.Lock()
+		defer logs.mu.Unlock()
+		return logs.buf.String()
+	}
+}
+
 func TestReadPumpOmitsPerFrameInfoLogsForCallSignals(t *testing.T) {
 	secret := []byte("01234567890123456789012345678901")
-	var logs bytes.Buffer
-	previousLogger := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previousLogger) })
 
 	tests := []struct {
 		name    string
@@ -353,7 +373,7 @@ func TestReadPumpOmitsPerFrameInfoLogsForCallSignals(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			logs.Reset()
+			snapshot := captureSocketLogs(t)
 			handler := newNetworkHandler(secret, &networkTicketConsumer{allow: true})
 			server := httptest.NewServer(handler)
 			defer server.Close()
@@ -382,12 +402,16 @@ func TestReadPumpOmitsPerFrameInfoLogsForCallSignals(t *testing.T) {
 				t.Fatalf("read command response: %v", err)
 			}
 
-			logged := bytes.Contains(logs.Bytes(), []byte("websocket message received"))
+			// A hijacked connection can still log during teardown.
+			conn.Close()
+			handler.Wait()
+			logs := snapshot()
+			logged := strings.Contains(logs, "websocket message received")
 			if logged != test.wantLog {
-				t.Fatalf("per-frame info log = %t, want %t; logs: %s", logged, test.wantLog, logs.String())
+				t.Fatalf("per-frame info log = %t, want %t", logged, test.wantLog)
 			}
-			if bytes.Contains(logs.Bytes(), []byte("private-signal-marker")) || bytes.Contains(logs.Bytes(), []byte("ticket=")) {
-				t.Fatalf("logs exposed signal data or ticket: %s", logs.String())
+			if strings.Contains(logs, "private-signal-marker") || strings.Contains(logs, "ticket=") {
+				t.Fatal("logs exposed signal data or ticket")
 			}
 		})
 	}
@@ -459,10 +483,7 @@ func TestServeHTTPRejectsScreenShareSignalsWithExtraWebRTCFields(t *testing.T) {
 			server := httptest.NewServer(handler)
 			defer server.Close()
 
-			var logs bytes.Buffer
-			previousLogger := slog.Default()
-			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-			t.Cleanup(func() { slog.SetDefault(previousLogger) })
+			snapshot := captureSocketLogs(t)
 
 			conn, response, err := (&websocket.Dialer{HandshakeTimeout: time.Second}).Dial(
 				websocketURL(server.URL, signedTicket(t, secret, "websocket", time.Now().Add(time.Minute))),
@@ -505,8 +526,11 @@ func TestServeHTTPRejectsScreenShareSignalsWithExtraWebRTCFields(t *testing.T) {
 			if rejection.Version != test.protocol || rejection.Type != "call.rejected" || rejection.RequestID != expectedRequestID {
 				t.Fatalf("rejection = %+v, want correlated call.rejected at protocol %d", rejection, test.protocol)
 			}
-			if bytes.Contains(event, []byte(sdpValue)) || bytes.Contains(event, []byte(candidateValue)) || bytes.Contains(logs.Bytes(), []byte(sdpValue)) || bytes.Contains(logs.Bytes(), []byte(candidateValue)) {
-				t.Fatalf("signal data was echoed or logged; event=%s logs=%s", event, logs.String())
+			conn.Close()
+			handler.Wait()
+			logs := snapshot()
+			if bytes.Contains(event, []byte(sdpValue)) || bytes.Contains(event, []byte(candidateValue)) || strings.Contains(logs, sdpValue) || strings.Contains(logs, candidateValue) {
+				t.Fatal("signal data was echoed or logged")
 			}
 			var publicPayload map[string]any
 			if err := json.Unmarshal(rejection.Payload, &publicPayload); err != nil {
