@@ -27,6 +27,43 @@ describe('ActivationComponent', () => {
 
     afterEach(() => { localStorage.removeItem('zwei.auth.v3.session:https://auth.localhost'); history.replaceState(null, '', '/'); });
 
+    it('keeps the reset link usable after correcting a multibyte password', () => {
+        history.replaceState(null, '', `/activate#reset=${token}`);
+        const reset = vi.spyOn(TestBed.inject(AuthService), 'resetPassword').mockReturnValue(of(undefined));
+        fixture.detectChanges();
+        for (const count of [3, 33]) {
+            const password = 'é'.repeat(count);
+            component.passwordForm.setValue({password, confirmPassword: password});
+            component.submitPassword();
+            expect(reset).not.toHaveBeenCalled();
+            expect(component.setupToken).toBe(token);
+            expect(component.passwordForm.controls.password.hasError('byteLength')).toBe(true);
+        }
+        for (const count of [4, 32]) {
+            const password = 'é'.repeat(count);
+            component.passwordForm.setValue({password, confirmPassword: password});
+            expect(component.passwordForm.valid).toBe(true);
+        }
+        component.submitPassword();
+        expect(reset).toHaveBeenCalledWith(token, 'é'.repeat(32));
+        expect(component.passwordSet).toBe(true);
+    });
+
+    it('clears reset fragments and returns to normal login without accepting a setup session', () => {
+        history.replaceState(null, '', `/activate#reset=${token}`);
+        const auth = TestBed.inject(AuthService);
+        const reset = vi.spyOn(auth, 'resetPassword').mockReturnValue(of(undefined));
+        const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+        fixture.detectChanges();
+        expect(window.location.hash).toBe('');
+        component.passwordForm.setValue({password: 'password123', confirmPassword: 'password123'});
+        component.submitPassword();
+        expect(reset).toHaveBeenCalledWith(token, 'password123');
+        expect(component.setupToken).toBeNull();
+        expect(navigate).not.toHaveBeenCalled();
+        expect(component.title).toBe('Password changed');
+    });
+
     it('submits the fragment token and accepts the returned session before navigating home', () => {
         const auth = TestBed.inject(AuthService);
         const request = new Subject<PasswordSetupOutcome>();

@@ -1,17 +1,26 @@
 import {ChangeDetectorRef, Component, OnDestroy, OnInit} from '@angular/core';
+import {CommonModule} from '@angular/common';
+import {AppMaterialModule} from '../app-material.module';
+import {SharedModule} from '../shared/shared.module';
 import {ActivatedRoute, Router} from '@angular/router';
 import {AuthService, PasswordSetupHostError} from '../auth/auth.service';
 import {Subject} from 'rxjs';
 import {finalize, takeUntil} from 'rxjs/operators';
-import {FormControl, FormGroup, Validators} from '@angular/forms';
+import {FormControl, FormGroup, ReactiveFormsModule, ValidatorFn, Validators} from '@angular/forms';
 import {AuthCookieLockUnavailableError} from '../auth/auth-cookie-lock.service';
 import {HttpErrorResponse} from '@angular/common/http';
 import {browserSessionErrorMessage} from '../auth/browser-session-error';
 import {BrowserAuthMaintenanceError} from '../auth/browser-v3-auth.facade';
 import {BrowserCookieLedgerError} from '../auth/browser-cookie-ledger.model';
 
+const resetPasswordLength: ValidatorFn = control => {
+    const bytes = new TextEncoder().encode(control.value).length;
+    return bytes >= 8 && bytes <= 64 ? null : {byteLength: true};
+};
+
 @Component({
-    standalone: false,
+    standalone: true,
+    imports: [CommonModule, ReactiveFormsModule, AppMaterialModule, SharedModule],
     selector: 'app-activation',
     templateUrl: './activation.component.html',
     styleUrls: ['../auth/auth-surface.css', './activation.component.css'],
@@ -21,6 +30,7 @@ export class ActivationComponent implements OnInit, OnDestroy {
     public activated = false;
     public error = false;
     public setupMode = false;
+    public resetMode = false;
     public passwordSet = false;
     public sessionAcceptanceFailed = false;
     public lockUnavailable = false;
@@ -38,6 +48,19 @@ export class ActivationComponent implements OnInit, OnDestroy {
     public ngOnDestroy(): void { this.destroyed.next(); this.destroyed.complete(); }
 
     public ngOnInit(): void {
+        if (window.location.hash.startsWith('#reset=')) {
+            for (const control of Object.values(this.passwordForm.controls)) {
+                control.setValidators([Validators.required, resetPasswordLength]);
+                control.updateValueAndValidity();
+            }
+            const match = /^#reset=([A-Za-z0-9_-]{43})$/.exec(window.location.hash);
+            window.history.replaceState(null, '', window.location.pathname);
+            this.resetMode = this.setupMode = true;
+            this.setupToken = match?.[1] ?? null;
+            this.error = !match;
+            this.isLoading = false;
+            return;
+        }
         const legacyToken = this.route.snapshot.queryParamMap.get('token');
         if (legacyToken) {
             this.setupMode = false;
@@ -70,6 +93,25 @@ export class ActivationComponent implements OnInit, OnDestroy {
         this.lockUnavailable = false;
         this.setupHostUnavailable = false;
         this.setupRetryMessage = '';
+        if (this.resetMode) {
+            this.auth.resetPassword(this.setupToken, this.password).pipe(
+                takeUntil(this.destroyed),
+                finalize(() => { this.isLoading = false; this.changeDetector.markForCheck(); }),
+            ).subscribe({
+                next: () => {
+                    this.passwordForm.reset();
+                    this.passwordSet = true;
+                    this.setupToken = null;
+                },
+                error: error => {
+                    this.error = true;
+                    if (error instanceof HttpErrorResponse && error.status !== 400) {
+                        this.setupRetryMessage = 'Could not reach the password service. Try again.';
+                    }
+                },
+            });
+            return;
+        }
         this.auth.setupPassword(this.setupToken, this.password).pipe(takeUntil(this.destroyed), finalize(() => { this.isLoading = false; this.changeDetector.markForCheck(); })).subscribe({
             next: result => {
                 this.passwordSet = true;
@@ -97,6 +139,7 @@ export class ActivationComponent implements OnInit, OnDestroy {
     public get passwordsMatch(): boolean { return this.password.length > 0 && this.password === this.confirmPassword; }
 
     public get title(): string {
+        if (this.resetMode) return this.isLoading ? 'Saving password…' : this.passwordSet ? 'Password changed' : this.error ? 'Password reset unavailable' : 'Reset your password';
         if (this.setupMode) return this.isLoading ? 'Setting your password…' : this.passwordSet ? 'Password setup complete' : this.error ? 'Password setup unavailable' : 'Set your password';
         return this.isLoading ? 'Activating your account…' : this.activated ? 'Your account is active' : 'Activation link unavailable';
     }

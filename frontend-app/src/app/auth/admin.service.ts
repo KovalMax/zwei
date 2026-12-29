@@ -6,6 +6,7 @@ import {HostService} from './host.service';
 export type KYCStatus = 1 | 2 | 3;
 
 export interface AdminUser {
+    can_manage_access?: boolean;
     id: string;
     email: string;
     display_name: string;
@@ -48,6 +49,14 @@ export class AdminService {
 
     public users(): Observable<AdminUser[]> {
         return this.http.get<AdminUser[]>(this.host.adminEndpoint('/api/admin/users'));
+    }
+
+    public changeEmail(id: string, current: string, email: string): Observable<void> {
+        return this.http.put<void>(this.host.adminEndpoint(`/api/admin/users/${id}/email`), {current, email});
+    }
+
+    public sendReset(id: string, current: string): Observable<void> {
+        return this.http.post<void>(this.host.adminEndpoint(`/api/admin/users/${id}/reset`), {current});
     }
 
     public activateUser(id: string): Observable<void> {

@@ -295,6 +295,25 @@ func TestAdminEndpointRejectsUnallowlistedForwardedAddress(t *testing.T) {
 	}
 }
 
+func TestAccountAccessRejectsOutsideAdminNetworkBeforeReadingBody(t *testing.T) {
+	allowlist, err := NewIPAllowlist("203.0.113.10/32", "172.20.0.4/32")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	NewHandler(nil, &application.AdminService{}, nil, allowlist, nil, "").Register(mux)
+	for method, action := range map[string]string{http.MethodPut: "email", http.MethodPost: "reset"} {
+		request := httptest.NewRequest(method, "/api/admin/users/"+uuid.NewString()+"/"+action, nil)
+		request.RemoteAddr = "198.51.100.20:4444"
+		request.Header.Set("X-Real-IP", "203.0.113.10")
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, request)
+		if response.Code != http.StatusForbidden {
+			t.Errorf("%s status = %d, want forbidden", action, response.Code)
+		}
+	}
+}
+
 func TestGiphyAdminRoutesRejectSourceIPBeforeAuthentication(t *testing.T) {
 	allowlist, err := NewIPAllowlist("203.0.113.10/32", "172.20.0.4/32")
 	if err != nil {

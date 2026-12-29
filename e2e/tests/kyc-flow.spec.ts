@@ -152,7 +152,7 @@ async function reloadAdmin(page: Page): Promise<void> {
   await restoreSession(page, () => page.reload(), 'admin');
 }
 
-async function activationLinks(request: APIRequestContext, email: string, minimum = 1): Promise<string[]> {
+async function activationLinks(request: APIRequestContext, email: string, minimum = 1, reset = false): Promise<string[]> {
   let links: string[] = [];
   await expect.poll(async () => {
     const response = await request.get('http://mailpit:8025/api/v1/messages?limit=50');
@@ -164,7 +164,7 @@ async function activationLinks(request: APIRequestContext, email: string, minimu
     for (const detail of details) {
       if (!detail.ok()) continue;
       const text = JSON.stringify(await detail.json()).replace(/\\\//g, '/').replace(/&amp;/g, '&').replace(/%23/gi, '#');
-      const link = text.match(/https:\/\/chat\.localhost\/activate#setup=[A-Za-z0-9_-]{43}/)?.[0];
+      const link = text.match(reset ? /https:\/\/chat\.localhost\/activate#reset=[A-Za-z0-9_-]{43}/ : /https:\/\/chat\.localhost\/activate#setup=[A-Za-z0-9_-]{43}/)?.[0];
       if (link && !links.includes(link)) links.push(link);
     }
     return links.length;
@@ -779,6 +779,84 @@ test('pending registration, admin approval, activation email, and blocked login'
   await reactivatedContext.close();
 });
 
+test('manage active login email and reset only at saved address', async ({browser, page, request}, testInfo) => {
+  test.setTimeout(60_000);
+  const original = uniqueEmail('original');
+  const saved = uniqueEmail('saved');
+  expect((await register(page, original)).status).toBe(202);
+  await openEmailAction(page, await setupLink(request, original));
+  await setPassword(page);
+  await page.getByRole('button', {name: 'Set password'}).click();
+  await expect(page).toHaveURL(/\/home/);
+  const admin = await browser.newPage({httpCredentials: {username: basicAuthUser, password: basicAuthPassword}});
+  await adminLogin(admin);
+  await admin.getByRole('link', {name: original}).click();
+  const field = admin.getByLabel('Email address');
+  const send = admin.getByRole('button', {name: 'Send reset link'});
+  const save = admin.getByRole('button', {name: 'Save email'});
+  await field.fill(adminEmail);
+  await save.click();
+  await expect(admin.getByText('That email is already in use.')).toBeVisible();
+  await field.fill(saved.toUpperCase());
+  await expect(send).toBeDisabled();
+  await save.click();
+  await expect(field).toHaveValue(saved);
+  await send.click();
+  await expect(admin.getByText(`Reset link sent to ${saved}.`)).toBeVisible();
+  await send.click();
+  await expect(admin.getByText(/Wait one minute/)).toBeVisible();
+  const link = (await activationLinks(request, saved, 1, true))[0];
+  const recipient = await browser.newPage();
+  await openEmailAction(recipient, link);
+  await expect(recipient.getByRole('heading', {name: 'Reset your password'})).toBeVisible();
+  expect(new URL(recipient.url()).hash === '').toBe(true);
+  for (const [view, name] of [[admin, 'account'], [recipient, 'reset']] as const) {
+    await view.setViewportSize({width: 390, height: 844});
+    const layout = await view.evaluate(() => {
+      const controls = Array.from(document.querySelectorAll<HTMLElement>('main input, main button')).map(el => el.getBoundingClientRect());
+      const title = getComputedStyle(document.querySelector('main h1')!);
+      const panel = getComputedStyle(document.querySelector('main article, main section')!);
+      const brightness = (color: string) => color.match(/\d+/g)!.slice(0, 3).reduce((sum, v, i) => {
+        const c = Number(v) / 255;
+        return sum + [0.2126, 0.7152, 0.0722][i] * (c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4);
+      }, 0) + .05;
+      const ratios = [brightness(title.color) / brightness(panel.backgroundColor),
+        ...Array.from(document.querySelectorAll('main article input, main article button:enabled')).map(element => {
+          const style = getComputedStyle(element);
+          return brightness(style.color) / brightness(style.backgroundColor);
+        })];
+      return {contrast: Math.min(...ratios.map(r => Math.max(r, 1 / r))), fits: controls.length >= 3 && controls.every((r, i) =>
+        r.left >= 0 && r.right <= innerWidth && (!i || controls[i - 1].bottom <= r.top))};
+    });
+    expect(layout.fits).toBe(true);
+    expect(layout.contrast).toBeGreaterThanOrEqual(4.5);
+    await view.screenshot({path: testInfo.outputPath(`${name}.png`)});
+  }
+  const next = `${password}2`;
+  for (const input of await recipient.locator('input[formControlName]').all()) await input.fill('é'.repeat(33));
+  await expect(recipient.getByRole('button', {name: 'Reset password'})).toBeDisabled();
+  await recipient.locator('input[formControlName=confirmPassword]').blur();
+  await expect(recipient.getByText(/8 to 64 UTF-8 bytes/)).toBeVisible();
+  await recipient.locator('input[formControlName=password]').fill(next);
+  await recipient.locator('input[formControlName=confirmPassword]').fill(next);
+  await recipient.getByRole('button', {name: 'Reset password'}).click();
+  await expect(recipient.getByRole('heading', {name: 'Password changed'})).toBeVisible();
+  await recipient.getByRole('button', {name: 'Continue to sign in'}).click();
+  await expect(recipient).toHaveURL(/\/login/);
+  await openEmailAction(recipient, link);
+  await setPassword(recipient);
+  await recipient.getByRole('button', {name: 'Reset password'}).click();
+  await expect(recipient.getByText(/already used/)).toBeVisible();
+  await recipient.goto(`${process.env.BASE_URL ?? 'https://chat.localhost'}/login`);
+  await recipient.getByRole('button', {name: 'Use password'}).click();
+  await recipient.locator('[formControlName=email]').fill(saved);
+  await recipient.locator('[formControlName=password]').fill(next);
+  await recipient.getByRole('button', {name: 'Sign in'}).click();
+  await expect(recipient).toHaveURL(/\/home/);
+  await recipient.close();
+  await admin.close();
+});
+
 test('approval before password setup rotates the emailed setup token', async ({browser, page, request}, testInfo) => {
   test.setTimeout(60_000);
   const email = uniqueEmail('approval-first');
@@ -820,6 +898,7 @@ test('approval before password setup rotates the emailed setup token', async ({b
   await expect(row).toHaveCount(0);
   await admin.getByRole('button', {name: 'Accounts'}).click();
   await expect(row).toContainText('Active');
+  await expect(row.getByRole('link')).toHaveCount(0);
   const links = await activationLinks(request, email, 2);
   const replacementLink = links.find(link => link !== originalLink);
   if (!replacementLink) throw new Error('approval did not rotate the pending password setup token');
