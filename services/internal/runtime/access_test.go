@@ -30,7 +30,8 @@ func TestAccessLog(t *testing.T) {
 		withAccessLog(slog.New(slog.NewJSONHandler(&buf, nil)), mux).ServeHTTP(w, r)
 		var event map[string]any
 		if json.Unmarshal(buf.Bytes(), &event) != nil || bytes.Contains(buf.Bytes(), []byte("secret")) ||
-			event["route"] != "GET /items/{id}" || event["level"] != tc.level || event["status"] != float64(tc.status) || event["duration_ms"] == nil || w.Code != tc.status {
+			event["route"] != "GET /items/{id}" || event["level"] != tc.level || event["status"] != float64(tc.status) || event["duration_ms"] == nil || w.Code != tc.status ||
+			w.Header().Get("X-Request-ID") == "" || event["request_id"] != w.Header().Get("X-Request-ID") {
 			t.Fatalf("status %d: %s", w.Code, buf.String())
 		}
 	}

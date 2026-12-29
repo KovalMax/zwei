@@ -865,8 +865,21 @@ test('manage active login email and reset only at saved address', async ({browse
   await expect(recipient).toHaveURL(/\/login/);
   await openEmailAction(recipient, link);
   await setPassword(recipient);
+  const rejectedReset = recipient.waitForResponse(response => response.url().endsWith('/api/auth/activate/reset') && response.status() === 400);
+  const diagnostic = recipient.waitForResponse(response => {
+    if (!response.url().endsWith('/api/auth/client-diagnostics')) return false;
+    const body = response.request().postDataJSON();
+    return body?.flow === 'password_reset' && body?.outcome === 'submit_failed';
+  });
   await recipient.getByRole('button', {name: 'Reset password'}).click();
   await expect(recipient.getByText(/already used/)).toBeVisible();
+  const [resetResponse, diagnosticResponse] = await Promise.all([rejectedReset, diagnostic]);
+  expect(diagnosticResponse.status()).toBe(204);
+  const requestID = await resetResponse.headerValue('x-request-id');
+  expect(requestID).toMatch(/^[a-f0-9-]{36}$/);
+  expect(diagnosticResponse.request().postDataJSON()).toMatchObject({http_status: 400, request_id: requestID});
+  expect(diagnosticResponse.request().postData()).not.toContain(next);
+  expect(diagnosticResponse.request().postData()).not.toContain(saved);
   await recipient.goto(`${process.env.BASE_URL ?? 'https://chat.localhost'}/login`);
   await recipient.getByRole('button', {name: 'Use password'}).click();
   await recipient.locator('[formControlName=email]').fill(saved);

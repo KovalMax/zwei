@@ -2,6 +2,7 @@ import {ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, HostL
 import {MatTooltip} from '@angular/material/tooltip';
 import {ActivatedRoute} from '@angular/router';
 import {audioDeviceLabel} from './audio-devices';
+import {ClientDiagnosticsService} from '../shared/client-diagnostics.service';
 import {WorkspaceSection} from './workspace-navigation.component';
 import {IdentityService} from '../shared/identity.service';
 import {PictureDirectory} from '../shared/picture-directory.service';
@@ -561,7 +562,8 @@ export class HomeComponent implements OnInit, OnDestroy {
     @ViewChild(GroupMemberListComponent) private groupMemberList?: GroupMemberListComponent;
 
     constructor(private conversationService: ConversationService, private authService: AuthService, private changeDetector: ChangeDetectorRef, private dataProvider: DataProviderService, public call: CallFacade, groupAccess: HomeGroupAccessFacade, @Optional() @Inject(HomeNotificationService) private readonly notifications?: HomeNotificationService, @Optional() @Inject(GroupCallFacade) public groupCall?: GroupCallFacade, @Optional() @Inject(PwaService) private readonly pwa?: PwaService, @Optional() private readonly giphySearch?: GiphySearchService, @Optional() @Inject(PushClickService) private readonly pushClicks?: PushClickService, @Optional() public readonly callHistory?: CallHistoryService, @Optional() public readonly identity?: IdentityService, @Optional() public readonly organization?: OrganizationService, @Optional() public readonly receipts?: MessageReceipts, @Optional() public readonly changes?: MessageChanges,
-                @Optional() @Inject(ActivatedRoute) private readonly workspaceRoute?: ActivatedRoute) {
+                @Optional() @Inject(ActivatedRoute) private readonly workspaceRoute?: ActivatedRoute,
+                @Optional() private readonly diagnostics?: ClientDiagnosticsService) {
         this.groupAccess = groupAccess;
         this.groupAccessSubscription.add(this.groupAccess.outcomes$.subscribe(outcome => this.handleGroupAccessOutcome(outcome)));
         this.unreadBadgeSubscription.add(this.conversations.subscribe(conversations => this.pwa?.setUnreadCount(conversations.reduce((total, conversation) => total + conversation.unreadCount, 0))));
@@ -1553,7 +1555,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.giphyPageError = false; this.giphyPageLoading = false; this.giphyHasMore = false; this.giphyNextOffset = 0;
         this.giphySearchRequest = this.giphySearch.search(term, 0).subscribe({
             next: page => { if (generation !== this.giphySearchGeneration || !this.giphyEnabled || !this.giphyPickerOpen) return; this.acceptGiphyPage(page, false); },
-            error: () => { if (generation !== this.giphySearchGeneration) return; this.giphySearchState = 'error'; this.giphySearchError = 'GIPHY search failed. Try again.'; this.giphySearchRetryable = true; this.changeDetector.markForCheck(); },
+            error: () => { if (generation !== this.giphySearchGeneration) return; this.diagnostics?.beginAttempt()('media_search', 'request_failed'); this.giphySearchState = 'error'; this.giphySearchError = 'GIPHY search failed. Try again.'; this.giphySearchRetryable = true; this.changeDetector.markForCheck(); },
         });
     }
 
@@ -1571,7 +1573,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.giphyPageLoading = true; this.giphyPageError = false;
         this.giphySearchRequest = this.giphySearch.search(this.giphyActiveQuery, offset).subscribe({
             next: page => { if (generation !== this.giphySearchGeneration || !this.giphyEnabled || !this.giphyPickerOpen) return; this.giphyPageLoading = false; this.acceptGiphyPage(page, true); },
-            error: () => { if (generation !== this.giphySearchGeneration) return; this.giphyPageLoading = false; this.giphyPageError = true; this.changeDetector.markForCheck(); },
+            error: () => { if (generation !== this.giphySearchGeneration) return; this.diagnostics?.beginAttempt()('media_search', 'request_failed'); this.giphyPageLoading = false; this.giphyPageError = true; this.changeDetector.markForCheck(); },
         });
     }
 
@@ -4101,6 +4103,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.clearOutgoingAttempt(outgoing);
         const attempts = ++outgoing.unansweredAttempts;
         const exhausted = attempts >= MAX_UNANSWERED_ATTEMPTS;
+        if (attempts === MAX_UNANSWERED_ATTEMPTS) this.diagnostics?.beginAttempt()('message_send', 'delivery_delayed');
         outgoing.retryAt = exhausted ? Number.POSITIVE_INFINITY : Date.now() + 1_000 * 2 ** (attempts - 1);
         this.setOutgoingUncertain(outgoing, true);
         this.sendStatus = exhausted ? 'Message acknowledgement delayed. It will retry after reconnecting.' : 'Message acknowledgement delayed. It will retry automatically.';
@@ -4122,6 +4125,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         } else if (outgoing.group && error === 'conversation not found') {
             this.discardOutgoingMessagesFor(outgoing.message.conversationId);
         } else {
+            this.diagnostics?.beginAttempt()('message_send', 'delivery_rejected');
             this.forgetOutgoingMessage(outgoing);
             this.messages = this.messages.filter(message => message.id !== outgoing.message.id);
             this.sendStatus = `Message rejected: ${error}`;

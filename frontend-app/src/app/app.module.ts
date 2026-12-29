@@ -1,5 +1,5 @@
 import {BrowserModule} from '@angular/platform-browser';
-import {NgModule} from '@angular/core';
+import {ErrorHandler, NgModule} from '@angular/core';
 import {AppRoutingModule} from './app-routing.module';
 import {AppComponent} from './app.component';
 import {AppMaterialModule} from './app-material.module';
@@ -16,6 +16,8 @@ import {RootRedirectComponent} from './shared/root-redirect/root-redirect.compon
 import {ServiceWorkerModule} from '@angular/service-worker';
 import {environment} from '../environments/environment';
 import {SharedModule} from './shared/shared.module';
+import {DiagnosticInterceptor} from './shared/diagnostic-interceptor.service';
+import {DiagnosticErrorHandler} from './shared/diagnostic-error-handler';
 
 @NgModule({
     declarations: [
@@ -41,6 +43,8 @@ import {SharedModule} from './shared/shared.module';
     ],
     providers: [
         RegistrationService,
+        {provide: ErrorHandler, useClass: DiagnosticErrorHandler},
+        {provide: HTTP_INTERCEPTORS, useClass: DiagnosticInterceptor, multi: true},
         {
             provide: HTTP_INTERCEPTORS,
             useClass: AuthInterceptorService,

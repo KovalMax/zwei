@@ -1,4 +1,4 @@
-import {ChangeDetectorRef, Component, OnDestroy, OnInit} from '@angular/core';
+import {ChangeDetectorRef, Component, inject, OnDestroy, OnInit} from '@angular/core';
 import {CommonModule} from '@angular/common';
 import {AppMaterialModule} from '../app-material.module';
 import {SharedModule} from '../shared/shared.module';
@@ -12,6 +12,7 @@ import {HttpErrorResponse} from '@angular/common/http';
 import {browserSessionErrorMessage} from '../auth/browser-session-error';
 import {BrowserAuthMaintenanceError} from '../auth/browser-v3-auth.facade';
 import {BrowserCookieLedgerError} from '../auth/browser-cookie-ledger.model';
+import {ClientDiagnosticsService, diagnosticHTTPContext} from '../shared/client-diagnostics.service';
 
 const resetPasswordLength: ValidatorFn = control => {
     const bytes = new TextEncoder().encode(control.value).length;
@@ -26,11 +27,13 @@ const resetPasswordLength: ValidatorFn = control => {
     styleUrls: ['../auth/auth-surface.css', './activation.component.css'],
 })
 export class ActivationComponent implements OnInit, OnDestroy {
+    private readonly report = inject(ClientDiagnosticsService).beginAttempt();
     public isLoading = true;
     public activated = false;
     public error = false;
     public setupMode = false;
     public resetMode = false;
+    public missingLink = false;
     public passwordSet = false;
     public sessionAcceptanceFailed = false;
     public lockUnavailable = false;
@@ -59,14 +62,16 @@ export class ActivationComponent implements OnInit, OnDestroy {
             this.setupToken = match?.[1] ?? null;
             this.error = !match;
             this.isLoading = false;
+            this.report('password_reset', match ? 'form_ready' : 'link_invalid');
             return;
         }
         const legacyToken = this.route.snapshot.queryParamMap.get('token');
         if (legacyToken) {
             this.setupMode = false;
+            this.report('activation', 'submit_started');
             this.auth.activate(legacyToken).pipe(finalize(() => { this.isLoading = false; this.changeDetector.markForCheck(); })).subscribe({
-                next: () => { this.activated = true; this.changeDetector.markForCheck(); },
-                error: () => { this.error = true; this.changeDetector.markForCheck(); },
+                next: () => { this.report('activation', 'submit_succeeded'); this.activated = true; this.changeDetector.markForCheck(); },
+                error: error => { this.report('activation', 'submit_failed', ...diagnosticHTTPContext(error)); this.error = true; this.changeDetector.markForCheck(); },
             });
             return;
         }
@@ -76,12 +81,15 @@ export class ActivationComponent implements OnInit, OnDestroy {
         if (!match) {
             this.isLoading = false;
             this.error = true;
+            this.missingLink = !setupFragment;
             this.setupMode = setupFragment.startsWith('#setup=');
+            this.report(this.setupMode ? 'password_setup' : 'unknown', this.missingLink ? 'link_missing' : 'link_invalid');
             return;
         }
         this.setupMode = true;
         this.setupToken = match[1];
         this.isLoading = false;
+        this.report('password_setup', 'form_ready');
     }
 
     public submitPassword(): void {
@@ -93,18 +101,23 @@ export class ActivationComponent implements OnInit, OnDestroy {
         this.lockUnavailable = false;
         this.setupHostUnavailable = false;
         this.setupRetryMessage = '';
+        const flow = this.resetMode ? 'password_reset' : 'password_setup';
+        this.report(flow, 'submit_started');
         if (this.resetMode) {
             this.auth.resetPassword(this.setupToken, this.password).pipe(
                 takeUntil(this.destroyed),
                 finalize(() => { this.isLoading = false; this.changeDetector.markForCheck(); }),
             ).subscribe({
                 next: () => {
+                    this.report(flow, 'submit_succeeded');
                     this.passwordForm.reset();
                     this.passwordSet = true;
                     this.setupToken = null;
                 },
                 error: error => {
+                    this.report(flow, 'submit_failed', ...diagnosticHTTPContext(error));
                     this.error = true;
+                    this.setupHostUnavailable = error instanceof PasswordSetupHostError;
                     if (error instanceof HttpErrorResponse && error.status !== 400) {
                         this.setupRetryMessage = 'Could not reach the password service. Try again.';
                     }
@@ -114,6 +127,7 @@ export class ActivationComponent implements OnInit, OnDestroy {
         }
         this.auth.setupPassword(this.setupToken, this.password).pipe(takeUntil(this.destroyed), finalize(() => { this.isLoading = false; this.changeDetector.markForCheck(); })).subscribe({
             next: result => {
+                this.report(flow, 'submit_succeeded');
                 this.passwordSet = true;
                 this.setupToken = null;
                 this.sessionAcceptanceFailed = !result.sessionAccepted;
@@ -121,6 +135,7 @@ export class ActivationComponent implements OnInit, OnDestroy {
                 if (result.sessionAccepted) void this.router.navigate([this.auth.defaultAuthenticatedRoute()]);
             },
             error: error => {
+                this.report(flow, 'submit_failed', ...diagnosticHTTPContext(error));
                 this.lockUnavailable = error instanceof AuthCookieLockUnavailableError;
                 this.setupHostUnavailable = error instanceof PasswordSetupHostError;
                 this.setupRetryMessage = error instanceof BrowserAuthMaintenanceError ? error.message

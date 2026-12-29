@@ -8,6 +8,7 @@ import {BrowserV3Binding, BrowserV3Invitation, BrowserV3Login, BrowserV3OtpChall
 import {BrowserV3PendingLogout, BrowserV3SessionService} from './browser-v3-session.service';
 import {HostService} from './host.service';
 import type {Token} from './token';
+import {ClientDiagnosticsService, diagnosticHTTPContext} from '../shared/client-diagnostics.service';
 
 export class BrowserAuthMaintenanceError extends Error {
     override name = 'BrowserAuthMaintenanceError';
@@ -18,6 +19,7 @@ export class BrowserAuthMaintenanceError extends Error {
 export class BrowserV3AuthFacade implements OnDestroy {
     private readonly adapter = inject(BrowserV3SessionService);
     private readonly host = inject(HostService);
+    private readonly diagnostics = inject(ClientDiagnosticsService);
     readonly selected = true;
     readonly token = new BehaviorSubject<Token | null>(null);
     private readonly accepted = new Subject<void>();
@@ -183,6 +185,7 @@ export class BrowserV3AuthFacade implements OnDestroy {
     restore(): Observable<Token | null> {
         return defer(() => {
             if (this.restoring) return this.restoring;
+            const report = this.diagnostics.beginAttempt();
             const restoreRevision = this.revision;
             this.restoring = this.check().pipe(switchMap(state => {
                 if (!state.ready || this.mustSignIn) return of(null);
@@ -198,6 +201,7 @@ export class BrowserV3AuthFacade implements OnDestroy {
                 }));
             }), catchError(error => {
                 if (restoreRevision !== this.revision) return of(null);
+                report('session_restore', 'restore_failed', ...diagnosticHTTPContext(error));
                 this.restoreFailure = error instanceof AuthCookieLockUnavailableError ? 'lock-unavailable' : 'temporarily-unavailable';
                 const unavailable = error instanceof AuthCookieLockUnavailableError ||
                     (error instanceof HttpErrorResponse && (error.status === 0 || error.status === 429 || error.status >= 500));

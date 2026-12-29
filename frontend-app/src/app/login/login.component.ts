@@ -1,4 +1,4 @@
-import {ChangeDetectorRef, Component, OnDestroy, OnInit} from '@angular/core';
+import {ChangeDetectorRef, Component, inject, OnDestroy, OnInit} from '@angular/core';
 import {FormControl, FormGroup, Validators} from '@angular/forms';
 import {AuthService, LoginCodeWrongError, VerificationRestartPendingError} from '../auth/auth.service';
 import {BrowserCookieLedgerError} from '../auth/browser-cookie-ledger.model';
@@ -13,6 +13,7 @@ import {getDeviceID, Login} from './login';
 import {HostService} from '../auth/host.service';
 import {AUTH_LOCK_RECOVERY, AuthCookieLockUnavailableError} from '../auth/auth-cookie-lock.service';
 import {browserCookieCapacityMessage, browserSessionErrorMessage} from '../auth/browser-session-error';
+import {ClientDiagnosticsService, diagnosticHTTPContext} from '../shared/client-diagnostics.service';
 
 @Component({
     standalone: false,
@@ -22,6 +23,7 @@ import {browserCookieCapacityMessage, browserSessionErrorMessage} from '../auth/
 })
 
 export class LoginComponent implements OnInit, OnDestroy {
+    private readonly diagnostics = inject(ClientDiagnosticsService);
     private static readonly resendCooldownSeconds = 30;
     public isLoading = false;
     public resendCooldownSeconds = 0;
@@ -131,11 +133,13 @@ export class LoginComponent implements OnInit, OnDestroy {
             this.isLoading = true;
             this.verificationInFlight = true;
             this.errorMessage = '';
+            const report = this.diagnostics.beginAttempt();
             const subscription = this.client.verifyLoginCode(this.challengeId, this.codeForm.controls.code.value, getDeviceID())
                 .pipe(takeUntil(this.destroyed), finalize(() => { this.isLoading = false; this.verificationInFlight = false; this.changeDetector.markForCheck(); }))
                 .subscribe({
                     next: () => { this.clearCode(); void this.router.navigate([this.client.defaultAuthenticatedRoute()]); },
                     error: (error: unknown) => {
+                        report('email_code_verify', 'submit_failed', ...diagnosticHTTPContext(error));
                         if (error instanceof LoginCodeWrongError) { this.errorMessage = 'The code is incorrect. Try again.'; this.changeDetector.markForCheck(); }
                         else this.showError(this.codeErrorMessage(error, 'verify'));
                     },
@@ -148,6 +152,7 @@ export class LoginComponent implements OnInit, OnDestroy {
 
         this.errorMessage = '';
         this.isLoading = true;
+        const report = this.diagnostics.beginAttempt();
         this.client
             .login({
                 ...this.loginForm.getRawValue(),
@@ -164,6 +169,7 @@ export class LoginComponent implements OnInit, OnDestroy {
                     void this.router.navigate([this.client.defaultAuthenticatedRoute()]);
                 },
                 error: (error: unknown) => {
+                    report('password_sign_in', 'submit_failed', ...diagnosticHTTPContext(error));
                     // The recovery notice already explains an interrupted submission.
                     // Keep specific server guidance (capacity, upgrade, maintenance).
                     if (this.pendingSession && error instanceof HttpErrorResponse && error.status === 0) return;
@@ -176,6 +182,7 @@ export class LoginComponent implements OnInit, OnDestroy {
         if (this.maintenance || this.pendingSession || this.isLoading || this.pendingLogout || this.pendingVerification || this.resendCooldownSeconds > 0 || this.codeAvailability !== 'enabled' || this.email.invalid) return;
         this.errorMessage = '';
         this.isLoading = true;
+        const report = this.diagnostics.beginAttempt();
         this.client.requestLoginCode(this.email.value, getDeviceID())
             .pipe(takeUntil(this.destroyed), finalize(() => { this.isLoading = false; this.changeDetector.markForCheck(); }))
             .subscribe({
@@ -187,6 +194,7 @@ export class LoginComponent implements OnInit, OnDestroy {
                     this.mode = 'code';
                 },
                 error: (error: unknown) => {
+                    report('email_code_request', 'submit_failed', ...diagnosticHTTPContext(error));
                     if (error instanceof HttpErrorResponse && error.status === 429) {
                         const retryAfter = Number(error.headers.get('Retry-After'));
                         if (Number.isInteger(retryAfter) && retryAfter > 0 && retryAfter <= 3600) this.startResendCooldown(retryAfter);

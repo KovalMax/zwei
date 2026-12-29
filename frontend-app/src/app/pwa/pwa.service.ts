@@ -1,7 +1,8 @@
-import {Injectable, NgZone, OnDestroy, Inject, signal} from '@angular/core';
+import {Injectable, NgZone, OnDestroy, Inject, inject, signal} from '@angular/core';
 import {DOCUMENT} from '@angular/common';
 import {SwUpdate} from '@angular/service-worker';
 import {BehaviorSubject, Subscription} from 'rxjs';
+import {ClientDiagnosticsService} from '../shared/client-diagnostics.service';
 
 interface BeforeInstallPromptEvent extends Event {
     prompt(): Promise<void>;
@@ -20,6 +21,7 @@ function isOfflineAtStartup(): boolean {
 
 @Injectable({providedIn: 'root'})
 export class PwaService implements OnDestroy {
+    private readonly diagnostics = inject(ClientDiagnosticsService);
     private readonly installable = signal(false);
     private readonly ready = signal(false);
     public get canInstall(): boolean { return this.installable(); }
@@ -60,7 +62,12 @@ export class PwaService implements OnDestroy {
         if (updates.isEnabled) {
             this.subscriptions.add(updates.versionUpdates.subscribe(event => {
                 if (event.type === 'VERSION_READY') this.ready.set(true);
+                if (event.type === 'VERSION_INSTALLATION_FAILED') {
+                    this.diagnostics.beginAttempt()('worker_update', 'update_install_failed');
+                }
             }));
+            this.subscriptions.add(updates.unrecoverable.subscribe(() =>
+                this.diagnostics.beginAttempt()('worker_update', 'worker_unrecoverable')));
             this.document.addEventListener('visibilitychange', this.visibilityListener);
             this.updateTimer = setInterval(() => this.checkForUpdate(), 6 * 60 * 60 * 1000);
             this.checkForUpdate();
@@ -110,7 +117,12 @@ export class PwaService implements OnDestroy {
 
     public async applyUpdate(): Promise<void> {
         if (!this.authenticated || !this.updateAvailable || !this.updates.isEnabled) return;
-        if (await this.updates.activateUpdate()) window.location.reload();
+        const report = this.diagnostics.beginAttempt();
+        try {
+            if (await this.updates.activateUpdate()) window.location.reload();
+        } catch {
+            report('worker_update', 'update_activation_failed');
+        }
     }
 
     public async refreshApp(): Promise<void> {
@@ -135,7 +147,8 @@ export class PwaService implements OnDestroy {
 
     private checkForUpdate(): void {
         if (!this.updates.isEnabled) return;
-        void this.updates.checkForUpdate().catch(() => undefined);
+        const report = this.diagnostics.beginAttempt();
+        void this.updates.checkForUpdate().catch(() => report('worker_update', 'update_check_failed'));
     }
 
     private clearOfflineState(): void {

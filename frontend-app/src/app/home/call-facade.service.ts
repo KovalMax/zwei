@@ -1,5 +1,6 @@
 import {audioDeviceLabel, audioDevices, hasAudioOutputSink} from './audio-devices';
-import {Injectable, OnDestroy} from '@angular/core';
+import {Injectable, OnDestroy, Optional} from '@angular/core';
+import {ClientDiagnosticsService} from '../shared/client-diagnostics.service';
 import {preferredCapture, readPreference} from '../shared/browser-preferences';
 import {BehaviorSubject, Subscription} from 'rxjs';
 import {CallAcceptedSocketEvent, CallPayload, CallSignal, CallSignalSocketEvent, CallSocketEvent, ClientSocketEvent, DataProviderService, ICEServer} from './data-provider.service';
@@ -91,7 +92,7 @@ export class CallFacade implements OnDestroy {
     private readonly deviceChangeListener = (): void => { void this.refreshDevices(); };
     public readonly state$ = this.stateSubject.asObservable();
 
-    public constructor(private readonly dataProvider: DataProviderService) {
+    public constructor(private readonly dataProvider: DataProviderService, @Optional() private readonly diagnostics?: ClientDiagnosticsService) {
         this.subscription = new Subscription();
         this.subscription.add(this.dataProvider.getObservable().subscribe(event => { if (event.type.startsWith('call.')) this.handleEvent(event as CallSocketEvent); }));
         this.subscription.add(this.dataProvider.readyChanges.subscribe(ready => {
@@ -211,7 +212,9 @@ export class CallFacade implements OnDestroy {
             stream = await navigator.mediaDevices.getDisplayMedia(displayOptions);
         } catch (error: unknown) {
             const name = typeof error === 'object' && error !== null && 'name' in error && typeof error.name === 'string' ? error.name : '';
-            if (name !== 'AbortError' && name !== 'NotAllowedError' && current()) this.setState({...this.state, statusLabel: 'Screen sharing is unavailable.', errorLabel: 'Screen sharing is unavailable.'});
+            if (name !== 'AbortError' && name !== 'NotAllowedError' && current()) {
+                this.setState({...this.state, statusLabel: 'Screen sharing is unavailable.', errorLabel: 'Screen sharing is unavailable.'}, 'screen_share_failed');
+            }
             return;
         }
         if (!current()) {
@@ -271,7 +274,7 @@ export class CallFacade implements OnDestroy {
             if (current()) this.sendSignal({type: 'screen-share-started'}, generation, callID);
             await this.createAndSendOffer(generation, connection, callID);
         } catch {
-            if (current()) this.setState({...this.state, statusLabel: 'Screen sharing could not start.', errorLabel: 'Screen sharing could not start.'});
+            if (current()) this.setState({...this.state, statusLabel: 'Screen sharing could not start.', errorLabel: 'Screen sharing could not start.'}, 'screen_share_failed');
         } finally {
             if (!published) {
                 this.releaseDisplay(stream);
@@ -946,7 +949,12 @@ export class CallFacade implements OnDestroy {
     private peerFor(payload: CallPayload): string { return this.state.role === 'caller' ? payload.recipient_id : payload.caller_id; }
     private rejectionLabel(error: string): string { const value = error.toLowerCase(); return value.includes('busy') ? 'The recipient is busy.' : value.includes('answer') || value.includes('timeout') ? 'No answer.' : 'Call unavailable.'; }
     private videoGeneration?: number;
-    private setState(state: CallState): void {
+    private setState(state: CallState, failure: 'call_failed' | 'screen_share_failed' = 'call_failed'): void {
+        const previous = this.state;
+        const outcome = state.cameraError && state.cameraError !== previous.cameraError ? 'camera_failed'
+            : state.audioPlaybackBlocked && !previous.audioPlaybackBlocked ? 'playback_blocked'
+            : state.errorLabel && state.errorLabel !== previous.errorLabel ? failure : undefined;
+        if (outcome) this.diagnostics?.beginAttempt()('direct_call', outcome, 0, undefined, state.supportRef);
         this.stateSubject.next(Object.freeze({...state}));
         if (this.videoGeneration === this.callGeneration && this.state.phase === 'active' && this.state.cameraReady) {
             this.videoGeneration = undefined;
