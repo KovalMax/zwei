@@ -43,6 +43,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/auth/push-subscription/current", h.deleteCurrentPushSubscription)
 	mux.HandleFunc("POST /api/auth/ws-ticket", h.websocketTicket)
 	mux.HandleFunc("POST /api/auth/activate", h.activate)
+	mux.HandleFunc("POST /api/auth/activate/reset", h.resetPassword)
+	mux.HandleFunc("PUT /api/admin/users/{id}/email", h.manageAccess)
+	mux.HandleFunc("POST /api/admin/users/{id}/reset", h.manageAccess)
 	mux.HandleFunc("GET /api/auth/me", h.me)
 	mux.HandleFunc("PATCH /api/auth/me", h.updateMe)
 	mux.HandleFunc("GET /api/auth/media-policy", h.mediaPolicy)
@@ -440,6 +443,68 @@ func (h *Handler) adminMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	runtime.WriteJSON(w, http.StatusOK, map[string]any{"id": adminID, "admin": true})
+}
+
+func (h *Handler) resetPassword(w http.ResponseWriter, r *http.Request) {
+	if !h.authHostAllowed(w, r) {
+		return
+	}
+	var input struct{ Token, Password string }
+	if !decodeJSON(w, r, &input) {
+		errorJSON(w, 400, "invalid request")
+		return
+	}
+	err := h.auth.ResetPassword(r.Context(), input.Token, input.Password)
+	if errors.Is(err, application.ErrInvalidInput) {
+		errorJSON(w, 400, "invalid password or reset link")
+		return
+	}
+	if err != nil {
+		errorJSON(w, 503, "reset unavailable")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) manageAccess(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.adminID(w, r)
+	if !ok {
+		return
+	}
+	target, err := uuid.Parse(r.PathValue("id"))
+	var input struct {
+		Current string `json:"current"`
+		Email   string `json:"email"`
+	}
+	if err != nil || !decodeJSON(w, r, &input) || input.Current == "" {
+		errorJSON(w, 400, "invalid account")
+		return
+	}
+	if r.Method == http.MethodPut {
+		err = h.admins.ChangeLoginEmail(r.Context(), actor, target, input.Current, input.Email)
+	} else {
+		if input.Email != "" {
+			errorJSON(w, 400, "unexpected recipient")
+			return
+		}
+		err = h.admins.SendReset(r.Context(), actor, target, input.Current)
+	}
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, application.ErrInvalidInput):
+		errorJSON(w, 400, "invalid email")
+	case errors.Is(err, application.ErrEmailAlreadyRegistered):
+		errorJSON(w, 409, "email unavailable")
+	case errors.Is(err, application.ErrAccountChanged):
+		errorJSON(w, 412, "account changed")
+	case errors.Is(err, application.ErrResetCooldown):
+		errorJSON(w, 429, "wait one minute")
+	case errors.Is(err, application.ErrResetMail):
+		errorJSON(w, 503, "delivery failed")
+	default:
+		h.adminError(w, err, "account update failed")
+	}
 }
 
 func (h *Handler) activateUser(w http.ResponseWriter, r *http.Request) {

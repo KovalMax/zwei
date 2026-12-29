@@ -29,12 +29,13 @@ type User struct {
 }
 
 type AdminUser struct {
-	ID            uuid.UUID `json:"id"`
-	Email         string    `json:"email"`
-	DisplayName   string    `json:"display_name"`
-	KYCStatus     KYCStatus `json:"kyc_status"`
-	CreatedAt     time.Time `json:"created_at"`
-	EmailVerified bool      `json:"email_verified"`
+	CanManageAccess bool      `json:"can_manage_access"`
+	ID              uuid.UUID `json:"id"`
+	Email           string    `json:"email"`
+	DisplayName     string    `json:"display_name"`
+	KYCStatus       KYCStatus `json:"kyc_status"`
+	CreatedAt       time.Time `json:"created_at"`
+	EmailVerified   bool      `json:"email_verified"`
 }
 
 type Invitation struct {

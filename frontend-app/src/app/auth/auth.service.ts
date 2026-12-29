@@ -109,6 +109,11 @@ export class AuthService {
     activate(token: string): Observable<{status: string}> {
         return this.http.post<{status: string}>(this.host.authEndpoint('activate'), {}, {params: {token}});
     }
+    resetPassword(token: string, password: string): Observable<void> {
+        if (this.host.isAdminHost()) return throwError(() => new PasswordSetupHostError());
+        return this.http.post<void>(`${this.host.authEndpoint('activate')}/reset`, {token, password});
+    }
+
     setupPassword(token: string, password: string): Observable<PasswordSetupOutcome> {
         if (this.host.isAdminHost()) return throwError(() => new PasswordSetupHostError());
         return this.browser.setup({setupToken: token, password, deviceId: getDeviceID(), deviceName: 'Browser'}).pipe(

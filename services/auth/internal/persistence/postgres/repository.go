@@ -371,7 +371,8 @@ func (r *Repository) IsAdmin(ctx context.Context, userID uuid.UUID) (bool, error
 }
 
 func (r *Repository) ListAdminUsers(ctx context.Context) ([]user.AdminUser, error) {
-	rows, err := r.db.Query(ctx, `SELECT id, email, display_name, kyc_status, created_at, email_verified_at IS NOT NULL FROM users ORDER BY created_at DESC, id DESC`)
+	rows, err := r.db.Query(ctx, `SELECT id, email, display_name, kyc_status, created_at, email_verified_at IS NOT NULL,
+		kyc_status=$1 AND `+managedAccount+` FROM users ORDER BY created_at DESC, id DESC`, user.KYCActive)
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +380,7 @@ func (r *Repository) ListAdminUsers(ctx context.Context) ([]user.AdminUser, erro
 	users := make([]user.AdminUser, 0)
 	for rows.Next() {
 		var account user.AdminUser
-		if err := rows.Scan(&account.ID, &account.Email, &account.DisplayName, &account.KYCStatus, &account.CreatedAt, &account.EmailVerified); err != nil {
+		if err := rows.Scan(&account.ID, &account.Email, &account.DisplayName, &account.KYCStatus, &account.CreatedAt, &account.EmailVerified, &account.CanManageAccess); err != nil {
 			return nil, err
 		}
 		users = append(users, account)

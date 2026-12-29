@@ -7,7 +7,6 @@ import {AuthGuard} from './auth/auth.guard';
 import {AuthResolver} from './auth/auth.resolver';
 import {AdminGuard} from './auth/admin.guard';
 import {PendingComponent} from './pending/pending.component';
-import {ActivationComponent} from './activation/activation.component';
 import {RootRedirectComponent} from './shared/root-redirect/root-redirect.component';
 
 const routes: Routes = [
@@ -18,7 +17,7 @@ const routes: Routes = [
     {path: 'home', canActivate: [AuthGuard], loadChildren: () => import('./home/home.module').then(module => module.HomeModule)},
     {path: 'profile', component: ProfileComponent, canActivate: [AuthGuard]},
     {path: 'pending', component: PendingComponent},
-    {path: 'activate', component: ActivationComponent},
+    {path: 'activate', loadComponent: () => import('./activation/activation.component').then(m => m.ActivationComponent)},
     {
         path: 'admin',
         canActivate: [AdminGuard],

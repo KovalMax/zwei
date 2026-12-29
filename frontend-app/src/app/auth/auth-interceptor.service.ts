@@ -24,6 +24,7 @@ export class AuthInterceptorService implements HttpInterceptor {
 
     intercept(req: HttpRequest<unknown>, next: HttpHandler): Observable<HttpEvent<unknown>> {
         if (req.context.get(SKIP_AUTH_INTERCEPTOR)) return next.handle(req);
+        if (req.url === `${this.host.authEndpoint('activate')}/reset`) return next.handle(req);
         // Rotation and logout must never recursively attempt rotation. Logout may
         // already carry the token issued by a pending refresh.
         if (this.isRefreshRequest(req.url) || req.url === this.host.authEndpoint('logout') ||

@@ -35,7 +35,11 @@
                     <thead><tr><th>Email</th><th>Name</th><th>Status</th><th>Email verification</th><th>Actions</th></tr></thead>
                     <tbody>
                         <tr *ngFor="let user of rows">
-                            <td>{{ user.email }}</td><td>{{ user.display_name }}</td>
+                            <td>
+                                @if (user.can_manage_access) {
+                                    <a style="color:inherit" [routerLink]="['/admin/accounts', user.id]">{{ user.email }}</a>
+                                } @else { {{ user.email }} }
+                            </td><td>{{ user.display_name }}</td>
                             <td><span class="status" [class]="'status-' + user.kyc_status">{{ statusLabel(user.kyc_status) }}</span></td>
                             <td>{{ user.email_verified ? 'Verified' : 'Waiting' }}</td>
                             <td class="actions"><button *ngIf="canResendActivation(user)" class="action-button action-resend" type="button" [disabled]="isResendingActivation(user)" [attr.aria-busy]="isResendingActivation(user)" aria-label="Resend activation link" title="Resend activation link" (click)="resendActivation(user)"><zwei-icon name="mail"></zwei-icon></button><button *ngIf="!canResendActivation(user)" class="action-button action-activate" type="button" [disabled]="!canActivate(user)" aria-label="Activate account" (click)="activate(user)"><zwei-icon name="check"></zwei-icon></button><button class="action-button action-block" type="button" [disabled]="user.kyc_status === 3" aria-label="Block account" (click)="block(user)"><zwei-icon name="block"></zwei-icon></button></td>

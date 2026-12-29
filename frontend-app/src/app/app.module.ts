@@ -12,7 +12,6 @@ import {AuthService} from './auth/auth.service';
 import {AuthInterceptorService} from './auth/auth-interceptor.service';
 import {RegistrationService} from './registration/registration.service';
 import {PendingComponent} from './pending/pending.component';
-import {ActivationComponent} from './activation/activation.component';
 import {RootRedirectComponent} from './shared/root-redirect/root-redirect.component';
 import {ServiceWorkerModule} from '@angular/service-worker';
 import {environment} from '../environments/environment';
@@ -25,7 +24,6 @@ import {SharedModule} from './shared/shared.module';
         LoginComponent,
         RegistrationComponent,
         PendingComponent,
-        ActivationComponent,
         RootRedirectComponent,
     ],
     imports: [

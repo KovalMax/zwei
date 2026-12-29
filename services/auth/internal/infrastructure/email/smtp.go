@@ -46,6 +46,14 @@ func (s *SMTP) SendActivation(ctx context.Context, recipient, displayName, link 
 	}, false)
 }
 
+func (s *SMTP) SendPasswordReset(ctx context.Context, recipient, link string) error {
+	return s.send(ctx, recipient, accountMessage{
+		Subject: "Reset your Zwei password", Heading: "Reset your password", Action: "Reset password",
+		Greeting: "Hello,", Purpose: "An administrator requested a password reset for your account.",
+		Expiry: "This single-use link expires in 30 minutes.", Detail: "If you did not request this change, ignore this email.", Link: link,
+	}, false)
+}
+
 func (s *SMTP) SendPasswordSetup(ctx context.Context, recipient, displayName, link string) error {
 	return s.send(ctx, recipient, accountMessage{
 		Subject: "Set your Zwei account password", Heading: "Set your account password", Action: "Set password",

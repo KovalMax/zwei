@@ -1,0 +1,23 @@
+<main>
+    <article>
+        <a routerLink="/admin">Back to accounts</a>
+        <h1>Manage account</h1>
+        @if (account(); as user) {
+            <strong>{{ user.display_name }}</strong>
+            <form (ngSubmit)="submit('save')">
+                <h2>Login email</h2>
+                <p>Saving immediately approves this address and signs the user out on all devices.</p>
+                <label>Email address
+                    <input type="email" autocomplete="off" [formControl]="email" [readonly]="busy()">
+                </label>
+                @if (email.invalid && email.touched) { <p role="alert">Enter a valid email address.</p> }
+                <button type="submit" [disabled]="busy() || email.invalid || !changed">Save email</button>
+            </form>
+            <h2>Password reset</h2>
+            <p>Send a single-use link to <strong>{{ user.email }}</strong>. It expires in 30 minutes.</p>
+            @if (changed) { <p>Save or undo your email change first.</p> }
+            <button type="button" [disabled]="busy() || changed" (click)="submit('send')">Send reset link</button>
+        }
+        <p role="status">{{ busy() ? 'Working…' : feedback() }}</p>
+    </article>
+</main>
