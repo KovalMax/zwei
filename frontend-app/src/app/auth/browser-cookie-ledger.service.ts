@@ -269,7 +269,7 @@ export class BrowserCookieLedgerService {
                 assertCurrent();
                 if (error instanceof HttpErrorResponse && error.status === 431 && ledgerErrorReason(error.error) === 'browser_cookie_capacity') {
                     const recovery = route === 'reserve' && field(error.error, 'recovery_available') === true;
-                    return throwError(() => new BrowserCookieLedgerError('capacity', recovery));
+                    return throwError(() => new BrowserCookieLedgerError('capacity', recovery, error.headers.get('X-Request-ID') ?? undefined));
                 }
                 return throwError(() => error);
             }),

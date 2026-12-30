@@ -158,6 +158,7 @@ func (h *browserV3Cookies) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	origin, allowed := h.bindings[r.Host]
 	origins := r.Header.Values("Origin")
 	if !allowed || origin == "" || len(origins) != 1 || origins[0] != origin {
+		logCookieReason(w, "origin_rejected")
 		errorJSON(w, http.StatusForbidden, "browser origin not allowed")
 		return
 	}
@@ -494,6 +495,9 @@ func (h *browserV3Cookies) reserve(w http.ResponseWriter, r *http.Request, field
 		if errors.Is(err, application.ErrBrowserCookieCapacity) &&
 			(cmd.Purpose == application.BrowserCookiePassword || cmd.Purpose == application.BrowserCookieOTP ||
 				cmd.Purpose == application.BrowserCookieRotation) {
+			slog.InfoContext(r.Context(), "cookie recovery", "request_id", w.Header().Get("X-Request-ID"),
+				"reason", "capacity", "cookie_count_bucket", sizeBucket(len(jar.values), 4, 16, 32),
+				"header_bytes_bucket", sizeBucket(len(r.Header.Get("Cookie")), 2048, 4096, 8192))
 			runtime.WriteJSON(w, http.StatusRequestHeaderFieldsTooLarge, map[string]any{
 				"error": "browser cookie capacity", "reason": "browser_cookie_capacity", "recovery_available": true,
 			})
@@ -576,7 +580,25 @@ func withBrowserV3Scope(w http.ResponseWriter, r *http.Request, fields map[strin
 	}
 }
 
+func sizeBucket(value, low, medium, high int) int {
+	switch {
+	case value >= high:
+		return high
+	case value >= medium:
+		return medium
+	case value >= low:
+		return low
+	default:
+		return 0
+	}
+}
+
+func logCookieReason(w http.ResponseWriter, reason string) {
+	slog.Info("cookie recovery", "request_id", w.Header().Get("X-Request-ID"), "reason", reason)
+}
+
 func browserV3ScopeConflictError(w http.ResponseWriter) {
+	logCookieReason(w, "scope_conflict")
 	runtime.WriteJSON(w, http.StatusConflict, map[string]string{
 		"error":  "browser cookie scope conflict",
 		"reason": "browser_cookie_scope_conflict",
@@ -598,10 +620,17 @@ func browserV3Error(w http.ResponseWriter, err error) {
 		w.Header().Set("Access-Control-Expose-Headers", "Retry-After, X-Request-ID")
 		errorJSON(w, http.StatusTooManyRequests, "password sign-in temporarily limited")
 	case errors.Is(err, application.ErrBrowserCookieCapacity):
+		logCookieReason(w, "capacity")
 		runtime.WriteJSON(w, http.StatusRequestHeaderFieldsTooLarge, map[string]string{"error": "browser cookie capacity", "reason": "browser_cookie_capacity"})
 	case errors.Is(err, application.ErrBrowserCookieLedgerCapacity):
+		logCookieReason(w, "ledger_capacity")
 		runtime.WriteJSON(w, http.StatusConflict, map[string]string{"error": "browser cookie ledger capacity", "reason": "browser_cookie_ledger_capacity"})
 	case errors.Is(err, application.ErrBrowserCookieReservation), errors.Is(err, application.ErrBrowserCookieRequestUsed):
+		if errors.Is(err, application.ErrBrowserCookieRequestUsed) {
+			logCookieReason(w, "request_used")
+		} else {
+			logCookieReason(w, "reservation_unavailable")
+		}
 		errorJSON(w, http.StatusConflict, "browser cookie operation not available")
 	default:
 		errorJSON(w, http.StatusServiceUnavailable, "browser cookie ledger unavailable")

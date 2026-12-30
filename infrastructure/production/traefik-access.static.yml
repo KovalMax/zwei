@@ -1,0 +1,13 @@
+# Merge into the shared edge's STATIC configuration, outside the dynamic provider.
+accessLog:
+  format: json
+  fields:
+    defaultMode: drop
+    names:
+      RouterName: keep
+      DownstreamStatus: keep
+      OriginStatus: keep
+      Duration: keep
+      OriginDuration: keep
+    headers:
+      defaultMode: drop

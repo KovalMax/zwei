@@ -1,0 +1,20 @@
+[Unit]
+Description=Collect sanitized Zwei diagnostics
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/zwei/observability.py collect
+StateDirectory=zwei-observability
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=50
+MemoryMax=128M
+CPUQuota=30%
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX
+SyslogLevelPrefix=true

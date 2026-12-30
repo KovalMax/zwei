@@ -9,7 +9,8 @@ COPY frontend-app/ ./
 # This deployment ships only the v3 browser-auth client.
 ARG FRONTEND_BUILD_CONFIGURATION=production,auth-v3
 RUN test "$FRONTEND_BUILD_CONFIGURATION" = production,auth-v3 \
-    && npm run build -- --configuration production,auth-v3
+    && npm run build -- --configuration production,auth-v3 \
+    && find dist/messenger/browser -type f -name '*.map' -delete
 
 FROM nginx:1.30.6-alpine
 

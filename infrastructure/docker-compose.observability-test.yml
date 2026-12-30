@@ -1,0 +1,8 @@
+services:
+  checks:
+    image: python:3.11-bookworm
+    working_dir: /repo
+    volumes:
+      - ..:/repo:ro
+    network_mode: none
+    command: python3 -B -m unittest infrastructure.production.test_observability infrastructure.production.test_export_realtime_logs

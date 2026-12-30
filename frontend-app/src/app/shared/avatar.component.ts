@@ -4,6 +4,7 @@ import {takeUntilDestroyed} from '@angular/core/rxjs-interop';
 import {catchError, filter, fromEvent, merge, of, switchMap, timer} from 'rxjs';
 import {backends} from '../../environments/environment';
 import {PictureDirectory} from './picture-directory.service';
+import {ClientDiagnosticsService} from './client-diagnostics.service';
 import {AvatarEditorComponent} from './avatar-editor.component';
 
 interface Picture {jpeg: string | null; bio: string}
@@ -17,7 +18,7 @@ interface Picture {jpeg: string | null; bio: string}
             @if (pending(); as draft) {
                 @if (draft.preview) { <img alt="" [src]="draft.preview"> } @else { {{ initials() }} }
             } @else if (picture()?.jpeg; as jpeg) {
-                <img alt="" [src]="'data:image/jpeg;base64,' + jpeg" (error)="picture.set(null)">
+                <img alt="" [src]="'data:image/jpeg;base64,' + jpeg" (error)="renderFailed()">
             } @else { {{ initials() }} }
         </span>
         @if (showBio() && picture()?.bio) { <span class="bio">{{ picture()?.bio }}</span> }
@@ -68,6 +69,12 @@ export class AvatarComponent {
     private readonly destroyRef = inject(DestroyRef);
     private readonly http = inject(HttpClient);
     private readonly directory = inject(PictureDirectory, {optional: true});
+    private readonly diagnostics = inject(ClientDiagnosticsService);
+
+    protected renderFailed(): void {
+        this.picture.set(null);
+        this.diagnostics.beginAttempt()('pictures', 'picture_render_failed');
+    }
     private readonly visible = signal(false);
     private readonly version = signal(0);
     private pictureURL(id: string): string {

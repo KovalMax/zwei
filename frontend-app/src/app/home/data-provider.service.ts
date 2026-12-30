@@ -544,6 +544,7 @@ export class DataProviderService {
     private started = false;
     private closed = false;
     private reconnectAttempt = 0;
+    private recoveryReport?: ReturnType<ClientDiagnosticsService['beginAttempt']>;
     private reconnectTimer?: number;
     private connectionGeneration = 0;
     private readonly readySubject = new BehaviorSubject<boolean>(false);
@@ -719,7 +720,11 @@ export class DataProviderService {
 
     private scheduleReconnect(): void {
         if (this.closed || this.reconnectTimer !== undefined) return;
-        if (this.reconnectAttempt === 2) this.diagnostics?.beginAttempt()('realtime', 'reconnect_stalled');
+        if (!this.reconnectAttempt) {
+            this.diagnostics?.note('socket_lost');
+            this.recoveryReport = this.diagnostics?.beginAttempt();
+        }
+        if (this.reconnectAttempt === 2) this.recoveryReport?.('realtime', 'reconnect_stalled');
         this.connectionGeneration += 1;
         this.ticketSubscription?.unsubscribe();
         this.ticketSubscription = undefined;
@@ -756,6 +761,9 @@ export class DataProviderService {
 
     private completeRecoveryIfReady(): void {
         if (this.closed || !this.socketOpen || this.recoveryPending || this.recoveryRequestID || !this.presenceSnapshotReceived) return;
+        this.diagnostics?.note('socket_ready');
+        if (this.reconnectAttempt >= 3) this.recoveryReport?.('realtime', 'recovered');
+        this.recoveryReport = undefined;
         this.reconnectAttempt = 0;
         this.socketReady = true;
         this.readySubject.next(true);

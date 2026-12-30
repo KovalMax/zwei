@@ -243,6 +243,37 @@ func (h *Hub) callPushQueue() callpush.Enqueuer {
 }
 
 // RequestError preserves client correlation data when a command is rejected.
+type rateRejection struct {
+	operation   string
+	unavailable bool
+}
+
+func (e rateRejection) Error() string { return e.operation + " rate limit exceeded" }
+
+var errPresenceUnavailable = errors.New("presence unavailable")
+
+// RejectionReason is bounded and independent of the public v4 error text.
+func RejectionReason(err error) string {
+	var rate rateRejection
+	switch {
+	case errors.As(err, &rate):
+		if rate.unavailable {
+			return "limiter_unavailable"
+		}
+		return "rate_limited"
+	case errors.Is(err, errPresenceUnavailable):
+		return "presence_unavailable"
+	case errors.Is(err, messaging.ErrInvalidMessage):
+		return "invalid_message"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	default:
+		return callErrorReason(err)
+	}
+}
+
 type RequestError struct {
 	RequestID  string
 	SupportRef uuid.UUID
@@ -1043,14 +1074,14 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 		defer cancel()
 		limiter := h.rates.realtime
 		if limiter == nil {
-			return &RequestError{RequestID: request.RequestID, Err: errors.New("call rate limit exceeded")}
+			return &RequestError{RequestID: request.RequestID, Err: rateRejection{"call", true}}
 		}
 		allowed, err := allowRealtimeCallCommand(operationCtx, limiter, client.Identity().UserID, request.Type)
 		if err != nil || !allowed {
 			if ctxErr := operationCtx.Err(); ctxErr != nil {
 				return &RequestError{RequestID: request.RequestID, Err: ctxErr}
 			}
-			return &RequestError{RequestID: request.RequestID, Err: errors.New("call rate limit exceeded")}
+			return &RequestError{RequestID: request.RequestID, Err: rateRejection{"call", err != nil}}
 		}
 		if request.Type == "group.call.sync" {
 			return h.handleGroupRoomSync(operationCtx, client, request.RequestID, request.Payload.ConversationID, request.Payload.RoomID, request.Payload.Generation)
@@ -1072,17 +1103,17 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 	if request.Type == "presence.refresh" {
 		limiter := h.rates.realtime
 		if limiter == nil {
-			return &RequestError{RequestID: request.RequestID, Err: errors.New("presence refresh rate limit exceeded")}
+			return &RequestError{RequestID: request.RequestID, Err: rateRejection{"presence refresh", true}}
 		}
 		allowed, err := limiter.AllowPresenceRefresh(ctx, client.Identity().UserID)
 		if err != nil || !allowed {
-			return &RequestError{RequestID: request.RequestID, Err: errors.New("presence refresh rate limit exceeded")}
+			return &RequestError{RequestID: request.RequestID, Err: rateRejection{"presence refresh", err != nil}}
 		}
 		if tracker := h.activity; tracker != nil && request.Payload.Activity {
 			h.warnPresenceFailure(ctx, "activity", tracker.Activity(ctx, client.Identity().UserID))
 		}
 		if !h.sendPresenceSnapshot(ctx, client) {
-			return &RequestError{RequestID: request.RequestID, Err: errors.New("presence unavailable")}
+			return &RequestError{RequestID: request.RequestID, Err: errPresenceUnavailable}
 		}
 		return nil
 	}
@@ -1107,11 +1138,11 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 		}
 		limiter := h.rates.realtime
 		if limiter == nil {
-			return &RequestError{RequestID: request.RequestID, Err: errors.New("call rate limit exceeded")}
+			return &RequestError{RequestID: request.RequestID, Err: rateRejection{"call", true}}
 		}
 		allowed, err := allowRealtimeCallCommand(ctx, limiter, client.Identity().UserID, request.Type)
 		if err != nil || !allowed {
-			return &RequestError{RequestID: request.RequestID, Err: errors.New("call rate limit exceeded")}
+			return &RequestError{RequestID: request.RequestID, Err: rateRejection{"call", err != nil}}
 		}
 		video := request.Type == "call.start" && string(request.Payload.Video) == "true"
 		includeVideo := request.Type == "call.recover" && request.Payload.SupportsVideo
@@ -1120,11 +1151,11 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 	if request.Type == "conversation.read" {
 		limiter := h.rates.realtime
 		if limiter == nil {
-			return &RequestError{RequestID: request.RequestID, Err: errors.New("read rate limit exceeded")}
+			return &RequestError{RequestID: request.RequestID, Err: rateRejection{"read", true}}
 		}
 		allowed, err := limiter.AllowRead(ctx, client.Identity().UserID)
 		if err != nil || !allowed {
-			return &RequestError{RequestID: request.RequestID, Err: errors.New("read rate limit exceeded")}
+			return &RequestError{RequestID: request.RequestID, Err: rateRejection{"read", err != nil}}
 		}
 		if h.cursors == nil || request.Payload.Sequence < 1 {
 			return &RequestError{RequestID: request.RequestID, Err: errors.New("read cursor unavailable")}
@@ -1191,11 +1222,11 @@ func (h *Hub) HandleVersion(ctx context.Context, client Client, protocolVersion 
 	}
 	limiter := h.rates.message
 	if limiter == nil {
-		return &RequestError{RequestID: request.RequestID, Err: errors.New("message rate limit exceeded")}
+		return &RequestError{RequestID: request.RequestID, Err: rateRejection{"message", true}}
 	}
 	allowed, err := limiter.AllowMessage(ctx, client.Identity().UserID)
 	if err != nil || !allowed {
-		return &RequestError{RequestID: request.RequestID, Err: errors.New("message rate limit exceeded")}
+		return &RequestError{RequestID: request.RequestID, Err: rateRejection{"message", err != nil}}
 	}
 	message, created, err := h.sender.Send(ctx, messaging.SendRequest{SenderID: client.Identity().UserID, ConversationID: request.Payload.ConversationID, ClientMessageID: request.Payload.ClientMessageID, Body: request.Payload.Body, BodyFormat: request.Payload.BodyFormat, ContentType: request.Payload.ContentType, Mentions: request.Payload.Mentions, ReplyToMessageID: replyTo})
 	if err != nil {
@@ -1512,11 +1543,11 @@ func (h *Hub) handleReconcile(ctx context.Context, client Client, requestID stri
 	}
 	limiter := h.rates.reconciliation
 	if limiter == nil {
-		return &RequestError{RequestID: requestID, Err: errors.New("reconciliation rate limit exceeded")}
+		return &RequestError{RequestID: requestID, Err: rateRejection{"reconciliation", true}}
 	}
 	allowed, err := limiter.AllowReconciliation(ctx, client.Identity().UserID)
 	if err != nil || !allowed {
-		return &RequestError{RequestID: requestID, Err: errors.New("reconciliation rate limit exceeded")}
+		return &RequestError{RequestID: requestID, Err: rateRejection{"reconciliation", err != nil}}
 	}
 	reconciliation, err := h.reconcile.Reconcile(ctx, client.Identity().UserID, conversationID, afterSequence, ReconciliationMessageLimit)
 	if err != nil {

@@ -417,6 +417,9 @@ func TestHubRejectsRateLimitedRealtimeCommands(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			err := NewHub(nil, nil, rateLimitedCoordinator{}, nil, nil, nil, nil).Handle(context.Background(), testClient{}, []byte(test.payload))
+			if reason := RejectionReason(err); reason != "rate_limited" {
+				t.Fatalf("rejection reason = %q", reason)
+			}
 			var requestError *RequestError
 			if !errors.As(err, &requestError) || requestError.Error() != test.want {
 				t.Fatalf("error = %v, want %q", err, test.want)
@@ -492,6 +495,9 @@ func TestHubRejectsRealtimeCommandsWhenSharedRateCoordinatorFails(t *testing.T) 
 			}
 			hub := NewHub(nil, presence, failingRealtimeRateCoordinator{err: errors.New("redis unavailable")}, nil, cursors, calls, nil)
 			err := hub.Handle(context.Background(), client, []byte(test.request))
+			if reason := RejectionReason(err); reason != "limiter_unavailable" {
+				t.Fatalf("rejection reason = %q", reason)
+			}
 			var requestError *RequestError
 			if !errors.As(err, &requestError) || requestError.Error() != test.want {
 				t.Fatalf("error = %v, want %q", err, test.want)

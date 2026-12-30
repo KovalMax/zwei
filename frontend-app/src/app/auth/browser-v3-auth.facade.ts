@@ -246,6 +246,7 @@ export class BrowserV3AuthFacade implements OnDestroy {
     };
 
     private clear(requireSignIn = true): void {
+        if (this.ownedBinding) this.diagnostics.resetSession();
         this.revision++;
         if (requireSignIn) this.mustSignIn = true;
         this.ownedBinding = undefined;
@@ -253,7 +254,10 @@ export class BrowserV3AuthFacade implements OnDestroy {
     }
 
     private publish(session: BrowserV3Session, explicit: boolean): Token {
-        if (!sameV3Binding(this.adapter.selectedBinding(), session.binding)) throw new BrowserCookieLedgerError('scope-changed');
+        if (!sameV3Binding(this.adapter.selectedBinding(), session.binding)) {
+            this.diagnostics.beginAttempt()('account_session', 'session_mismatch');
+            throw new BrowserCookieLedgerError('scope-changed');
+        }
         this.mustSignIn = false;
         this.restoreFailure = null;
         this.ownedBinding = session.binding;
@@ -262,7 +266,10 @@ export class BrowserV3AuthFacade implements OnDestroy {
         const lifetimeMs = session.token.expires_in * 1000;
         const renewalLeadMs = Math.min(5_000, lifetimeMs / 10);
         const token = {...session.token, expires_in: Date.now() + lifetimeMs - renewalLeadMs};
-        if (explicit) this.accepted.next();
+        if (explicit) {
+            this.diagnostics.resetSession();
+            this.accepted.next();
+        }
         this.token.next(token);
         return token;
     }

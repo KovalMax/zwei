@@ -77,6 +77,7 @@ interface UnreadRefresh {
 }
 
 interface OutgoingMessage {
+    delayedReport?: ReturnType<ClientDiagnosticsService['beginAttempt']>;
     readonly message: Readonly<Message>;
     readonly command: ReturnType<typeof toMessageSendEvent>;
     readonly group: boolean;
@@ -481,6 +482,8 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
     private outgoingResumeAt = 0;
     private outgoingRejectionBackoff = 0;
     private historyLoadID = 0;
+    private scrollCheck?: number;
+    private resumeCheck?: number;
     private preserveHistoryScroll?: {conversationID: string; scrollTop: number; scrollHeight: number};
     public onlineUserIDs = new Set<string>();
     public peerStates: Record<string, 'away' | 'dnd'> = {};
@@ -502,8 +505,9 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
     private callTimer?: number;
     private conversationRefreshGeneration = 0;
     private conversationSnapshot = new Subscription();
-    private groupPresenceRefreshTimer?: number;
-    private lastGroupPresenceRefreshAt?: number;
+    private presenceRefreshTimer?: number;
+    private lastPresenceRefreshAt?: number;
+    private presenceActivity?: boolean;
     private initialConversationLoadState: 'pending' | 'ready' | 'failed' = 'pending';
     private hasEstablishedConnection = false;
     private recoveryWaitingForConversationSnapshot = false;
@@ -605,7 +609,8 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
                 .subscribe(() => active = true));
             this.socketSubscriptions.add(timer(10000, 10000).subscribe(() => {
                 if (!this.socketReady || document.hidden) return;
-                if (this.dataProvider.send({type: 'presence.refresh', payload: {activity: active}})) active = false;
+                this.requestPresenceRefresh(active);
+                active = false;
             }));
         }
         applyChatAppearance();
@@ -624,6 +629,17 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
                 .subscribe(() => this.updateTypingViewport()));
         }
         this.socketSubscriptions.add(fromEvent(document, 'visibilitychange').subscribe(() => {
+            window.clearTimeout(this.resumeCheck);
+            if (!document.hidden && this.diagnostics) {
+                const report = this.diagnostics.beginAttempt();
+                this.resumeCheck = window.setTimeout(() => {
+                    if (document.hidden || !navigator.onLine || this.readSessionEnded) return;
+                    if (!this.socketReady) report('realtime', 'resume_stalled');
+                    else if (this.selectedConversation && !this.threadHidden && this.messageDraft?.nativeElement.disabled) {
+                        report('chat_history', 'composer_stalled');
+                    }
+                }, 20_000);
+            }
             if (!document.hidden) this.resumeVisibleThread();
         }));
         this.socketSubscriptions.add(this.authService.profile().subscribe({next: profile => {
@@ -654,6 +670,7 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
             this.socketReady = state === 'ready';
             this.recoveryWaitingForConversationSnapshot = state === 'recovering';
             if (!this.socketReady) {
+                this.cancelPresenceRefresh();
                 this.pauseOutgoingMessages();
                 this.cancelReadSubmissions();
             }
@@ -714,6 +731,8 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
     }
 
     public ngOnDestroy(): void {
+        window.clearTimeout(this.resumeCheck);
+        if (this.scrollCheck !== undefined) window.cancelAnimationFrame(this.scrollCheck);
         if (this.confirmation) this.resolveConfirmation(false);
         this.clearSessionDrafts();
         this.historyLoadID++;
@@ -741,7 +760,7 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
         this.clearOutgoingMessages();
         this.stopTyping();
         this.clearRemoteTypingState();
-        window.clearTimeout(this.groupPresenceRefreshTimer);
+        this.cancelPresenceRefresh();
         this.callStateSubscription?.unsubscribe();
         this.groupCallStateSubscription?.unsubscribe();
         this.stopCallTimer();
@@ -1969,7 +1988,7 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
             this.userSearchRequest?.unsubscribe();
             this.selectConversation(this.readConversation(conversation.id) ?? conversation);
             if (video !== undefined && !this.callEntryDisabled) this.startCall(video);
-            this.dataProvider.send({type: 'presence.refresh'});
+            this.requestPresenceRefresh();
         }, error: () => { if (intent === this.navigationIntentVersion) this.contactError = true; }});
         this.socketSubscriptions.add(this.contactRequest);
     }
@@ -2249,6 +2268,7 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
     }
 
     private selectConversationInternal(conversation: Conversation, preserveCallSurface: boolean, acknowledgeMisses = true): void {
+        this.diagnostics?.note('chat_open');
         const authorized = conversation.kind !== 'group' || !conversation.accessNeedsVerification;
         this.receipts?.select(authorized ? conversation.id : undefined, () => this.messages);
         this.changes?.select(authorized ? conversation.id : undefined, authorized);
@@ -2385,6 +2405,7 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
             ...(mentions.length ? {mentions} : {}), createdAt: new Date().toISOString()};
         const outgoing: OutgoingMessage = {message, command, group: conversation.kind === 'group', uncertain: false, retryAt: 0, unansweredAttempts: 0};
         this.outgoingMessages.set(clientMessageId, outgoing);
+        this.diagnostics?.note('send');
         if (!this.pumpOutgoingMessages()) {
             this.outgoingMessages.delete(clientMessageId);
             this.socketReady = false;
@@ -2466,7 +2487,7 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
             const id = event.payload.conversation_id;
             this.refreshConversations();
             if (!this.isKnownDirectConversation(id)) this.groupAccess.conversationCreated(id, this.groupAccessContext(id));
-            this.dataProvider.send({type: 'presence.refresh'});
+            this.requestPresenceRefresh();
             return;
         }
         if (event.type === 'group.membership.changed') {
@@ -2595,6 +2616,9 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
                 : this.messages.map((item, index) => index === pendingIndex ? message : item);
         } else if (!alreadyDisplayed) {
             this.messages = [...this.messages, message];
+        }
+        if (settledRow && this.messages.some(row => row.id === settledRow && row.pending)) {
+            this.diagnostics?.beginAttempt()('message_send', 'pending_after_ack');
         }
         this.loadReplyQuotes();
         this.observeConversationMessage(message, incoming);
@@ -3363,20 +3387,33 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
 
     private requestGroupPresenceRefresh(): void {
         if (this.selectedConversation?.kind !== 'group' || !this.socketReady) return;
-        const minimumInterval = 1_000;
-        const elapsed = this.lastGroupPresenceRefreshAt === undefined ? minimumInterval : Date.now() - this.lastGroupPresenceRefreshAt;
-        if (elapsed >= minimumInterval) {
-            this.lastGroupPresenceRefreshAt = Date.now();
-            this.dataProvider.send({type: 'presence.refresh'});
+        this.requestPresenceRefresh();
+    }
+
+    private cancelPresenceRefresh(): void {
+        window.clearTimeout(this.presenceRefreshTimer);
+        this.presenceRefreshTimer = undefined;
+        this.presenceActivity = undefined;
+    }
+
+    private requestPresenceRefresh(activity?: boolean): void {
+        // The server shares 30 refreshes/minute across every device on the account.
+        // Keep one trailing snapshot and merge activity into it rather than losing it.
+        if (activity !== undefined) this.presenceActivity ||= activity;
+        if (this.presenceRefreshTimer !== undefined) return;
+        const now = performance.now();
+        const wait = this.lastPresenceRefreshAt === undefined ? 0 : 5000 - (now - this.lastPresenceRefreshAt);
+        if (wait > 0) {
+            this.presenceRefreshTimer = window.setTimeout(() => {
+                this.presenceRefreshTimer = undefined;
+                if (this.socketReady) this.requestPresenceRefresh();
+            }, Math.ceil(wait));
             return;
         }
-        if (this.groupPresenceRefreshTimer !== undefined) return;
-        this.groupPresenceRefreshTimer = window.setTimeout(() => {
-            this.groupPresenceRefreshTimer = undefined;
-            if (this.selectedConversation?.kind !== 'group' || !this.socketReady) return;
-            this.lastGroupPresenceRefreshAt = Date.now();
-            this.dataProvider.send({type: 'presence.refresh'});
-        }, minimumInterval - elapsed);
+        const pending = this.presenceActivity;
+        this.lastPresenceRefreshAt = now;
+        if (this.dataProvider.send(pending === undefined ? {type: 'presence.refresh'} :
+            {type: 'presence.refresh', payload: {activity: pending}})) this.presenceActivity = undefined;
     }
 
 
@@ -3669,13 +3706,24 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
         if (before && pendingPush) pendingPush.requestedCursors.add(before);
         this.olderHistoryError = false;
         this.isHistoryLoading = true;
+        const historyReport = this.diagnostics?.beginAttempt();
+        const watchdog = historyReport && window.setTimeout(() => {
+            if (this.isCurrentHistoryLoad(historyLoadID, conversationID) && this.isHistoryLoading && !document.hidden) {
+                historyReport('chat_history', 'history_stalled');
+            }
+        }, 15_000);
         this.socketSubscriptions.add(this.conversationService.history(conversationID, before).pipe(finalize(() => {
+            window.clearTimeout(watchdog);
             if (recoveryFallback) this.releaseOutgoingHistoryWait(historyLoadID);
         })).subscribe({
             next: history => {
                 if (!this.isCurrentHistoryLoad(historyLoadID, conversationID)) {
                     if (recoveryFallback) this.applyFallbackConfirmations(conversationID, historyLoadID, history.messages);
                     return;
+                }
+                this.diagnostics?.note('history_loaded');
+                if (new Set(history.messages.map(row => row.id)).size !== history.messages.length) {
+                    historyReport?.('chat_history', 'duplicate_message');
                 }
                 this.historyLoadError = false;
                 this.historyPullRefreshing = false;
@@ -3730,7 +3778,18 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
                         if (element && this.selectedConversation?.id === conversationID) element.scrollTop = preserveScroll.scrollTop + (element.scrollHeight - preserveScroll.scrollHeight);
                         if (this.preserveHistoryScroll === preserveScroll) this.preserveHistoryScroll = undefined;
                     }, 0);
-                } else if (!prepend && !pushIsCurrent) this.scrollToLatest();
+                } else if (!prepend && !pushIsCurrent) {
+                    this.scrollToLatest();
+                    if (this.scrollCheck !== undefined) window.cancelAnimationFrame(this.scrollCheck);
+                    if (historyReport) this.scrollCheck = window.requestAnimationFrame(() => {
+                        this.scrollCheck = undefined;
+                        const el = this.messageHistory?.nativeElement;
+                        if (!el?.clientHeight || this.threadHidden || this.awayFromLatest || document.hidden ||
+                            !this.isCurrentHistoryLoad(historyLoadID, conversationID) || this.latestScrollFor ||
+                            this.highlightedMessageID || this.preserveHistoryScroll) return;
+                        if (el.scrollHeight - el.scrollTop - el.clientHeight > 80) historyReport('chat_history', 'scroll_mismatch');
+                    });
+                }
             },
             error: () => {
                 if (!this.isCurrentHistoryLoad(historyLoadID, conversationID)) return;
@@ -4056,6 +4115,7 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
         if (!outgoing || message.sequence < 1 || message.kind === 'system' || outgoing.message.conversationId !== message.conversationId ||
             (outgoing.message.senderId && outgoing.message.senderId !== message.senderId)) return undefined;
         this.forgetOutgoingMessage(outgoing);
+        outgoing.delayedReport?.('message_send', 'recovered');
         if (Date.now() >= this.outgoingResumeAt) this.outgoingRejectionBackoff = 0;
         this.sendStatus = '';
         return outgoing.message.id;
@@ -4104,7 +4164,10 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
         this.clearOutgoingAttempt(outgoing);
         const attempts = ++outgoing.unansweredAttempts;
         const exhausted = attempts >= MAX_UNANSWERED_ATTEMPTS;
-        if (attempts === MAX_UNANSWERED_ATTEMPTS) this.diagnostics?.beginAttempt()('message_send', 'delivery_delayed');
+        if (attempts === MAX_UNANSWERED_ATTEMPTS) {
+            outgoing.delayedReport = this.diagnostics?.beginAttempt();
+            outgoing.delayedReport?.('message_send', 'delivery_delayed');
+        }
         outgoing.retryAt = exhausted ? Number.POSITIVE_INFINITY : Date.now() + 1_000 * 2 ** (attempts - 1);
         this.setOutgoingUncertain(outgoing, true);
         this.sendStatus = exhausted ? 'Message acknowledgement delayed. It will retry after reconnecting.' : 'Message acknowledgement delayed. It will retry automatically.';
