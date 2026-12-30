@@ -28,6 +28,7 @@ interface CookieRequestSelector {
 /** Call only during the observable passed to runLocked; never retain it across operations. */
 export interface SelectedBrowserCookieScope {
     readonly id: string;
+    forgetUnconfirmed(): void;
     assertCurrent(): void;
     postSession(route: SessionRoute, fields: Record<string, string>, status: 200 | 202 | 204): Observable<unknown>;
     requestStatus(request: CookieRequestSelector): Observable<BrowserCookieRequestStatus>;
@@ -200,7 +201,7 @@ export class BrowserCookieLedgerService {
         const assertCurrent = () => {
             assertLocked();
             this.assertCurrent(key, attempt);
-            if (recoveredScopeId !== undefined && this.readRecoveredScope(key) !== recoveredScopeId) {
+            if (this.readRecoveredScope(key) !== (recoveredScopeId ?? null)) {
                 throw new BrowserCookieLedgerError('scope-changed');
             }
         };
@@ -212,6 +213,11 @@ export class BrowserCookieLedgerService {
             post(endpoint, route, () => proofFields(scopeId, name), status);
         return {
             id: scopeId,
+            forgetUnconfirmed: () => {
+                assertCurrent();
+                this.writeRecoveredScope(key, null);
+                this.writeAttempt(key, null);
+            },
             assertCurrent,
             postSession: (route, fields, status) => post(new URL('../', endpoint).href, route, () => ({...fields, scope_id: scopeId}), status),
             requestStatus: request => post(endpoint, 'request/status', () => ({
