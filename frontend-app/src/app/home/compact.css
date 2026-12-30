@@ -100,6 +100,8 @@ app-home .workspace .message-history .message-list { width: min(100%, 760px); ga
 app-home .message-list .message-bubble .message-heading { min-height: 44px; margin: 0 0 0 4px; min-width: 0; }
 app-home .message-list .message-own .message-heading { justify-content: flex-end; }
 app-home .message-list .message-bubble:not(.message-own,.message-system) { margin-left: 38px; }
+app-home .message-list .message-bubble.message-own { margin-right: 38px; }
+app-home .message-list .message-own .sender-picture { left: auto; right: -38px; }
 app-home .message-list .sender-picture {
     position: absolute; left: -38px; top: 7px; width: 31px; height: 31px;
     border-radius: 50%; background: var(--zwei-brand-surface); color: var(--zwei-brand-text);

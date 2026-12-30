@@ -3686,6 +3686,8 @@ test('private identity, invisible presence and appearance follow the account', a
       const ctx = canvas.getContext('2d')!;
       ctx.fillStyle = '#008573';
       ctx.fillRect(0,0,120,80);
+      ctx.fillStyle = '#ff0000';
+      ctx.fillRect(0,0,16,80);
       return canvas.toDataURL().split(',')[1];
     });
     const upload = owner.locator('app-avatar.edit input[type=file]');
@@ -3695,7 +3697,60 @@ test('private identity, invisible presence and appearance follow the account', a
     await upload.setInputFiles({name: 'broken.png', mimeType: 'image/png', buffer: Buffer.from('not an image')});
     await expect(edit.getByRole('alert')).toContainText('This picture could not be opened');
     await upload.setInputFiles({name: 'portrait.png', mimeType: 'image/png', buffer: Buffer.from(png,'base64')});
+    const crop = owner.getByRole('dialog', {name: 'Adjust picture'});
+    const apply = crop.getByRole('button', {name: 'Use picture'});
+    const originalSize = owner.viewportSize()!;
+    const originalTheme = await owner.evaluate(() => document.documentElement.className);
+    for (const theme of ['light', 'dark']) {
+      await owner.evaluate(theme => {
+        document.documentElement.classList.remove('light-theme', 'dark-theme');
+        document.documentElement.classList.add(`${theme}-theme`);
+      }, theme);
+      for (const width of [390, 1024, 1440, 2560]) {
+        await owner.setViewportSize({width, height: width === 390 ? 844 : 960});
+        await expect(apply).toBeInViewport({ratio: 1});
+        expect(await crop.evaluate(el => {
+          const [canvas, slider, footer] = ['canvas', 'input', 'footer'].map(s => el.querySelector(s)!.getBoundingClientRect());
+          return el.scrollWidth <= el.clientWidth && canvas.width === canvas.height &&
+            canvas.bottom <= slider.top && slider.bottom <= footer.top;
+        })).toBe(true);
+        expect((await measureRenderedTextContrastAtSurface(apply)).ratio).toBeGreaterThanOrEqual(4.5);
+        if (width <= 1024) await crop.screenshot({path: testInfo.outputPath(`crop-${theme}-${width}.png`)});
+      }
+    }
+    await owner.evaluate(theme => document.documentElement.className = theme, originalTheme);
+    await owner.setViewportSize(originalSize);
+    await crop.getByRole('slider').press('End');
+    await expect(crop.getByRole('slider')).toHaveValue('4');
+    await crop.getByRole('button', {name: 'Reset'}).click();
+    const frame = crop.locator('canvas');
+    const red = () => frame.evaluate(c => (c as HTMLCanvasElement).getContext('2d')!.getImageData(32,256,1,1).data[0]);
+    expect(await red()).toBe(0);
+    const box = (await frame.boundingBox())!;
+    await owner.mouse.move(box.x + 10, box.y + box.height / 2);
+    await owner.mouse.down();
+    await owner.mouse.move(box.x + box.width, box.y + box.height / 2);
+    await owner.mouse.up();
+    expect(await red()).toBe(255);
+    await apply.click();
     await expect(owner.locator('app-avatar.edit img')).toBeVisible();
+    await owner.evaluate(() => {
+      const original = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, ...args: unknown[]) {
+        if (this.closest('app-avatar-editor')) {
+          HTMLCanvasElement.prototype.getContext = original;
+          return null;
+        }
+        return Reflect.apply(original, this, args);
+      };
+    });
+    await upload.setInputFiles({name: 'another.png', mimeType: 'image/png', buffer: Buffer.from(png,'base64')});
+    await expect(crop.getByRole('alert')).toContainText('Could not prepare picture');
+    await expect(apply).toBeDisabled();
+    await crop.getByRole('button', {name: 'Reset'}).click();
+    await expect(apply).toBeEnabled();
+    await crop.getByRole('button', {name: 'Cancel'}).click();
+    await expect(owner.locator('app-avatar.edit img')).toHaveJSProperty('naturalWidth', 512);
     await owner.getByLabel('Display name', {exact: true}).fill('Mint Person');
     await owner.getByLabel('Bio', {exact: true}).fill('Shared with\ncontacts only');
     await expect(edit).toContainText('Line breaks are saved as spaces');
@@ -7543,7 +7598,16 @@ test('shares read and unread state across a user\'s browser devices', async ({ b
     await setTheme(alice, theme);
     for (const width of [1280, 390]) {
       await alice.setViewportSize({width, height: 844});
-      await expect(alice.locator('.sender-picture').first()).toBeVisible();
+      await expect(alice.locator('.message-bubble:not(.message-own) .sender-picture').first()).toBeVisible();
+      const ownPicture = alice.locator('.message-own .sender-picture').last();
+      await expect(ownPicture).toBeInViewport({ratio: 1});
+      expect(await ownPicture.evaluate(el => {
+        const avatar = el.getBoundingClientRect();
+        const line = el.closest('article')!.querySelector('.message-line')!.getBoundingClientRect();
+        const list = el.closest('.message-list')!.getBoundingClientRect();
+        return avatar.left > line.right && avatar.right <= list.right + 1 &&
+          avatar.top >= line.top && avatar.bottom <= line.bottom;
+      })).toBe(true);
       expect(await alice.locator('.composer').evaluate(node => {
         const box = node.getBoundingClientRect();
         const panel = node.closest('.chat-panel')!.getBoundingClientRect();
@@ -7840,6 +7904,12 @@ test('keeps load older messages readable in both themes and responsive layouts',
       expect(response.status(), `Creating history message ${index}`).toBe(201);
     }
 
+    await reloadSession(bob);
+    await waitForLiveConnection(bob);
+    await bob.getByRole('button', {name: 'History Owner', exact: true}).click();
+    await expect(bob.getByText('Older message 41', {exact: true})).toBeInViewport();
+    await expect.poll(() => bob.locator('.message-history').evaluate(el =>
+      el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
     await reloadSession(alice);
     await waitForLiveConnection(alice);
     const changeFeed = `**/api/chat/conversations/${conversation.id}/changes?**`;
