@@ -110,6 +110,19 @@ func TestWithCORSAllowsConfiguredOrigin(t *testing.T) {
 	}
 }
 
+func TestAllowedPreflightCachesPermissionWithoutDispatch(t *testing.T) {
+	handler := WithCORS(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Fatal("preflight dispatched")
+	}), map[string]struct{}{"https://chat.localhost": {}})
+	req := httptest.NewRequest(http.MethodOptions, "/", nil)
+	req.Header.Set("Origin", "https://chat.localhost")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	if response.Code != 204 || response.Header().Get("Access-Control-Max-Age") != "600" {
+		t.Fatalf("unexpected preflight: %v", response)
+	}
+}
+
 func TestWithCORSRejectsUnknownPreflightOrigin(t *testing.T) {
 	handler := WithCORS(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Fatal("next handler was called")

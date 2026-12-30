@@ -55,6 +55,20 @@ describe('DataProviderService transport', () => {
         http.verify();
     });
 
+    it('forwards repeated snapshots without restarting ready work', () => {
+        const states: string[] = [];
+        const received: string[] = [];
+        service.connectionStateChanges.subscribe(state => states.push(state));
+        service.getObservable().subscribe(event => received.push(event.type));
+        const socket = requestTicket('ticket');
+        open(socket.config);
+        for (const user_ids of [[], ['peer']]) {
+            socket.socket.emit({version: WEBSOCKET_PROTOCOL_VERSION, type: 'presence.snapshot', payload: {user_ids}});
+        }
+        expect(received).toEqual(['presence.snapshot', 'presence.snapshot']);
+        expect(states.filter(state => state === 'ready')).toHaveLength(1);
+    });
+
     it('validates correlated group credential commands and responses', () => {
         const received: MessageSocketEvent[] = [];
         service.getObservable().subscribe(event => received.push(event));

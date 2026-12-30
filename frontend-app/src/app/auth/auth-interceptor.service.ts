@@ -8,6 +8,7 @@ import {Observable, of, throwError} from 'rxjs';
 import {AuthService} from './auth.service';
 import {PwaService} from '../pwa/pwa.service';
 import {HostService} from './host.service';
+import {chatReadRetry} from '../shared/chat-read-retry';
 import {SKIP_AUTH_INTERCEPTOR} from './auth-http-context';
 
 export {SKIP_AUTH_INTERCEPTOR} from './auth-http-context';
@@ -31,6 +32,9 @@ export class AuthInterceptorService implements HttpInterceptor {
             (['login', 'login/code/availability', 'login/code/request', 'login/code/verify', 'login/code/fence', 'login/code/restart', 'refresh', 'logout', 'logout/retry', 'register/invitation', 'activate/setup'] as const).some(kind => req.url === this.host.browserSessionEndpoint(kind))) return next.handle(req);
         if (req.url === this.host.authEndpoint('login') || req.url.includes('/register')) return next.handle(req);
         let sentAccessToken: string | undefined;
+        const authorized = (authorization: string) => next.handle(req.clone({setHeaders: {Authorization: authorization}})).pipe(
+            chatReadRetry(req, () => this.authService.token.value?.access_token === sentAccessToken),
+        );
         return this.authService.token.pipe(
             take(1),
             exhaustMap(token => {
@@ -39,11 +43,11 @@ export class AuthInterceptorService implements HttpInterceptor {
                     return this.authService.restore().pipe(exhaustMap(restored => {
                         if (!restored) return throwError(() => new HttpErrorResponse({status: this.authService.token.value ? 0 : 401, statusText: 'Session renewal unavailable'}));
                         sentAccessToken = restored.access_token;
-                        return next.handle(req.clone({setHeaders: {Authorization: restored.token_type.concat(' ', restored.access_token)}}));
+                        return authorized(restored.token_type.concat(' ', restored.access_token));
                     }));
                 }
                 sentAccessToken = token.access_token;
-                return next.handle(req.clone({setHeaders: {Authorization: token.token_type.concat(' ', token.access_token)}}));
+                return authorized(token.token_type.concat(' ', token.access_token));
             }),
             tap(event => {
                 if (event instanceof HttpResponse && event.status > 0) this.pwa.confirmNetworkResponse();

@@ -202,6 +202,7 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
     public historyCursor?: string;
     public isHistoryLoading = false;
     public historyLoadError = false;
+    public historyRateLimited = false;
     public olderHistoryError = false;
     public historyPullRefreshing = false;
     public historyPullError = false;
@@ -3397,7 +3398,7 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
     }
 
     private requestPresenceRefresh(activity?: boolean): void {
-        // The server shares 30 refreshes/minute across every device on the account.
+        // The server shares 60 refreshes/minute across every device on the account.
         // Keep one trailing snapshot and merge activity into it rather than losing it.
         if (activity !== undefined) this.presenceActivity ||= activity;
         if (this.presenceRefreshTimer !== undefined) return;
@@ -3791,8 +3792,9 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
                     });
                 }
             },
-            error: () => {
+            error: error => {
                 if (!this.isCurrentHistoryLoad(historyLoadID, conversationID)) return;
+                this.historyRateLimited = error?.status === 429;
                 if (this.historyPullRefreshing) this.historyPullError = true;
                 else if (!before) this.historyLoadError = true;
                 else if (!pendingPush) this.olderHistoryError = true;
