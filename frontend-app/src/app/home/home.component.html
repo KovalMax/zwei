@@ -591,7 +591,7 @@
                 @let manageable = actionable && isOwnMessage(message) && !!changes && changes.canChange(message,'delete');
                 <article class="message-bubble" [id]="'message-' + message.id" [class.message-highlight]="highlightedMessageID === message.id" [class.message-own]="message.kind !== 'system' && isOwnMessage(message)" [class.message-system]="message.kind === 'system'" [class.message-giphy]="isGiphyMessage(message)" [class.message-pending]="message.pending"
                     #actions="messageActions" [zweiMessageActions]="actionable ? message : undefined" [attr.tabindex]="actionable ? -1 : null" (swipeReply)="startReply(message)">
-                    @if (message.kind !== 'system' && !isOwnMessage(message)) {
+                    @if (message.kind !== 'system') {
                         <app-avatar class="sender-picture" aria-hidden="true" [id]="message.senderId" [initials]="senderName(message).slice(0, 1)"></app-avatar>
                     }
                     <div class="message-line">

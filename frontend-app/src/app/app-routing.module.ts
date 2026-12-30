@@ -2,7 +2,6 @@ import {RouterModule, Routes} from '@angular/router';
 import {NgModule} from '@angular/core';
 import {LoginComponent} from './login/login.component';
 import {RegistrationComponent} from './registration/registration.component';
-import {ProfileComponent} from './profile/profile.component';
 import {AuthGuard} from './auth/auth.guard';
 import {AuthResolver} from './auth/auth.resolver';
 import {AdminGuard} from './auth/admin.guard';
@@ -15,7 +14,7 @@ const routes: Routes = [
     {path: 'continue', redirectTo: 'login'},
     {path: 'sign-up', component: RegistrationComponent, resolve: [AuthResolver]},
     {path: 'home', canActivate: [AuthGuard], loadChildren: () => import('./home/home.module').then(module => module.HomeModule)},
-    {path: 'profile', component: ProfileComponent, canActivate: [AuthGuard]},
+    {path: 'profile', loadComponent: () => import('./profile/profile.component').then(m => m.ProfileComponent), canActivate: [AuthGuard]},
     {path: 'pending', component: PendingComponent},
     {path: 'activate', loadComponent: () => import('./activation/activation.component').then(m => m.ActivationComponent)},
     {

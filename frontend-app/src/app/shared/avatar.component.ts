@@ -4,11 +4,13 @@ import {takeUntilDestroyed} from '@angular/core/rxjs-interop';
 import {catchError, filter, fromEvent, merge, of, switchMap, timer} from 'rxjs';
 import {backends} from '../../environments/environment';
 import {PictureDirectory} from './picture-directory.service';
+import {AvatarEditorComponent} from './avatar-editor.component';
 
 interface Picture {jpeg: string | null; bio: string}
 
 @Component({
     selector: 'app-avatar',
+    imports: [AvatarEditorComponent],
     standalone: true,
     template: `
         <span class="portrait">
@@ -24,7 +26,10 @@ interface Picture {jpeg: string | null; bio: string}
                 <input type="file" aria-label="Picture" accept="image/jpeg,image/png" [disabled]="saving()" (change)="choose(file)" #file>
                 <span>{{ pending()?.file ? 'Choose another picture' : 'Choose picture' }}</span>
             </label>
-            <small class="picture-help">JPEG or PNG, up to 5 MB. Cropped to a square.</small>
+            <small class="picture-help">JPEG or PNG, up to 5 MB.</small>
+            @if (editing(); as image) {
+                <app-avatar-editor [image]="image" (finished)="finish($event)" />
+            }
             @if (pending()?.file || (!pending() && picture()?.jpeg)) {
                 <button type="button" [disabled]="saving()" (click)="deferred() ? stageRemoval() : save(null)">Remove picture</button>
             }
@@ -57,6 +62,7 @@ export class AvatarComponent {
     readonly showBio = input(false);
     protected readonly picture = signal<Picture | null>(null);
     readonly saving = signal(false);
+    protected readonly editing = signal<HTMLImageElement | null>(null);
     readonly error = signal('');
     private readonly host = inject(ElementRef<HTMLElement>);
     private readonly destroyRef = inject(DestroyRef);
@@ -96,7 +102,6 @@ export class AvatarComponent {
         const file = input.files?.[0];
         input.value = '';
         if (!file) return;
-        this.pending.set(undefined);
         this.error.set('');
         if (file.size > 5 * 1024 * 1024) {
             this.error.set('This picture is larger than 5 MB. Choose a smaller picture.');
@@ -106,7 +111,6 @@ export class AvatarComponent {
             this.error.set('Choose a JPEG or PNG picture. HEIC photos aren’t supported.');
             return;
         }
-        if (!this.deferred()) { this.save(file); return; }
         this.saving.set(true);
         const reader = new FileReader();
         const invalid = () => { this.saving.set(false); this.error.set('This picture could not be opened. Choose another JPEG or PNG.'); };
@@ -115,11 +119,23 @@ export class AvatarComponent {
             const image = new Image();
             image.onerror = invalid;
             image.onload = () => {
-                this.pending.set({file, preview: image.src});
+                this.editing.set(image);
                 this.saving.set(false);
             };
             image.src = String(reader.result);
         };
+        reader.readAsDataURL(file);
+    }
+
+    protected finish(file: File | null): void {
+        this.editing.set(null);
+        if (!file) return;
+        if (!this.deferred()) { this.save(file); return; }
+        this.saving.set(true);
+        const reader = new FileReader();
+        reader.onload = () => this.pending.set({file, preview: String(reader.result)});
+        reader.onerror = () => this.error.set('Could not preview picture. Try again.');
+        reader.onloadend = () => this.saving.set(false);
         reader.readAsDataURL(file);
     }
 

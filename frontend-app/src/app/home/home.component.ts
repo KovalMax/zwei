@@ -1,4 +1,4 @@
-import {ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, HostListener, Inject, OnDestroy, OnInit, Optional, QueryList, ViewChild, ViewChildren} from '@angular/core';
+import {AfterViewChecked, ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, HostListener, Inject, OnDestroy, OnInit, Optional, QueryList, ViewChild, ViewChildren} from '@angular/core';
 import {MatTooltip} from '@angular/material/tooltip';
 import {ActivatedRoute} from '@angular/router';
 import {audioDeviceLabel} from './audio-devices';
@@ -116,7 +116,7 @@ export const COMPOSER_EMOJIS = [
     styleUrls: ['./home.component.css', './call-history.css', './organization.css', './message-receipts.css'],
     providers: [DataProviderService, CallFacade, GroupCallFacade, HomeNotificationService, HomeGroupAccessFacade, CallHistoryService, IdentityService, PictureDirectory, OrganizationService, MessageReceipts, MessageChanges],
 })
-export class HomeComponent implements OnInit, OnDestroy {
+export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
     public giphyEnabled = false;
     private readonly selectedConversationKey = 'zwei_selected_conversation';
     public conversations = new BehaviorSubject<Conversation[]>([]);
@@ -3730,7 +3730,7 @@ export class HomeComponent implements OnInit, OnDestroy {
                         if (element && this.selectedConversation?.id === conversationID) element.scrollTop = preserveScroll.scrollTop + (element.scrollHeight - preserveScroll.scrollHeight);
                         if (this.preserveHistoryScroll === preserveScroll) this.preserveHistoryScroll = undefined;
                     }, 0);
-                } else if (!prepend && !pushIsCurrent) this.scrollToLatest(true);
+                } else if (!prepend && !pushIsCurrent) this.scrollToLatest();
             },
             error: () => {
                 if (!this.isCurrentHistoryLoad(historyLoadID, conversationID)) return;
@@ -3755,6 +3755,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
 
     private highlightPushMessage(messageID: string): void {
+        this.latestScrollFor = undefined;
         this.highlightedMessageID = messageID;
         this.pushMessageScrollTimer = window.setTimeout(() => {
             this.pushMessageScrollTimer = undefined;
@@ -4258,14 +4259,20 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.scrollToLatest();
     }
 
-    private scrollToLatest(startAtUnread = false): void {
-        const conversationID = this.selectedConversation?.id;
-        window.setTimeout(() => {
-            const element = this.messageHistory?.nativeElement;
-            if (!element || conversationID !== this.selectedConversation?.id || this.pendingPushMessageID) return;
-            const divider = startAtUnread && element.querySelector<HTMLElement>('.unread-divider');
-            if (divider) element.scrollTop += divider.getBoundingClientRect().top - element.getBoundingClientRect().top - 12;
-            else element.scrollTop = element.scrollHeight;
-        });
+    private latestScrollFor?: string;
+
+    private scrollToLatest(): void {
+        this.latestScrollFor = this.selectedConversation?.id;
+        this.changeDetector.markForCheck();
+    }
+
+    public ngAfterViewChecked(): void {
+        if (!this.latestScrollFor) return;
+        const conversationID = this.latestScrollFor;
+        this.latestScrollFor = undefined;
+        const element = this.messageHistory?.nativeElement;
+        if (!element || conversationID !== this.selectedConversation?.id || this.pendingPushMessageID ||
+            this.preserveHistoryScroll) return;
+        element.scrollTop = element.scrollHeight;
     }
 }
