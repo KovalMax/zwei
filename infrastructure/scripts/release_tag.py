@@ -20,13 +20,10 @@ def require(condition, message):
 
 
 def api(path, data=None):
-    env = os.environ.copy()
-    token = env.pop("APP_TOKEN", None)
-    args = ["gh", "api", f"repos/{env['GITHUB_REPOSITORY']}/{path}"]
+    args = ["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/{path}"]
     if data is not None:
-        env["GH_TOKEN"] = token
         args += ["--input", "-"]
-    return json.loads(subprocess.check_output(args, env=env, text=True,
+    return json.loads(subprocess.check_output(args, text=True,
                                              input=json.dumps(data) if data else None))
 
 

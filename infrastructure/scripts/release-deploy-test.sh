@@ -15,6 +15,12 @@ grep -Fq 'ref: ${{ github.sha }}' "$workflow"
 tagger="$root/.github/workflows/release-tag.yml"
 grep -Fq "github.event.workflow_run.event == 'push'" "$tagger"
 grep -Fq 'environment: release-tags' "$tagger"
+grep -Fq 'contents: write' "$tagger"
+grep -Fq 'GH_TOKEN: ${{ github.token }}' "$tagger"
+if grep -Eq 'secrets\.|create-github-app-token|APP_TOKEN' "$tagger"; then
+  echo 'Tagging must use the built-in workflow token' >&2
+  exit 1
+fi
 grep -Fq 'name: Issued ${{ needs.tag.outputs.receipt }}' "$tagger"
 grep -Fq 'commit=$(git rev-parse HEAD)' "$workflow"
 grep -Fq 'source_ref: ${{ needs.resolve-source.outputs.commit }}' "$workflow"

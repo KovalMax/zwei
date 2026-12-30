@@ -4,6 +4,15 @@ from unittest.mock import patch
 import release_tag as policy
 
 
+class GitHubTransportTest(unittest.TestCase):
+    def test_ref_creation_uses_the_workflow_token(self):
+        with patch.dict(policy.os.environ, {"GITHUB_REPOSITORY": "owner/repo", "GH_TOKEN": "fixture"}, clear=True), \
+                patch.object(policy.subprocess, "check_output", return_value="{}") as command:
+            policy.api("git/refs", {"ref": "refs/tags/v1.11.0", "sha": "object"})
+            self.assertEqual(command.call_args.args[0], ["gh", "api", "repos/owner/repo/git/refs", "--input", "-"])
+            self.assertNotIn("env", command.call_args.kwargs)
+
+
 class ReleasePolicyTest(unittest.TestCase):
     def test_numeric_version_order_and_labels(self):
         tags = ["v1.9.9", "v1.10.15", "v4.0.0-rc1", "other"]
