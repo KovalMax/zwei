@@ -7,7 +7,15 @@ ci="$root/.github/workflows/ci.yml"
 security="$root/.github/workflows/security.yml"
 
 grep -A2 '^  release:$' "$workflow" | grep -Fq 'types: [published]'
-grep -Fq 'ref: ${{ github.event.release.tag_name }}' "$workflow"
+python3 -B "$root/infrastructure/scripts/release_tag_test.py"
+grep -Fq 'ref: refs/heads/main' "$workflow"
+grep -Fq 'TAG: ${{ github.event.release.tag_name }}' "$workflow"
+grep -Fq 'run: python3 infrastructure/scripts/release_tag.py verify' "$workflow"
+grep -Fq 'ref: ${{ github.sha }}' "$workflow"
+tagger="$root/.github/workflows/release-tag.yml"
+grep -Fq "github.event.workflow_run.event == 'push'" "$tagger"
+grep -Fq 'environment: release-tags' "$tagger"
+grep -Fq 'name: Issued ${{ needs.tag.outputs.receipt }}' "$tagger"
 grep -Fq 'commit=$(git rev-parse HEAD)' "$workflow"
 grep -Fq 'source_ref: ${{ needs.resolve-source.outputs.commit }}' "$workflow"
 test "$(grep -Fc 'source_ref: ${{ needs.resolve-source.outputs.commit }}' "$workflow")" -eq 2

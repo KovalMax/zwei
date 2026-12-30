@@ -30,6 +30,10 @@ The Angular and TypeScript client communicates with Go authentication, chat, and
 
 Local development uses Docker Compose and `make`; see [`AGENTS.md`](AGENTS.md) for prerequisites and test commands. Production releases are published through the GitHub release workflow.
 
+### Release versions
+
+Apply one PR label before merging: `release:major`, `release:minor`, or `release:patch` (default when omitted). Conflicting labels block tagging. After both CI and Security pass for the current `main` push, including Playwright, the release bot creates an annotated `vMAJOR.MINOR.PATCH` tag. Superseded commits are skipped. Wait for **Verified release tag** to finish, then publish a GitHub Release using the existing tag. Publishing remains manual. Deployment checks the tag against the issuing workflow and the exact commit’s successful push jobs.
+
 ```sh
 make build
 make migrate
