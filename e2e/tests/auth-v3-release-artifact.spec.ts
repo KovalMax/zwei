@@ -74,6 +74,8 @@ test('selected production artifact waits for readiness and only then dispatches 
   await expect.poll(() => diagnostics).toContainEqual({
     version: 1,
     attempt: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    page_ref: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    trail: [],
     flow: 'password_sign_in',
     outcome: 'submit_failed',
     browser: 'chromium',

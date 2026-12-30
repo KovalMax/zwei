@@ -1,6 +1,7 @@
 import {audioDevices, AudioOutputSink, hasAudioOutputSink} from './audio-devices';
 import {Injectable, OnDestroy, Optional} from '@angular/core';
 import {ClientDiagnosticsService} from '../shared/client-diagnostics.service';
+import {MediaDiagnostics} from './media-diagnostics';
 import {preferredCapture, readPreference} from '../shared/browser-preferences';
 import {BehaviorSubject, Subscription} from 'rxjs';
 import {DataProviderService, GroupCallActiveSyncPayload, GroupCallDiscoveredSocketEvent, GroupCallParticipant, GroupCallRoomEventPayload, GroupCallRoomPayload, GroupCallRoomSocketEvent, GroupCallSignal, GroupCallSignalSocketEvent, GroupCallSyncedSocketEvent, ICEServer, isGroupRoomEventPayload, MessageSocketEvent} from './data-provider.service';
@@ -163,6 +164,7 @@ interface PendingControlReconciliation extends PendingGroupCallControl {
 @Injectable()
 export class GroupCallFacade implements OnDestroy {
     private readonly stateSubject = new BehaviorSubject<GroupCallState>(idleState);
+    private readonly mediaDiagnostics = new MediaDiagnostics('group_call');
     private readonly subscription: Subscription;
     private readonly connections = new Map<string, PeerConnectionState>();
     private readonly camera = new CallCamera();
@@ -646,6 +648,7 @@ export class GroupCallFacade implements OnDestroy {
         this.setState({...this.state, screenShareAudioEnabled: enabled});
     }
     public close(): void {
+        this.mediaDiagnostics.clear();
         this.terminal('Group call ended.', false);
         for (const preparation of this.preparations.values()) { window.clearTimeout(preparation.timer); preparation.resolve(); }
         this.preparations.clear();
@@ -2461,6 +2464,8 @@ export class GroupCallFacade implements OnDestroy {
         this.scheduleObserverDiscovery(10_000);
     }
     private setState(state: GroupCallState): void {
+        this.mediaDiagnostics.update(this.diagnostics, state.phase,
+            state.phase === 'joining' || (state.phase === 'active' && state.peers.some(peer => !peer.stream)), state.supportRef);
         const previous = this.observerRoom();
         let statusLabel = state.statusLabel;
         if (state.phase === 'ringing' && !state.localStream && state.room && this.observerUnknown) statusLabel = 'Group call status is unknown. Retrying automatically.';

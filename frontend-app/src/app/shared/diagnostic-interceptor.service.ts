@@ -1,4 +1,4 @@
-import {HttpErrorResponse, HttpHandler, HttpInterceptor, HttpRequest} from '@angular/common/http';
+import {HttpErrorResponse, HttpHandler, HttpInterceptor, HttpRequest, HttpResponse} from '@angular/common/http';
 import {inject, Injectable} from '@angular/core';
 import {tap} from 'rxjs';
 import {backends} from '../../environments/environment';
@@ -36,11 +36,14 @@ export class DiagnosticInterceptor implements HttpInterceptor {
         const flow = url && firstPartyOrigins.has(url.origin)
             ? operations.find(([pattern]) => pattern.test(url.pathname))?.[1] : undefined;
         if (!flow) return next.handle(request);
-        const report = this.diagnostics.beginAttempt();
+        const report = this.diagnostics.apiAttempt(flow, request.method);
         return next.handle(request).pipe(tap({
+            next: event => {
+                if (event instanceof HttpResponse && event.ok) report();
+            },
             error: (error: unknown) => {
                 if (error instanceof HttpErrorResponse) {
-                    report(flow, 'request_failed', error.status, error.headers.get('X-Request-ID') ?? undefined);
+                    report(error);
                 }
             },
         }));

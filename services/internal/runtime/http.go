@@ -2,12 +2,14 @@ package runtime
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -93,6 +95,11 @@ func RunHTTP(ctx context.Context, logger *slog.Logger, server *http.Server) erro
 // ConfigureLogger gives HTTP requests and background workers the same service label.
 func ConfigureLogger(service string) *slog.Logger {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("service", service)
+	if _, digest, ok := strings.Cut(os.Getenv("ZWEI_RELEASE_IMAGE"), "@sha256:"); ok && len(digest) == 64 {
+		if _, err := hex.DecodeString(digest); err == nil {
+			logger = logger.With("release", digest[:16])
+		}
+	}
 	slog.SetDefault(logger)
 	return logger
 }

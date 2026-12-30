@@ -11,6 +11,7 @@ import (
 func TestClientDiagnosticsIntake(t *testing.T) {
 	const origin = "https://chat.localhost"
 	const body = `{"version":1,"attempt":"bcd1af39-768e-4efb-864d-60fc42469423","flow":"unknown","outcome":"link_missing","mode":"standalone","browser":"webkit","elapsed_ms":12,"http_status":0}`
+	network := strings.Replace(body, `"link_missing"`, `"request_failed","network":{"burst":"bcd1af39-768e-4efb-864d-60fc42469423","resume_age_ms":120,"worker_controlled":true}`, 1)
 	h := &Handler{allowedOrigins: map[string]struct{}{origin: {}}}
 	mux := http.NewServeMux()
 	h.Register(mux)
@@ -19,6 +20,12 @@ func TestClientDiagnosticsIntake(t *testing.T) {
 		status             int
 	}{
 		{"accepted", origin, body, 204},
+		{"safe context", origin, strings.Replace(body, `"version":1`, `"version":1,"trail":["foreground:1","send:42"],"method":"POST"`, 1), 204},
+		{"private breadcrumb", origin, strings.Replace(body, `"version":1`, `"version":1,"trail":["secret:1"]`, 1), 400},
+		{"raw exception", origin, strings.Replace(body, `"version":1`, `"version":1,"fingerprint":"private text"`, 1), 400},
+		{"network context", origin, network, 204},
+		{"unbounded age", origin, strings.Replace(network, ":120,", ":600001,", 1), 400},
+		{"private network details", origin, strings.Replace(network, `"worker_controlled"`, `"url":"private","worker_controlled"`, 1), 400},
 		{"cross origin", "https://another.localhost", body, 403},
 		{"unexpected field", origin, strings.Replace(body, `"version":1`, `"version":1,"token":"private"`, 1), 400},
 		{"unrecognized outcome", origin, strings.Replace(body, "link_missing", "raw exception message", 1), 400},

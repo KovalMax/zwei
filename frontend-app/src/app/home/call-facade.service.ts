@@ -1,6 +1,7 @@
 import {audioDeviceLabel, audioDevices, hasAudioOutputSink} from './audio-devices';
 import {Injectable, OnDestroy, Optional} from '@angular/core';
 import {ClientDiagnosticsService} from '../shared/client-diagnostics.service';
+import {MediaDiagnostics} from './media-diagnostics';
 import {preferredCapture, readPreference} from '../shared/browser-preferences';
 import {BehaviorSubject, Subscription} from 'rxjs';
 import {CallAcceptedSocketEvent, CallPayload, CallSignal, CallSignalSocketEvent, CallSocketEvent, ClientSocketEvent, DataProviderService, ICEServer} from './data-provider.service';
@@ -67,6 +68,7 @@ class ReplaceTrackTimeoutError extends Error {
 @Injectable()
 export class CallFacade implements OnDestroy {
     private readonly stateSubject = new BehaviorSubject<CallState>(idleState);
+    private readonly mediaDiagnostics = new MediaDiagnostics('direct_call');
     private readonly subscription: Subscription;
     private connection?: RTCPeerConnection;
     private readonly camera = new CallCamera();
@@ -420,6 +422,7 @@ export class CallFacade implements OnDestroy {
         this.setState({...this.state, selectedOutputDeviceID: deviceID, outputSelectionSupported: true, errorLabel: undefined, statusLabel: 'Speaker changed.'});
     }
     public close(): void {
+        this.mediaDiagnostics.clear();
         this.clearDismissTimer();
         const state = this.state;
         if (state.callID) {
@@ -950,6 +953,8 @@ export class CallFacade implements OnDestroy {
     private rejectionLabel(error: string): string { const value = error.toLowerCase(); return value.includes('busy') ? 'The recipient is busy.' : value.includes('answer') || value.includes('timeout') ? 'No answer.' : 'Call unavailable.'; }
     private videoGeneration?: number;
     private setState(state: CallState, failure: 'call_failed' | 'screen_share_failed' = 'call_failed'): void {
+        this.mediaDiagnostics.update(this.diagnostics, state.phase,
+            state.phase === 'connecting' || (state.phase === 'active' && !state.remoteStream), state.supportRef);
         const previous = this.state;
         const outcome = state.cameraError && state.cameraError !== previous.cameraError ? 'camera_failed'
             : state.audioPlaybackBlocked && !previous.audioPlaybackBlocked ? 'playback_blocked'

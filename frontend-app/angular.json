@@ -83,7 +83,9 @@
                                 }
                             ]
                         },
-                        "auth-v3": {},
+                        "auth-v3": {
+                            "sourceMap": {"scripts": true, "styles": false, "hidden": true, "sourcesContent": false}
+                        },
                         "e2e": {
                             "fileReplacements": [
                                 {"replace": "src/environments/environment.ts", "with": "src/environments/environment.e2e.ts"}

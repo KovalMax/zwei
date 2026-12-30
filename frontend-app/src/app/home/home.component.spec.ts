@@ -3554,9 +3554,14 @@ describe('HomeComponent', () => {
         historyComponent.selectConversation(group);
         expect(send).toHaveBeenCalledTimes(1);
 
-        await tick(1000);
+        await tick(4999);
+        expect(send).toHaveBeenCalledTimes(1);
+        await tick(1);
         expect(send).toHaveBeenCalledTimes(2);
+        historyComponent.selectConversation(group);
         historyComponent.ngOnDestroy();
+        await tick(5000);
+        expect(send).toHaveBeenCalledTimes(2);
     }));
 
     it('refreshes selected group presence when the membership projection changes', () => {

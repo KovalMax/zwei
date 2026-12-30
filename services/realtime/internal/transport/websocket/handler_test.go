@@ -28,6 +28,17 @@ import (
 	"github.com/KovalMax/zwei/services/shared/messaging"
 )
 
+func TestCommandLogsOnlyKnownNames(t *testing.T) {
+	for _, name := range []string{"presence.refresh", "conversation.read", "message.send"} {
+		if logCommand(name) != name {
+			t.Errorf("missing command %s", name)
+		}
+	}
+	if logCommand("call.private-value") != "unknown" {
+		t.Fatal("untrusted command entered logs")
+	}
+}
+
 func TestAuthenticateConsumesWebSocketTicketOnce(t *testing.T) {
 	secret := []byte("01234567890123456789012345678901")
 	userID := uuid.New()

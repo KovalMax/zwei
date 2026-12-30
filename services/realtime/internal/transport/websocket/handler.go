@@ -466,7 +466,22 @@ func (c *client) marshalEvent(value any) ([]byte, bool) {
 	}
 	return payload, true
 }
+func logCommand(name string) string {
+	switch name {
+	case "message.send", "message.reply.send", "message.formatted.send", "message.formatted.reply.send",
+		"presence.refresh", "typing.start", "typing.stop", "conversation.read", "conversation.reconcile",
+		"call.start", "call.accept", "call.decline", "call.end", "call.cancel", "call.signal", "call.recover",
+		"group.call.discover", "group.call.prepare_start", "group.call.cancel_start", "group.call.start",
+		"group.call.join", "group.call.credentials", "group.call.sync", "group.call.leave", "group.call.end",
+		"group.call.presenter.start", "group.call.presenter.stop", "group.call.signal":
+		return name
+	default:
+		return "unknown"
+	}
+}
+
 func (c *client) readPump(ctx context.Context) {
+	started := time.Now()
 	defer c.Close()
 	c.socket.SetReadLimit(maxFrameSize)
 	_ = c.socket.SetReadDeadline(time.Now().Add(readTimeout))
@@ -475,7 +490,13 @@ func (c *client) readPump(ctx context.Context) {
 		messageType, payload, err := c.socket.ReadMessage()
 		if err != nil {
 			if ctx.Err() == nil && !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-				slog.WarnContext(ctx, "websocket read failed")
+				code := 0
+				var closeErr *websocket.CloseError
+				if errors.As(err, &closeErr) {
+					code = closeErr.Code
+				}
+				slog.WarnContext(ctx, "websocket read failed", "connection_ref", c.connectionID,
+					"close_code", code, "lifetime_ms", time.Since(started).Milliseconds())
 			}
 			return
 		}
@@ -496,7 +517,8 @@ func (c *client) readPump(ctx context.Context) {
 			return
 		}
 		if envelope.Type != "call.signal" && envelope.Type != "group.call.signal" {
-			slog.Info("websocket message received", "user_id", c.identity.UserID, "bytes", len(payload))
+			slog.InfoContext(ctx, "websocket message received", "connection_ref", c.connectionID,
+				"command", logCommand(envelope.Type), "bytes", len(payload))
 		}
 		if ctx.Err() != nil {
 			return
@@ -533,6 +555,8 @@ func (c *client) enqueueCommand(payload []byte) bool {
 
 func (c *client) rejectOverloadedCommand(command []byte) bool {
 	eventType, requestID := application.RejectionCorrelation(command)
+	slog.Warn("websocket command rejected", "connection_ref", c.connectionID,
+		"command", logCommand(eventType), "reason", "queue_saturated")
 	rejectionType := "message.rejected"
 	if strings.HasPrefix(eventType, "call.") || strings.HasPrefix(eventType, "group.call.") {
 		rejectionType = "call.rejected"
@@ -593,6 +617,7 @@ func (c *client) commandPump(ctx context.Context) {
 			c.commandMu.Unlock()
 			return
 		}
+		started := time.Now()
 		err := c.hub.HandleVersion(ctx, c, c.protocol, payload)
 		c.commandMu.Unlock()
 		if err != nil {
@@ -604,15 +629,15 @@ func (c *client) commandPump(ctx context.Context) {
 				supportRef = requestError.SupportRef
 			}
 			rejectionType := "message.rejected"
-			if len(payload) > 0 {
-				var command struct {
-					Type string `json:"type"`
-				}
-				if json.Unmarshal(payload, &command) == nil && (strings.HasPrefix(command.Type, "call.") || strings.HasPrefix(command.Type, "group.call.")) {
-					rejectionType = "call.rejected"
-				}
+			var command struct {
+				Type string `json:"type"`
 			}
-			slog.WarnContext(ctx, "websocket command rejected", "category", rejectionType)
+			if json.Unmarshal(payload, &command) == nil && (strings.HasPrefix(command.Type, "call.") || strings.HasPrefix(command.Type, "group.call.")) {
+				rejectionType = "call.rejected"
+			}
+			slog.WarnContext(ctx, "websocket command rejected", "category", rejectionType,
+				"connection_ref", c.connectionID, "command", logCommand(command.Type),
+				"reason", application.RejectionReason(err), "duration_ms", time.Since(started).Milliseconds())
 			errorMessage := err.Error()
 			if rejectionType == "call.rejected" {
 				errorMessage = publicRejectionMessage(err)

@@ -141,7 +141,7 @@ jobs:
           ref: ${{ inputs.source_ref || github.sha }}
 
       - name: Test bounded support-log exporter
-        run: python3 -m unittest infrastructure.production.test_export_realtime_logs -v
+        run: python3 -m unittest infrastructure.production.test_export_realtime_logs infrastructure.production.test_observability -v
 
   frontend-quality:
     name: Angular tests and build
@@ -187,6 +187,23 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
           npm test -- tests/auth-v3-release-artifact.spec.ts
+
+      - name: Encrypt hidden source maps from the selected release build
+        if: inputs.frontend_configuration == 'production,auth-v3' && vars.ZWEI_MAPS_RECIPIENT_CERT != ''
+        env:
+          RECIPIENT_CERT: ${{ vars.ZWEI_MAPS_RECIPIENT_CERT }}
+        run: |
+          set -o pipefail
+          printf '%s\n' "$RECIPIENT_CERT" > "$RUNNER_TEMP/recipient.pem"
+          tar -czf - dist/messenger/browser/*.js.map | openssl cms -encrypt -binary -aes-256-gcm -outform DER -out dist/maps.cms "$RUNNER_TEMP/recipient.pem"
+      - name: Retain encrypted release maps
+        if: inputs.frontend_configuration == 'production,auth-v3' && vars.ZWEI_MAPS_RECIPIENT_CERT != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: private-maps-${{ inputs.source_ref }}
+          path: frontend-app/dist/maps.cms
+          retention-days: 14
+          if-no-files-found: error
 
       - name: Upload Angular coverage
         if: always()

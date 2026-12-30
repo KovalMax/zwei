@@ -1,6 +1,7 @@
 import {HttpErrorResponse} from '@angular/common/http';
 import {Injectable, inject} from '@angular/core';
-import {Observable, catchError, defer, map, of, shareReplay, switchMap} from 'rxjs';
+import {Observable, catchError, defer, map, of, shareReplay, switchMap, tap} from 'rxjs';
+import {ClientDiagnosticsService} from '../shared/client-diagnostics.service';
 import {field} from './browser-cookie-ledger.mapper';
 import {BrowserCookieLedgerDeadline, BrowserCookieLedgerError, BrowserCookieReservation} from './browser-cookie-ledger.model';
 import {BrowserCookieLedgerService, SelectedBrowserCookieScope} from './browser-cookie-ledger.service';
@@ -35,6 +36,7 @@ export function sameV3PendingLogout(current: BrowserV3PendingLogout | null, expe
 @Injectable({providedIn: 'root'})
 export class BrowserV3SessionService {
     private readonly ledger = inject(BrowserCookieLedgerService);
+    private readonly diagnostics = inject(ClientDiagnosticsService);
     private readonly host = inject(HostService);
 
     readiness(): Observable<boolean> {
@@ -391,6 +393,7 @@ export class BrowserV3SessionService {
                 throw error;
             }));
         });
+        let report: ReturnType<ClientDiagnosticsService['beginAttempt']> | undefined;
         const reserve = (): Observable<BrowserCookieLedgerDeadline> => defer(() => {
             this.assertInterested(interested);
             tx.assertCurrent();
@@ -398,10 +401,18 @@ export class BrowserV3SessionService {
                 if ((purpose !== 'password' && purpose !== 'otp' && purpose !== 'rotation' && purpose !== 'setup') ||
                     !(error instanceof BrowserCookieLedgerError) || error.kind !== 'capacity') throw error;
                 // Capacity is an explicit reservation rejection. No writer has run.
+                if (!report) {
+                    this.diagnostics.note('cookie_recovery');
+                    report = this.diagnostics.beginAttempt();
+                    report('account_session', 'cookie_capacity', 431, error.requestRef);
+                }
                 return retireNext(error).pipe(switchMap(reserve));
             }));
         });
-        return reserve();
+        return reserve().pipe(tap({
+            next: () => report?.('account_session', 'recovered'),
+            error: () => report?.('account_session', 'recovery_failed'),
+        }));
     }
 
     private issue(operation: Issuance, requestFields: () => Record<string, string>): Observable<BrowserV3Session> {
