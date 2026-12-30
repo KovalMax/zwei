@@ -1,0 +1,52 @@
+name: Verified release tag
+
+on:
+  workflow_run:
+    workflows: [CI, Security]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: verified-release-tags
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_sha == github.sha
+    environment: release-tags
+    runs-on: ubuntu-latest
+    outputs:
+      receipt: ${{ steps.create.outputs.receipt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 infrastructure/scripts/release_tag.py plan
+      - id: create
+        if: steps.plan.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: python3 infrastructure/scripts/release_tag.py create
+
+  receipt:
+    needs: tag
+    if: needs.tag.outputs.receipt != ''
+    name: Issued ${{ needs.tag.outputs.receipt }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - run: echo 'Verified tag created. Publishing the release remains manual.'

@@ -11,18 +11,33 @@ jobs:
   resolve-source:
     name: Resolve release source commit
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     outputs:
       commit: ${{ steps.resolve.outputs.commit }}
       frontend_configuration: ${{ steps.frontend.outputs.configuration }}
     steps:
+      - name: Load trusted release policy from main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Require CI-issued tag and successful main push checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: python3 infrastructure/scripts/release_tag.py verify
       - name: Check out published release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Resolve immutable commit
         id: resolve
-        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Select frontend configuration for this release
         id: frontend
