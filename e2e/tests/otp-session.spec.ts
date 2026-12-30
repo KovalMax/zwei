@@ -503,6 +503,29 @@ test('recipient-wide OTP delivery and proof-valid attempt cooldown preserves pas
   } finally { await Promise.allSettled(contexts.map(context => context.close())); }
 });
 
+test('email sign-in recovers after cookie loss without clearing local preferences', async ({browser, request}) => {
+  test.setTimeout(120_000);
+  const context = await browser.newContext({ignoreHTTPSErrors: true});
+  const page = await context.newPage();
+  try {
+    const email = `otp-stale-${crypto.randomUUID()}@example.test`;
+    await register(page, email, false);
+    await browserBinding(page);
+    await page.evaluate(() => localStorage.setItem('test-preference', 'preserved'));
+    await context.clearCookies({name: /^__Host-zwei_v3_/});
+    const rejected = page.waitForResponse(response => response.request().method() === 'POST' &&
+      response.url().endsWith('/api/auth/v3/cookies/reserve') && response.status() === 401);
+    await page.goto(`${chat}/login`);
+    await rejected;
+    await expect(page.getByLabel('Email address')).toBeVisible();
+    const {code} = await requestCode(page, email, request);
+    await page.getByLabel('Sign-in code').fill(code);
+    await page.getByRole('button', {name: 'Sign in', exact: true}).click();
+    await expect(page).toHaveURL(/\/home$/);
+    expect(await page.evaluate(() => localStorage.getItem('test-preference'))).toBe('preserved');
+  } finally { await context.close(); }
+});
+
 test('real HTTPS verification creates an independent head and preserves the prior head', async ({browser, request}) => {
   test.setTimeout(120_000);
   const context = await browser.newContext({ignoreHTTPSErrors: true});
