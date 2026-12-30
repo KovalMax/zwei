@@ -9761,8 +9761,22 @@ test('removing a member from an active group call stops only that member media a
     await expect(removed.locator('.group-call-panel')).toContainText('3 participants in the group call.', {timeout: 10_000});
     await expect.poll(async () => removed.locator('audio[groupRemoteAudio]').evaluateAll(audios => audios.length > 0 && audios.every(audio => !audio.paused)), {timeout: 10_000}).toBeTruthy();
 
+    const group = await created.json() as {id: string; membership_revision: number};
+    const renamed = await ownerContext.request.patch(`${chatBase}/api/chat/groups/${group.id}`, {
+      headers: {Authorization: `${token.token_type} ${token.access_token}`},
+      data: {name: 'Renamed during call'},
+    });
+    expect(renamed.status()).toBe(200);
+    expect(group.membership_revision).toBeGreaterThan(0);
+    expect((await renamed.json()).membership_revision).toBe(group.membership_revision);
+    for (const page of [owner, removed, remaining]) {
+      await expect(page.locator('.person-option').filter({hasText: 'Renamed during call'})).toHaveCount(1);
+      await expect(page.locator('.group-call-panel')).toContainText('3 participants in the group call.');
+      await expect(page.locator('audio[groupRemoteAudio]').first()).toHaveJSProperty('paused', false);
+    }
+
     captureTerminalProjection = true;
-    const deletion = await ownerContext.request.delete(`${chatBase}/api/chat/groups/${(await created.json() as {id: string}).id}/members/${removedID}`, {
+    const deletion = await ownerContext.request.delete(`${chatBase}/api/chat/groups/${group.id}/members/${removedID}`, {
       headers: {Authorization: `${token.token_type} ${token.access_token}`},
     });
     expect(deletion.status()).toBe(200);
@@ -9781,7 +9795,7 @@ test('removing a member from an active group call stops only that member media a
     await expect(removed.locator('.group-call-actions')).not.toBeVisible();
     await expect(owner.locator('.group-call-terminal')).toContainText('Group call ended.', {timeout: 10_000});
     await expect(remaining.locator('.group-call-terminal')).toContainText('Group call ended.', {timeout: 10_000});
-    await expect(removed.locator('.person-option').filter({hasText: 'Active call membership group'})).toHaveCount(0);
+    await expect(removed.locator('.person-option').filter({hasText: 'Renamed during call'})).toHaveCount(0);
     await expect(owner.locator('audio[groupRemoteAudio]')).toHaveCount(0);
     await expect(remaining.locator('audio[groupRemoteAudio]')).toHaveCount(0);
     for (const page of [owner, removed, remaining]) {

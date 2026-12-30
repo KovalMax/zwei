@@ -1298,9 +1298,27 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
     }
 
     public messageDateLabel(message: Message): string { return messageDateLabel(message.createdAt); }
-    public messageDateTimeLabel(message: Message): string { return messageDateTimeLabel(message.createdAt); }
+    // History edits replace message objects. Weak keys let discarded pages and
+    // previous conversations leave memory without retaining their rendered text.
+    private readonly displaySegments = new WeakMap<Message, MessageDisplaySegment[]>();
+    private readonly singleEmoji = new WeakMap<Message, boolean>();
+    private readonly timestamps = new WeakMap<Message, string>();
+    private readonly graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
+    private timelineCache?: {messages: Message[]; calls?: CallRecord[]; rows: ReturnType<typeof mergeTimeline>};
+
+    public messageDateTimeLabel(message: Message): string {
+        const label = this.timestamps.get(message) ?? messageDateTimeLabel(message.createdAt);
+        this.timestamps.set(message, label);
+        return label;
+    }
     public get visibleMessages(): Message[] { return this.messages.filter(message => message.contentType !== 'sticker'); }
-    public get timeline() { return mergeTimeline(this.visibleMessages, this.callHistory?.thread.items() ?? []); }
+    public get timeline() {
+        const calls = this.callHistory?.thread.items();
+        if (this.timelineCache?.messages !== this.messages || this.timelineCache.calls !== calls) {
+            this.timelineCache = {messages: this.messages, calls, rows: mergeTimeline(this.visibleMessages, calls ?? [])};
+        }
+        return this.timelineCache.rows;
+    }
 
     public openPastCall(row: CallRecord, video?: boolean, fromThread = false): void {
         const history = this.callHistory;
@@ -1336,10 +1354,17 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
     public get onlyLegacyStickersHidden(): boolean { return this.messages.length > 0 && this.visibleMessages.length === 0; }
     public messageSegments(message: Message) { return messageTextSegments(message.body, message.mentions); }
     public messageDisplaySegments(message: Message): MessageDisplaySegment[] {
+        const cached = this.displaySegments.get(message);
+        if (cached) return cached;
+        const segments = this.buildDisplaySegments(message);
+        this.displaySegments.set(message, segments);
+        return segments;
+    }
+    private buildDisplaySegments(message: Message): MessageDisplaySegment[] {
         if (message.bodyFormat === 'basic_v1' && message.kind !== 'system') return this.formattedMessageSegments(message);
         const output: MessageDisplaySegment[] = [];
         const links = message.kind !== 'system' && message.contentType !== 'sticker' ? messageLinkRanges(message.body) : [];
-        const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
+        const graphemes = this.graphemes;
         const appendText = (text: string, mentioned: boolean) => {
             for (const {segment: grapheme} of graphemes.segment(text)) {
                 const emoji = this.isEmojiGrapheme(grapheme);
@@ -1370,7 +1395,7 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
         const output: MessageDisplaySegment[] = [];
         const group: {part: FormattedSegment; start: number}[] = [];
         let text = '';
-        const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
+        const graphemes = this.graphemes;
         const flush = () => {
             if (!group.length) return;
             const fragments = (start: number, end: number): MessageDisplaySegment[] => {
@@ -1466,11 +1491,19 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
     }
     public isGiphyMessage(message: Message): boolean { return parseGiphyMedia(message.body) !== null; }
     public isSingleEmojiMessage(message: Message): boolean {
+        const cached = this.singleEmoji.get(message);
+        if (cached !== undefined) return cached;
+        const result = this.detectSingleEmoji(message);
+        this.singleEmoji.set(message, result);
+        return result;
+    }
+    private detectSingleEmoji(message: Message): boolean {
         const parts = parseMessageFormat(message.body, message.bodyFormat);
         if (parts.some(part => part.kind === 'code' || part.kind === 'code-block')) return false;
         const text = parts.map(part => part.text).join('');
-        const glyphs = Array.from(new Intl.Segmenter(undefined, {granularity: 'grapheme'}).segment(text.trim()), item => item.segment);
-        return glyphs.length === 1 && this.isEmojiGrapheme(glyphs[0]);
+        const iterator = this.graphemes.segment(text.trim())[Symbol.iterator]();
+        const first = iterator.next();
+        return !first.done && !!iterator.next().done && this.isEmojiGrapheme(first.value.segment);
     }
     private isEmojiGrapheme(value: string): boolean {
         if (/\uFE0E/u.test(value)) return false;

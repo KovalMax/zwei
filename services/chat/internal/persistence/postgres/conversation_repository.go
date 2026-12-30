@@ -461,10 +461,12 @@ func (r *Repository) RenameGroup(ctx context.Context, callerID, groupID uuid.UUI
 	if role != conversation.RoleOwner && role != conversation.RoleAdmin {
 		return conversation.Group{}, application.ErrForbidden
 	}
-	if _, err = tx.Exec(ctx, `UPDATE conversations SET group_name = $2, membership_revision = membership_revision + 1 WHERE id = $1`, groupID, name); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE conversations SET group_name = $2 WHERE id = $1`, groupID, name); err != nil {
 		return conversation.Group{}, err
 	}
-	if err = r.writeGroupEvent(ctx, tx, "group.membership.changed", groupID, false); err != nil {
+	// Use the existing ID-only conversation refresh hint. A membership change
+	// invalidates call leases, but a display name does not change access.
+	if err = r.writeGroupEvent(ctx, tx, "conversation.created", groupID, false); err != nil {
 		return conversation.Group{}, err
 	}
 	if err = tx.Commit(ctx); err != nil {

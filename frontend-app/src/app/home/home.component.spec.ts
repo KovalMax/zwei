@@ -103,6 +103,22 @@ describe('HomeComponent', () => {
         expect(root.querySelector('.profile-tabs')?.textContent).toContain('Alerts');
     });
 
+    it('reuses rendered history while typing and replaces it on message edits', () => {
+        const message: Message = {id: 'm', conversationId: 'c', senderId: 's', clientMessageId: 'x', sequence: 1, body: 'Hello', createdAt: '2026-01-01T00:00:00Z'};
+        component.messages = [message];
+        const timeline = component.timeline;
+        const parts = component.messageDisplaySegments(message);
+        component.draft = 'typing';
+        component.onDraftChange();
+        expect(component.timeline).toBe(timeline);
+        expect(component.messageDisplaySegments(message)).toBe(parts);
+        const edited = {...message, body: '😀'};
+        component.messages = [edited];
+        expect(component.timeline[0].message).toBe(edited);
+        expect(component.messageDisplaySegments(edited)[0].text).toBe('😀');
+        expect(component.isSingleEmojiMessage(edited)).toBe(true);
+    });
+
     it('renders only marked messages as formatting and keeps code links inert', () => {
         const base: Message = {id: 'm', conversationId: 'c', senderId: 's', clientMessageId: 'x', sequence: 1, body: '**hello** `https://example.test`', createdAt: '2026-01-01T00:00:00Z'};
         expect(component.messageDisplaySegments(base).map(segment => segment.text).join('')).toBe(base.body);
