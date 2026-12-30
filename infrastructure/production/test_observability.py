@@ -12,6 +12,14 @@ class ObservabilityTest(unittest.TestCase):
         self.addCleanup(self.db.close)
         obs.schema(self.db)
 
+    def test_group_call_trace_preserves_support_reference_without_identity(self):
+        ref = "14d56f4c-0000-4000-8000-000000000001"
+        event = obs.project("realtime", dict(service="realtime", msg="group call command accepted",
+                                             support_ref=ref, command="group.call.start",
+                                             actor_device_id="private", actor_user_id="private"))
+        self.assertEqual(event, {"msg": "group call command accepted", "support_ref": ref,
+                                 "command": "group.call.start"})
+
     def test_projection(self):
         private = {"url": "secret", "Authorization": "secret", "user_id": "secret",
                    "RequestPath": "/ws?ticket=secret", "request_X-Request-Id": "secret"}

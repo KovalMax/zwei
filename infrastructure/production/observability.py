@@ -14,7 +14,8 @@ import time
 SERVICES = {"auth": "zwei-auth-1", "chat": "zwei-chat-1", "realtime": "zwei-realtime-1",
             "edge": "core-router-traefik-1"}
 EVENTS = {"http request", "client diagnostic", "cookie recovery", "websocket command rejected",
-          "websocket message received", "websocket read failed", "http server started"}
+          "websocket message received", "websocket read failed", "http server started",
+          "group call command accepted", "group call discovered"}
 UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 CODE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 ROUTE = re.compile(r"(?:[A-Z]+ )?/api/(?:auth|chat|admin)/[a-zA-Z/0-9{}_-]{1,120}")
