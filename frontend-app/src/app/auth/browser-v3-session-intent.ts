@@ -38,6 +38,16 @@ export class BrowserV3IntentTransaction {
         if (this.read() !== this.raw) throw new BrowserCookieLedgerError('scope-changed');
     }
 
+    forgetUnconfirmedScope(): void {
+        this.assertCurrent();
+        if (this.intent.pending) throw new BrowserCookieLedgerError('operation-pending');
+        try { localStorage.removeItem(this.key); }
+        catch { throw new BrowserCookieLedgerError('storage-unavailable'); }
+        if (this.read() !== null) throw new BrowserCookieLedgerError('scope-changed');
+        this.raw = null;
+        this.intent = parseIntent(null);
+    }
+
     write(next: BrowserV3Intent): void {
         this.assertCurrent();
         const raw = JSON.stringify(next);

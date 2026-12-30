@@ -4,6 +4,7 @@ import {Component, DestroyRef, inject} from '@angular/core';
 import {takeUntilDestroyed} from '@angular/core/rxjs-interop';
 import {TestBed} from '@angular/core/testing';
 import {firstValueFrom} from 'rxjs';
+import {deriveScopeId} from './browser-cookie-ledger.mapper';
 import {SKIP_AUTH_INTERCEPTOR} from './auth-interceptor.service';
 import {BrowserV3AuthFacade} from './browser-v3-auth.facade';
 import {BrowserV3PendingLogout, BrowserV3SessionService} from './browser-v3-session.service';
@@ -173,6 +174,39 @@ describe('BrowserV3SessionService (staged)', () => {
 
     const rotationSelectors = {...selectors, request_id: generation};
     const rotationFields = {...rotationSelectors, cookie_name: cookieName};
+
+    it.each(['restore', 'request'] as const)('recovers a rejected scope during %s without replaying a writer', async phase => {
+        await signIn();
+        const command = {email: login.email, deviceId: login.deviceId};
+        const fields = {email: login.email, device_id: login.deviceId};
+        const reject = (req: Awaited<ReturnType<typeof post>>) =>
+            req.flush({error: 'browser cookie scope not confirmed'}, {status: 401, statusText: 'Unauthorized'});
+        if (phase === 'restore') {
+            const restore = firstValueFrom(adapter.refresh(binding)).catch(error => error);
+            reject(await post('cookies/reserve', {...rotationFields, purpose: 'rotation'}));
+            expect(await restore).toMatchObject({status: 401});
+        }
+        const result = firstValueFrom(adapter.requestCode(command));
+        if (phase === 'request') reject(await post('login/code/request', {...fields, scope_id: scope}));
+        const fresh = await deriveScopeId(generation);
+        (await post('cookies/bootstrap', {bootstrap_id: generation})).flush({scope_id: fresh});
+        (await post('cookies/confirm', {scope_id: fresh})).flush(null, {status: 204, statusText: 'No Content'});
+        (await post('login/code/request', {...fields, scope_id: fresh}))
+            .flush({challenge_id: 'M'.repeat(42) + 'A'}, {status: 202, statusText: 'Accepted'});
+        await expect(result).resolves.toMatchObject({scopeId: fresh});
+        expect(adapter.selectedBinding()).toBeNull();
+        expect(localStorage.getItem(bootstrapKey)).toBe(generation);
+    });
+
+    it('does not replace a confirmed scope on an unrelated 401', async () => {
+        await signIn();
+        const result = firstValueFrom(adapter.requestCode({email: login.email, deviceId: login.deviceId})).catch(error => error);
+        (await post('login/code/request', {scope_id: scope, email: login.email, device_id: login.deviceId}))
+            .flush({error: 'invalid credentials'}, {status: 401, statusText: 'Unauthorized'});
+        expect(await result).toMatchObject({status: 401});
+        expect(adapter.selectedBinding()).toEqual(binding);
+        expect(localStorage.getItem(bootstrapKey)).toBe(bootstrap);
+    });
 
     it.each(['confirmed', 'denied', 'confirmation lost'])('handles capacity during committed rotation recovery when retirement is %s', async outcome => {
         await signIn();

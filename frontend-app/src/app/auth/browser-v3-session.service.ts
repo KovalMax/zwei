@@ -121,13 +121,19 @@ export class BrowserV3SessionService {
             const fields = otpRequestFields(command);
             const tx = this.readIntent();
             this.assertIdle(tx);
-            return select(tx.current.scopeId ?? undefined).pipe(switchMap(scope => {
+            const send = (scope: SelectedBrowserCookieScope): Observable<BrowserV3OtpChallenge> => {
                 this.assertInterested(interested);
                 tx.assertCurrent();
                 return scope.postSession('login/code/request', fields, 202).pipe(map(body => {
                     this.assertInterested(interested);
                     tx.assertCurrent();
                     return mapBrowserV3OtpChallenge(body, scope.id, fields['device_id']);
+                }));
+            };
+            return select(tx.current.scopeId ?? undefined).pipe(switchMap(scope => {
+                return send(scope).pipe(catchError(error => {
+                    if (!this.forgetRejectedScope(error, scope, tx, interested)) throw error;
+                    return select().pipe(switchMap(send));
                 }));
             }));
         }));
@@ -415,6 +421,19 @@ export class BrowserV3SessionService {
         }));
     }
 
+    // Only before a session writer is dispatched. Never replay a rotation or
+    // verification, or discard a pending operation with an ambiguous outcome.
+    private forgetRejectedScope(error: unknown, scope: SelectedBrowserCookieScope, tx: BrowserV3IntentTransaction,
+                                interested: () => boolean): boolean {
+        if (!(error instanceof HttpErrorResponse) || error.status !== 401 ||
+            field(error.error, 'error') !== 'browser cookie scope not confirmed' ||
+            tx.current.scopeId !== scope.id || !interested()) return false;
+        scope.assertCurrent();
+        tx.forgetUnconfirmedScope();
+        scope.forgetUnconfirmed();
+        return true;
+    }
+
     private issue(operation: Issuance, requestFields: () => Record<string, string>): Observable<BrowserV3Session> {
         return this.owned(interested => this.ledger.runLocked(select => {
             const {purpose} = operation;
@@ -456,6 +475,9 @@ export class BrowserV3SessionService {
                         // stays on the server. No session writer was dispatched.
                         scope.assertCurrent();
                         tx.write({...tx.current, pending: null});
+                        if (purpose === 'rotation' || purpose === 'password') {
+                            this.forgetRejectedScope(error, scope, tx, interested);
+                        }
                         throw error;
                     }),
                     switchMap(() => {
