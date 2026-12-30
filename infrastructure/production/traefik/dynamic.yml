@@ -43,9 +43,21 @@ http:
         burst: 40
     zwei-chat-rate-limit:
       rateLimit:
-        average: 120
+        average: 240
         period: 1m
-        burst: 40
+        burst: 80
+    zwei-chat-preflight-limit:
+      rateLimit:
+        average: 240
+        period: 1m
+        burst: 80
+    # Wrap the limiter so the application can read edge-generated 429s.
+    # OPTIONS is handled by Chat's own origin policy on the higher priority router.
+    zwei-chat-response:
+      headers:
+        accessControlAllowOriginList: ["https://chat.false.tel"]
+        accessControlExposeHeaders: ["Retry-After", "X-Request-ID"]
+        addVaryHeader: true
     zwei-realtime-rate-limit:
       rateLimit:
         average: 30
@@ -109,6 +121,14 @@ http:
       tls:
         certResolver: letsencrypt
       middlewares: [zwei-security-headers]
+    zwei-chat-preflight:
+      rule: Host(`api.chat.false.tel`) && Method(`OPTIONS`)
+      entryPoints: [websecure]
+      service: zwei-chat
+      priority: 120
+      tls:
+        certResolver: letsencrypt
+      middlewares: [zwei-security-headers, zwei-chat-preflight-limit]
     zwei-user-search:
       rule: Host(`api.chat.false.tel`) && Path(`/api/chat/users/search`)
       entryPoints: [websecure]
@@ -123,7 +143,7 @@ http:
       service: zwei-chat
       tls:
         certResolver: letsencrypt
-      middlewares: [zwei-security-headers, zwei-chat-rate-limit]
+      middlewares: [zwei-security-headers, zwei-chat-response, zwei-chat-rate-limit]
     zwei-realtime:
       rule: Host(`ws.chat.false.tel`)
       entryPoints: [websecure]

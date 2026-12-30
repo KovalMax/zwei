@@ -20,6 +20,8 @@ export class PictureDirectory implements OnDestroy {
     readonly changes = new ReplaySubject<string>(1);
 
     lookup(id: string, group: boolean): Observable<boolean> {
+        const queued = this.pending.find(item => item.id === id && item.group === group);
+        if (queued) return queued.result;
         const result = new ReplaySubject<boolean>(1);
         this.pending.push({id, group, result});
         this.timeout ??= window.setTimeout(() => this.flush(), 40);

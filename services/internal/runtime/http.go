@@ -120,6 +120,9 @@ func WithCORS(next http.Handler, allowedOrigins map[string]struct{}) http.Handle
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		}
 		if r.Method == http.MethodOptions {
+			if _, allowed := allowedOrigins[origin]; allowed && origin != "" {
+				w.Header().Set("Access-Control-Max-Age", "600")
+			}
 			if _, allowed := allowedOrigins[origin]; !allowed && origin != "" {
 				http.Error(w, "origin not allowed", http.StatusForbidden)
 				return

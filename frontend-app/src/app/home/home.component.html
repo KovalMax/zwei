@@ -553,7 +553,7 @@
             <p>Choose a chat or search for someone to start a conversation.</p>
         </div>
         <section #messageHistory class="message-history" *ngIf="selectedConversation && !(selectedConversation.kind === 'group' && selectedConversation.accessNeedsVerification) && !isCreatingGroup" [class.call-surface-hidden]="threadHidden" aria-label="Message history" tabindex="-1" [zweiPullToRefresh]="!threadHidden" [pullToRefreshBusy]="historyPullRefreshing || isHistoryLoading" (pullToRefresh)="refreshSelectedHistory()" (scroll)="trackHistoryScroll(messageHistory)">
-            <app-notice *ngIf="historyLoadError" kind="error" message="Could not load messages. Try again." actionLabel="Retry" (action)="retrySelectedHistoryLoad()"></app-notice>
+            <app-notice *ngIf="historyLoadError" kind="error" [message]="historyRateLimited ? 'Too many requests. Wait a moment and retry.' : 'Could not load messages. Try again.'" actionLabel="Retry" (action)="retrySelectedHistoryLoad()"></app-notice>
             @if (changes?.failed() || callHistory?.thread?.failed()) {
                 <app-notice kind="error" message="Some conversation updates could not load." actionLabel="Retry" (action)="retryConversationUpdates()"></app-notice>
             }

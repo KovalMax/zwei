@@ -31,7 +31,7 @@ const (
 	messageLimit          = 60
 	typingStartTTL        = time.Second
 	presenceRefreshWindow = time.Minute
-	presenceRefreshLimit  = 30
+	presenceRefreshLimit  = 60
 	reconciliationWindow  = time.Minute
 	reconciliationLimit   = 30
 	readWindow            = time.Minute

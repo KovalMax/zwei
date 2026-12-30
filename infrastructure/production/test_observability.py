@@ -26,6 +26,15 @@ class ObservabilityTest(unittest.TestCase):
         self.assertNotIn("secret", json.dumps(event))
         self.assertEqual(event["trail"], ["send:2"])
 
+    def test_edge_throttling_alert_with_no_upstream_errors(self):
+        now = 20 * obs.DAY
+        for i in range(5):
+            event = obs.project("edge", {"RouterName": "zwei-chat-api@file", "DownstreamStatus": 429,
+                                         "OriginStatus": 0})
+            self.db.execute("INSERT INTO events VALUES(?,?,?,?)", (now, "edge", str(i), json.dumps(event)))
+        self.assertEqual(list(obs.alerts(self.db, now)), ["edge/-/-/rate_limited"])
+        self.assertEqual(list(obs.alerts(self.db, now + 60)), [])
+
     def test_rolling_alert_and_retention(self):
         now = 20 * obs.DAY
         for i in range(10):

@@ -760,7 +760,7 @@ export class DataProviderService {
     }
 
     private completeRecoveryIfReady(): void {
-        if (this.closed || !this.socketOpen || this.recoveryPending || this.recoveryRequestID || !this.presenceSnapshotReceived) return;
+        if (this.closed || this.socketReady || !this.socketOpen || this.recoveryPending || this.recoveryRequestID || !this.presenceSnapshotReceived) return;
         this.diagnostics?.note('socket_ready');
         if (this.reconnectAttempt >= 3) this.recoveryReport?.('realtime', 'recovered');
         this.recoveryReport = undefined;

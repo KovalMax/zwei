@@ -126,6 +126,8 @@ def summary(db, since):
         name = e["msg"]
         counts[name] += 1
         if name in ("edge request", "http request"):
+            if e.get("status") == 429:
+                counts["rate_limited"] += 1
             if e.get("status", 0) >= 500:
                 counts["5xx"] += 1
             if e.get("route") == "/api/auth/client-diagnostics":
@@ -146,6 +148,7 @@ def alerts(db, now):
     for (service, release, build), counts in summary(db, now - 300).items():
         http = counts["http request"] + counts["edge request"]
         rules = {"5xx": counts["5xx"] >= max(5, http * .05),
+                 "rate_limited": counts["rate_limited"] >= 5,
                  "ws_rejections": counts["websocket command rejected"] >= max(10, counts["websocket message received"] * .1),
                  "intake_error": counts["intake_error"] >= 3, "client_504": counts["client_504"] >= 5,
                  "runtime": counts["unexpected_error"] + counts["bootstrap_failed"] >= 3,
