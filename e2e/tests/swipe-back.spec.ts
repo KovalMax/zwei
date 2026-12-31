@@ -146,8 +146,10 @@ test('mobile edge swipe returns selected chat and profile without replacing back
     await page.keyboard.press('Escape');
     await expect(page.getByRole('menu')).toBeHidden();
   }
+  await page.evaluate(() => Object.defineProperty(navigator, 'standalone', {configurable: true, value: true}));
   await page.getByRole('button', {name: 'Swipe test group', exact: true}).click();
   await expect(history).toBeVisible();
+  await expect(history).toHaveCSS('touch-action', 'pan-y');
   await page.screenshot({path: testInfo.outputPath('selected-light-mobile.png')});
   const mobileGeometry = await page.locator('.chat-panel').evaluate(panel => {
     const rect = panel.getBoundingClientRect();
@@ -159,7 +161,17 @@ test('mobile edge swipe returns selected chat and profile without replacing back
   expect(mobileGeometry.backLeft).toBeGreaterThanOrEqual(0);
   expect(mobileGeometry.backRight).toBeLessThanOrEqual(390);
   expect(mobileGeometry.documentWidth).toBeLessThanOrEqual(mobileGeometry.viewportWidth);
-  await swipe(page, y);
+  const edge = await page.context().newCDPSession(page);
+  await edge.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x: 3, y, id: 1}]});
+  await edge.send('Input.dispatchTouchEvent', {type: 'touchMove', touchPoints: [{x: 140, y, id: 1}]});
+  const preview = page.locator('.chat-panel.swiping-back');
+  await expect(preview).toHaveCSS('left', '137px');
+  await expect(preview).toHaveCSS('filter', 'none');
+  await expect(preview).toHaveCSS('transform', 'none');
+  await expect(page.locator('.conversation-rail')).toBeVisible();
+  await page.screenshot({path: testInfo.outputPath('edge-preview.png')});
+  await edge.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+  await edge.detach();
   await expect(history).toHaveCount(0);
 
   for (const width of [1024, 1440, 2560]) {

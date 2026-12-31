@@ -659,3 +659,35 @@ app-home .past-calls .app-notice {
 }
 app-home .past-calls .app-notice p { flex-basis: 10rem; }
 app-home .past-calls .app-notice button { border: 0; padding-inline: 8px; align-self: center; }
+@media (max-width: 760px) {
+    /* Keep vertical history scrolling native without letting horizontal panning
+       cancel the installed app's left-edge navigation gesture. */
+    app-home .chat-panel.standalone-swipe-back,
+    app-home .chat-panel.standalone-swipe-back .message-history {
+        touch-action: pan-y;
+    }
+    /* Reveal the actual rail, moving the opaque panel by whole CSS pixels.
+       Keep the text out of a scaled or filtered snapshot layer. */
+    app-home .workspace.conversation-open:has(> .chat-panel.swiping-back) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr) auto;
+        overflow: clip;
+    }
+    app-home .workspace.conversation-open:has(> .chat-panel.swiping-back) > .conversation-rail {
+        display: flex;
+        grid-area: 1 / 1;
+        pointer-events: none;
+        padding-bottom: 8px;
+    }
+    app-home .workspace.conversation-open:has(> .chat-panel.swiping-back) > app-workspace-navigation {
+        display: block;
+        pointer-events: none;
+    }
+    app-home .workspace.conversation-open > .chat-panel.swiping-back {
+        grid-area: 1 / 1 / -1 / -1;
+        left: var(--swipe-offset);
+        background-color: var(--grove-paper);
+        z-index: 1;
+    }
+}

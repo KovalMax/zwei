@@ -145,10 +145,12 @@ export class PwaService implements OnDestroy {
         this.installable.set(this.authenticated);
     }
 
-    private checkForUpdate(): void {
+    public checkForUpdate(): void {
         if (!this.updates.isEnabled) return;
         const report = this.diagnostics.beginAttempt();
-        void this.updates.checkForUpdate().catch(() => report('worker_update', 'update_check_failed'));
+        void this.updates.checkForUpdate().then(found => {
+            if (found) this.ready.set(true);
+        }).catch(() => report('worker_update', 'update_check_failed'));
     }
 
     private clearOfflineState(): void {
