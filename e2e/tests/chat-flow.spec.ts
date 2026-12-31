@@ -3624,10 +3624,14 @@ test('appearance preview renders every wallpaper and readable sent color in both
   await page.getByRole('navigation', {name: 'Workspace'}).getByRole('button', {name: 'Profile', exact: true}).click();
   const preview = page.locator('app-browser-settings .preview');
   const sent = preview.locator('.preview-sent');
-  for (const [style, pattern] of [['Plain', /^none$/], ['Mist', /linear-gradient/], ['Dots', /radial-gradient/]] as const) {
+  const surfaces = new Set<string>();
+  for (const [style, pattern] of [['Plain', /^none$/], ['Mist', /^none$/], ['Dots', /image\/svg/]] as const) {
     await page.getByRole('button', {name: style, exact: true}).click();
+    await expect(preview).toHaveAttribute('data-background', style);
     await expect(preview).toHaveCSS('background-image', pattern);
+    surfaces.add(await preview.evaluate(el => getComputedStyle(el).background));
   }
+  expect(surfaces.size).toBe(3);
   for (const theme of ['Dark', 'Light']) {
     await page.getByRole('button', {name: theme, exact: true}).click();
     await expect(page.locator('html')).toHaveClass(new RegExp(`${theme.toLowerCase()}-theme`));
@@ -11146,7 +11150,7 @@ test('runs a deterministic three-member group media lifecycle', async ({browser}
        expect(afterSuccess.profileTop).toBe(beforeSuccess.profileTop);
       expect(afterSuccess.actionsTop).toBe(beforeSuccess.actionsTop);
       expect(afterSuccess.header).toEqual(beforeSuccess.header);
-      expect(afterSuccess.iconPath).toBe('M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z');
+      expect(afterSuccess.iconPath).toBe('M4 12l5 5L20 6');
       expect(afterSuccess.details?.width).toBeLessThanOrEqual(1);
       await owner.screenshot({path: testInfo.outputPath(`group-call-copy-success-${theme}-390x844.png`), fullPage: false, timeout: 15_000});
     }
@@ -11492,11 +11496,11 @@ test('formats selected messages and restores code after reload', async ({browser
         }
         for (const lines of [1, 2, 3, 5]) {
           await input.fill(Array(lines).fill('Draft').join('\n'));
-          await expect(input).toHaveCSS('height', `${20 + Math.min(3, lines) * 22}px`);
+          await expect(input).toHaveCSS('height', `${Math.max(44, 16 + Math.min(3, lines) * 24)}px`);
           expect(await input.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(lines > 3);
         }
         await input.fill('');
-        await expect(input).toHaveCSS('height', '42px');
+        await expect(input).toHaveCSS('height', '44px');
         for (const name of ['Formatting', 'Open emoji picker']) {
           await sender.getByRole('button', {name}).click();
           const picker = sender.locator('.composer-picker');

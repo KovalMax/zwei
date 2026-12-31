@@ -24,7 +24,7 @@
                     @if (settings?.account(); as account) {
                         @if (account.bio) { <p>{{ account.bio }}</p> }
                         <button class="availability" type="button" aria-haspopup="dialog" aria-label="Edit availability" (click)="editIdentity(true)">
-                            <span aria-hidden="true">⊙</span> {{ settings?.availability }}
+                            <zwei-icon name="status"></zwei-icon> {{ settings?.availability }}
                             @if (settings?.current() === 'dnd' && account.dnd_until) {
                                 <time [attr.datetime]="account.dnd_until">until {{ account.dnd_until | date:'MMM d, HH:mm' }}</time>
                             }

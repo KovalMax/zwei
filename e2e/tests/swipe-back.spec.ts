@@ -9,6 +9,30 @@ const authBase = process.env.ADMIN_BASE_URL ?? 'https://kyc.localhost';
 const adminEmail = process.env.E2E_ADMIN_EMAIL ?? 'e2e-admin@example.test';
 const password = 'Password123!';
 
+async function checkWorkspaceControls(page: Page, selector: string) {
+  const controls = await page.locator(selector).evaluateAll(nodes => nodes.map(node => {
+    const {left, top, right, bottom, width, height} = node.getBoundingClientRect();
+    const style = getComputedStyle(node);
+    return {left, top, right, bottom, width, height, ink: style.color, fill: style.backgroundColor};
+  }));
+  expect(controls.length).toBeGreaterThan(0);
+  const luminance = (rgb: string) => (rgb.match(/\d+/g) ?? []).slice(0, 3).reduce((sum, channel, index) => {
+    const c = Number(channel) / 255;
+    return sum + [0.2126, 0.7152, 0.0722][index] * (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  }, 0);
+  for (const [index, control] of controls.entries()) {
+    expect(Math.min(control.width, control.height)).toBeGreaterThanOrEqual(44);
+    for (const other of controls.slice(index + 1)) {
+      expect(control.right <= other.left || other.right <= control.left ||
+        control.bottom <= other.top || other.bottom <= control.top).toBe(true);
+    }
+    if (control.fill.startsWith('rgb(')) {
+      const [dark, light] = [control.ink, control.fill].map(luminance).sort((a, b) => a - b);
+      expect((light + .05) / (dark + .05)).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+}
+
 async function swipe(page: Page, y: number, x = 25, endX = 140, endY = y): Promise<void> {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x, y, id: 1}]});
@@ -126,6 +150,7 @@ test('mobile edge swipe returns selected chat and profile without replacing back
   await expect(history).toHaveCount(0);
   await swipe(page, 400);
   await expect(page).toHaveURL(/\/home$/);
+  await checkWorkspaceControls(page, '.rail-heading button:visible');
   await page.screenshot({path: testInfo.outputPath('list-mobile.png')});
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 
@@ -133,6 +158,7 @@ test('mobile edge swipe returns selected chat and profile without replacing back
   await expect(page).toHaveURL(/\/profile$/);
   await expect(page.getByRole('link', {name: 'Back to chats'})).toBeVisible();
   await expect(page.locator('app-header .topbar')).toHaveCount(0);
+  await checkWorkspaceControls(page, '.profile-navigation button:visible, .edit-identity:visible');
   await page.screenshot({path: testInfo.outputPath('profile-mobile.png')});
   const identity = page.locator('.identity');
   await expect(identity).toBeVisible();
@@ -150,6 +176,7 @@ test('mobile edge swipe returns selected chat and profile without replacing back
   await page.getByRole('button', {name: 'Swipe test group', exact: true}).click();
   await expect(history).toBeVisible();
   await expect(history).toHaveCSS('touch-action', 'pan-y');
+  await checkWorkspaceControls(page, '.chat-header .back-button:visible, .chat-header .thread-more:visible, .chat-header .call-button:visible');
   await page.screenshot({path: testInfo.outputPath('selected-light-mobile.png')});
   const mobileGeometry = await page.locator('.chat-panel').evaluate(panel => {
     const rect = panel.getBoundingClientRect();

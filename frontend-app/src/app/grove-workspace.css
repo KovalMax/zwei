@@ -1,0 +1,204 @@
+/* Shared workspace scale. Safe areas and optical strokes are independent of spacing. */
+:root {
+    --space-1: 8px;
+    --space-2: 16px;
+    --space-3: 24px;
+    --space-4: 32px;
+    --space-6: 48px;
+    --screen-inset: var(--space-2);
+    --type-title: 700 24px/1.25 var(--zwei-font);
+    --type-headline: 700 18px/1.33 var(--zwei-font);
+    --type-body: 400 16px/1.5 var(--zwei-font);
+    --type-caption: 400 13px/1.38 var(--zwei-font);
+    --text-primary: #172033;
+    --text-secondary: #485d56;
+    --border: #cbd6d1;
+    --accent: #09634d;
+    --active-surface: #e6efed;
+    --on-accent: #fff;
+    --specular: #ffffffed;
+}
+.dark-theme {
+    --text-primary: #f1f5f9;
+    --text-secondary: #b6cac3;
+    --border: #405650;
+    --accent: #89e0bc;
+    --active-surface: #2b3e39;
+    --on-accent: #102a22;
+    --specular: #ffffff38;
+}
+:is(app-home, app-profile, app-workspace-navigation) {
+    --surface: var(--grove-panel);
+    --inset: var(--grove-paper);
+    --chat-text-strong: var(--text-primary);
+    --chat-muted: var(--text-secondary);
+    --chat-line: var(--border);
+    --glass: var(--surface);
+    --refraction: none;
+    font: var(--type-body);
+    color: var(--text-primary);
+}
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+    @media (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
+        :is(app-home, app-profile, app-workspace-navigation) {
+            --glass: color-mix(in srgb, var(--surface) 92%, transparent);
+            --refraction: blur(8px) saturate(115%);
+        }
+    }
+}
+/* Draw a bright upper rim and darker lower edge without casting a shadow. */
+app-workspace-navigation nav[aria-label],
+app-home .workspace .conversation-rail .discovery-row .search-field .mat-mdc-text-field-wrapper,
+:is(app-profile, app-home) .workspace-tabs[role=group],
+app-home .workspace .chat-panel form.composer:has(textarea:enabled),
+app-home .chat-panel form.composer .composer-picker-wrap .composer-picker:not(.giphy-picker),
+:is(app-home, app-profile) dialog:is(.start-sheet,.quick-controls,.confirm-sign-out) {
+    background: var(--glass);
+    -webkit-backdrop-filter: var(--refraction);
+    backdrop-filter: var(--refraction);
+    border: 1px solid var(--border);
+    border-top-color: var(--specular);
+    border-inline-start-color: color-mix(in srgb, var(--specular), var(--border));
+    border-radius: 24px;
+    box-shadow: none;
+    box-sizing: border-box;
+}
+app-home .workspace:has(.swiping-back) :is(.conversation-rail,.chat-panel,app-workspace-navigation) { --refraction: none; }
+app-workspace-navigation nav[aria-label] {
+    padding: var(--space-1);
+    gap: var(--space-1);
+    padding-bottom: calc(var(--space-1) + var(--workspace-safe-bottom, env(safe-area-inset-bottom, 0px)));
+}
+app-workspace-navigation nav button:not(.workspace-home) {
+    --nav-ink: var(--text-secondary);
+    font: var(--type-caption);
+    min-width: 44px;
+    min-height: var(--space-6);
+    padding: var(--space-1) 0;
+    gap: var(--space-1);
+}
+app-workspace-navigation nav button[aria-current]:not(.workspace-home),
+:is(app-home,app-profile) .workspace-tabs[role=group] button[aria-pressed=true] {
+    --nav-ink: var(--accent);
+    background: var(--active-surface);
+    color: var(--accent);
+    font-weight: 700;
+}
+:is(app-home,app-profile) .workspace-tabs[role=group] button {
+    min-height: 44px;
+    border-radius: 16px;
+    font: var(--type-caption);
+    color: var(--text-secondary);
+}
+:is(app-home,app-profile,app-workspace-navigation) button zwei-icon,
+app-home .workspace .chat-panel form.composer .composer-picker-trigger zwei-icon {
+    width: 24px;
+    height: 24px;
+    vertical-align: middle;
+    color: inherit;
+}
+app-home .workspace .conversation-rail[data-section=chats] {
+    padding: var(--screen-inset) var(--screen-inset) var(--space-1);
+    background: var(--surface);
+}
+app-home .workspace .conversation-rail .rail-heading,
+app-profile .profile-card .profile-navigation {
+    gap: var(--space-1);
+    margin-bottom: var(--space-2);
+}
+app-home .workspace .conversation-rail .rail-heading h1,
+app-profile .profile-page .profile-card .profile-navigation h1 {
+    font: var(--type-title);
+    color: var(--text-primary);
+    letter-spacing: normal;
+}
+app-home .workspace .conversation-rail .people-list .conversation-row .person-option {
+    gap: 0 var(--space-1);
+    padding-block: var(--space-1);
+    border-radius: 16px;
+    min-height: 64px;
+}
+app-home .workspace .conversation-rail .people-list .person-option.selected { background: var(--active-surface); }
+app-home .workspace .conversation-rail .conversation-copy strong,
+app-home .workspace .chat-panel .chat-header .chat-identity h2,
+app-profile .profile-card .identity > div strong,
+app-profile .profile-card .alert-settings h2 {
+    font: var(--type-headline);
+    color: var(--text-primary);
+}
+app-home .workspace .conversation-rail .conversation-copy small,
+app-home .workspace .conversation-rail .conversation-meta .conversation-time,
+app-home .workspace .conversation-rail .people-list .rail-section,
+app-home .message-list .message-bubble .message-meta time,
+app-home .workspace .message-list .message-heading .message-sender,
+app-profile .profile-card .identity > div small,
+app-profile .profile-card .profile-details dt {
+    font: var(--type-caption);
+    color: var(--text-secondary);
+    letter-spacing: normal;
+    text-transform: none;
+}
+app-home .workspace .chat-panel .message-history {
+    padding-inline: var(--screen-inset);
+    padding-block: var(--space-2);
+}
+app-home .workspace .chat-panel .message-history .message-list { gap: var(--space-2); }
+app-home .workspace .message-history .message-list .message-bubble:not(.message-system) .message-content,
+app-home .workspace .chat-panel form.composer textarea[name=message],
+app-profile .profile-card .identity p,
+app-profile .profile-card .profile-details dd {
+    font: var(--type-body);
+    color: var(--text-primary);
+}
+app-home .workspace .chat-panel form.composer:has(textarea:enabled) {
+    padding: var(--space-1);
+    gap: 0;
+    border-radius: 32px;
+    margin-bottom: calc(var(--space-2) + var(--workspace-safe-bottom, env(safe-area-inset-bottom, 0px)));
+}
+app-home .workspace .chat-panel form.composer:focus-within { outline: 2px solid var(--accent); }
+app-home .workspace .chat-panel form.composer textarea[name=message] { padding: var(--space-1); min-height: 44px; }
+app-home .workspace .chat-panel form.composer :is(.composer-picker-trigger,button[mat-fab]),
+app-home .workspace .chat-header :is(.back-button,.thread-more,.call-button),
+app-profile .profile-card :is(.edit-identity,.availability,.profile-refresh) {
+    min-height: 44px;
+    min-width: 44px;
+    box-shadow: none;
+}
+app-home .workspace .conversation-rail .rail-heading button.new-group-button:enabled,
+app-home .workspace .chat-panel form.composer:has(textarea:enabled) button[mat-fab]:enabled,
+app-profile .profile-page .profile-card .identity button.edit-identity:enabled {
+    color: var(--on-accent);
+    background: var(--accent);
+    border-radius: 50%;
+    box-shadow: none;
+}
+app-profile .profile-page .profile-card .identity {
+    padding-block: var(--space-2);
+    gap: var(--space-1);
+    margin-bottom: var(--space-2);
+}
+app-profile .profile-page .profile-card .profile-app-actions { margin-top: var(--space-4); }
+app-profile app-browser-settings fieldset legend { font: var(--type-headline); }
+app-profile app-browser-settings fieldset button,
+app-profile app-browser-settings .preview,
+app-profile app-browser-settings details > p {
+    font: var(--type-caption);
+    color: var(--text-secondary);
+}
+app-profile app-browser-settings .preview { gap: var(--space-1); color: var(--text-primary); scroll-margin-block: var(--space-2); line-height: 18px; }
+app-profile app-browser-settings fieldset button[aria-pressed=true] {
+    background: var(--active-surface);
+    color: var(--accent);
+}
+app-home .workspace .chat-panel .chat-header .group-title-row button { min-width: 44px; min-height: 44px; }
+app-home .workspace .conversation-rail .rail-heading .pull-refresh-control:enabled { background: transparent; color: var(--text-secondary); }
+app-home .workspace .message-history .empty-messages { font: var(--type-body); color: var(--text-secondary); }
+app-home .workspace .conversation-rail .discovery-row .search-field .mat-mdc-text-field-wrapper { background: var(--inset); }
+app-home .workspace .chat-panel form.composer textarea[name=message] { max-height: 88px; }
+@media (max-width: 760px) {
+    app-home .workspace .conversation-rail[data-section=me] { padding: 0; }
+    app-profile .profile-page .profile-card { padding: var(--screen-inset); box-shadow: none; }
+    app-home .workspace .chat-panel:not(:has(.call-panel)) .chat-header { padding-inline: var(--screen-inset); gap: 0; }
+    app-home .workspace .chat-panel:not(.typing-stage) :is(form.composer, .reply-composer-preview) { width: calc(100% - 2 * var(--screen-inset)); }
+}

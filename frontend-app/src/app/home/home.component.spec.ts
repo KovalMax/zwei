@@ -6573,7 +6573,7 @@ describe('HomeComponent', () => {
             expect(tooltip?.message).toBe(mode === 'active' ? 'Archive chat' : 'Restore chat');
             expect(button.textContent?.trim()).toBe('');
             expect(button.querySelector('zwei-icon')).not.toBeNull();
-            expect(button.querySelector('zwei-icon path')?.getAttribute('d')).toContain(mode === 'active' ? 'M20.54 5.23' : 'M4 11h16v9');
+            expect(button.querySelector('zwei-icon path')?.getAttribute('d')).toContain(mode === 'active' ? 'M10 12h4' : 'M12 17v-6');
             expect(tooltip?.disabled).toBe(false);
 
             button.click();
@@ -6585,7 +6585,7 @@ describe('HomeComponent', () => {
             expect(button.getAttribute('aria-label')).toBe(`${mode === 'active' ? 'Archiving' : 'Restoring'} ${conversationName}`);
             expect(tooltip?.message).toBe(`${mode === 'active' ? 'Archiving' : 'Restoring'} ${conversationName}…`);
             expect(tooltip?.disabled).toBe(true);
-            expect(button.querySelector('zwei-icon path')?.getAttribute('d')).toContain('M6 2v6');
+            expect(button.querySelector('zwei-icon path')?.getAttribute('d')).toBe('M5 3h14M5 21h14M7 3v5l10 8v5M17 3v5L7 16v5');
             expect(component.archiveActionIcon(item)).toBe('hourglass_top');
             const otherButton = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>(`[aria-label="${mode === 'active' ? 'Archive' : 'Restore'} ${component.conversationName(otherItem)}"]`);
             expect(otherButton?.disabled).toBe(false);

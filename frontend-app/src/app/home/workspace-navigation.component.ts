@@ -23,7 +23,7 @@ export type WorkspaceSection = 'chats' | 'calls' | 'people' | 'me';
                 <button type="button" [attr.aria-current]="section() === item.id ? 'page' : null"
                         [attr.aria-label]="item.id === 'me' ? 'Profile' : null"
                         (click)="navigate.emit(item.id)">
-                    <zwei-icon [name]="section() === item.id ? item.activeIcon : item.icon"></zwei-icon>
+                    <zwei-icon [name]="item.icon"></zwei-icon>
                     {{ item.label }}
                     @if (item.id === 'calls' && pending()) {
                         <span class="missed-count" [attr.aria-label]="pending() + ' missed calls'">{{ pending() > 99 ? '99+' : pending() }}</span>
@@ -77,9 +77,9 @@ export class WorkspaceNavigationComponent {
     public readonly navigate = output<WorkspaceSection>();
     public readonly resume = output<void>();
     protected readonly items = [
-        {id: 'chats', label: 'Chats', icon: 'chat_outline', activeIcon: 'forum'},
-        {id: 'calls', label: 'Calls', icon: 'phone_outline', activeIcon: 'call'},
-        {id: 'people', label: 'People', icon: 'people_outline', activeIcon: 'group'},
-        {id: 'me', label: 'Profile', icon: 'person_outline', activeIcon: 'person'},
+        {id: 'chats', label: 'Chats', icon: 'chat_outline'},
+        {id: 'calls', label: 'Calls', icon: 'phone_outline'},
+        {id: 'people', label: 'People', icon: 'people_outline'},
+        {id: 'me', label: 'Profile', icon: 'person_outline'},
     ] as const;
 }

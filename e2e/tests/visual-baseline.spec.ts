@@ -314,14 +314,14 @@ test('stable authenticated Home, search, and group-create visual baselines', asy
         expect(shell).toEqual({separate: true, usable: true});
         if (viewport.width === 390) {
           await page.locator('app-home').evaluate(el => el.style.setProperty('--workspace-safe-bottom', '34px'));
-          await expect(nav).toHaveCSS('padding-bottom', '39px');
+          await expect(nav).toHaveCSS('padding-bottom', '42px');
           await expect.poll(() => nav.evaluate(element => {
             const last = element.querySelector('button:last-child')!.getBoundingClientRect();
             return innerHeight - last.bottom;
-          })).toBeGreaterThanOrEqual(39);
+          })).toBeGreaterThanOrEqual(42);
           await page.screenshot({path: testInfo.outputPath(`safe-area-${theme}.png`)});
           await page.locator('app-home').evaluate(el => el.style.removeProperty('--workspace-safe-bottom'));
-          await expect(nav).toHaveCSS('padding-bottom', '5px');
+          await expect(nav).toHaveCSS('padding-bottom', '8px');
         }
         let resume!: () => void;
         const hold = new Promise<void>(resolve => { resume = resolve; });
@@ -357,7 +357,8 @@ test('stable authenticated Home, search, and group-create visual baselines', asy
         await expect(nav.locator('app-avatar')).toHaveCount(0);
         await expect(profile.locator('.identity app-avatar')).toHaveCount(1);
         const profileIcon = nav.getByRole('button', {name: 'Profile', exact: true}).locator('zwei-icon path');
-        await expect(profileIcon).not.toHaveAttribute('fill', 'none');
+        await expect(profileIcon).toHaveAttribute('fill', 'none');
+        await expect(profileIcon).toHaveAttribute('stroke', 'currentColor');
         await expect(nav.getByRole('button', {name: 'Chats', exact: true}).locator('zwei-icon path')).toHaveAttribute('fill', 'none');
         expect(await nav.getByRole('button', {name: 'Profile', exact: true}).evaluate(button =>
           getComputedStyle(button, '::after').height)).toBe('3px');
