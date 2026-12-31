@@ -11,6 +11,9 @@
             <h1 id="profile-title">Profile &amp; settings</h1>
             <button type="button" class="profile-refresh" aria-label="Refresh profile" [class.refresh-cue]="refreshCue()" [attr.aria-busy]="refreshing || refreshCue()" [disabled]="refreshing || refreshCue() || alertSaving || mediaSaving || pushSaving" (click)="refreshProfile(true)"><zwei-icon name="sync"></zwei-icon></button>
         </div>
+        @if (backRoute === '/home' && pwa?.updateAvailable) {
+            <app-notice message="Update available" actionLabel="Reload to update" (action)="pwa?.applyUpdate()"></app-notice>
+        }
         <app-notice *ngIf="refreshError" kind="error" message="Could not refresh your profile. Your current settings are unchanged." actionLabel="Retry" (action)="refreshProfile()"></app-notice>
         @if (profile) {
             <div class="identity">
@@ -92,7 +95,7 @@
             @if (pwa) {
                 <div class="profile-app-actions">
                     @if (pwa.canInstall) { <button type="button" (click)="install()">Install Zwei</button> }
-                    <button type="button" (click)="pwa.refreshApp()">{{ pwa.updateAvailable ? 'Update available — Reload' : 'Refresh app' }}</button>
+                    @if (!pwa.updateAvailable) { <button type="button" (click)="pwa.refreshApp()">Refresh app</button> }
                 </div>
             }
             <button #logoutTrigger type="button" class="profile-sign-out" aria-haspopup="dialog" (click)="signOut.showModal()">Sign out all sessions</button>

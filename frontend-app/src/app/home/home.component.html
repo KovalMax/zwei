@@ -576,7 +576,7 @@
                 }
             }
             @let entries = timeline;
-            <div class="message-list" *ngIf="entries.length; else emptyMessages">
+            <div #timelineList class="message-list" *ngIf="entries.length; else emptyMessages">
                 @for (entry of entries; track entry.key) {
                 @if (entry.call; as row) {
                     <div class="past-event" [class.missed]="row.missed">

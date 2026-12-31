@@ -209,6 +209,17 @@ describe('PwaService', () => {
         expect(updates.activateUpdate).toHaveBeenCalledTimes(1);
     });
 
+    it('surfaces updates on a data refresh without activating them', async () => {
+        updates.isEnabled = true;
+        const service = TestBed.inject(PwaService);
+        service.setAuthenticated(true);
+        updates.checkForUpdate.mockResolvedValueOnce(true);
+        service.checkForUpdate();
+        await Promise.resolve();
+        expect(service.updateAvailable).toBe(true);
+        expect(updates.activateUpdate).not.toHaveBeenCalled();
+    });
+
     it('checks for an update and reloads the app when refresh is selected', async () => {
         updates.isEnabled = true;
         const reload = vi.fn();

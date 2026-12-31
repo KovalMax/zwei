@@ -5390,6 +5390,24 @@ describe('HomeComponent', () => {
         home.ngOnDestroy();
     }));
 
+    it('keeps the selected timeline during refresh and resolves replies from the authorized page', () => {
+        const target: Message = {id: 'target', conversationId: 'selected', senderId: 'peer', clientMessageId: 'original', sequence: 1, body: 'Original', createdAt: '2026-01-01T00:00:00Z'};
+        const reply = {...target, id: 'reply', clientMessageId: 'answer', sequence: 2, body: 'Answer', replyToMessageId: target.id};
+        const page = new Subject<{messages: Message[]}>();
+        const lookup = vi.fn();
+        const home = createHomeComponent({message: lookup, history: () => page} as unknown as ConversationService, {} as AuthService, {markForCheck: vi.fn()} as unknown as ChangeDetectorRef, {send: () => true, close: () => undefined} as unknown as DataProviderService, {close: () => undefined} as CallFacade);
+        home.selectedConversation = conversation('selected');
+        home.messages = [target];
+        home.awayFromLatest = true;
+        home.selectConversation(conversation('selected'));
+        expect(home.messages).toEqual([target]);
+        page.next({messages: [reply, target]});
+        expect(home.replyQuotes.get(target.id)?.message?.body).toBe('Original');
+        expect(lookup).not.toHaveBeenCalled();
+        expect(home.awayFromLatest).toBe(true);
+        home.ngOnDestroy();
+    });
+
     it('revalidates cached quotes when history reloads', fakeAsync(async () => {
         const targetID = '00000000-0000-4000-8000-000000000001';
         const target: Message = {id: targetID, conversationId: 'selected', senderId: 'peer', clientMessageId: 'target', sequence: 1, body: 'Private', createdAt: '2026-01-01T00:00:00Z'};

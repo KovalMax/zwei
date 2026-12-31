@@ -559,6 +559,23 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
     private navigationIntentVersion = 0;
     private readonly socketSubscriptions = new Subscription();
     @ViewChild('messageHistory') private messageHistory?: ElementRef<HTMLElement>;
+    private timelineResize?: ResizeObserver;
+    @ViewChild('timelineList') private set timelineList(list: ElementRef<HTMLElement> | undefined) {
+        this.timelineResize?.disconnect();
+        const history = list?.nativeElement.parentElement;
+        if (!history || !list) return;
+        // Media decoding, call rows and keyboard resizing can all happen after
+        // Angular's initial scroll. Never pull a reader away from older rows.
+        const observer = new ResizeObserver(() => {
+            if (observer !== this.timelineResize || !history.isConnected || !history.clientHeight ||
+                this.awayFromLatest || this.threadHidden || this.preserveHistoryScroll ||
+                this.pendingPushMessageID || this.highlightedMessageID || this.replyJumpID) return;
+            history.scrollTop = history.scrollHeight;
+        });
+        this.timelineResize = observer;
+        observer.observe(list.nativeElement);
+        observer.observe(history);
+    }
     @ViewChild('messageDraft') private messageDraft?: ElementRef<HTMLTextAreaElement>;
     @ViewChild('giphyPickerTrigger') private giphyPickerTrigger?: ElementRef<HTMLButtonElement>;
     @ViewChild('giphySearchInput') private set giphySearchInput(input: ElementRef<HTMLInputElement> | undefined) { input?.nativeElement.focus(); }
@@ -732,6 +749,7 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
     }
 
     public ngOnDestroy(): void {
+        this.timelineResize?.disconnect();
         window.clearTimeout(this.resumeCheck);
         if (this.scrollCheck !== undefined) window.cancelAnimationFrame(this.scrollCheck);
         if (this.confirmation) this.resolveConfirmation(false);
@@ -2306,7 +2324,10 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
         const authorized = conversation.kind !== 'group' || !conversation.accessNeedsVerification;
         this.receipts?.select(authorized ? conversation.id : undefined, () => this.messages);
         this.changes?.select(authorized ? conversation.id : undefined, authorized);
-        this.resetTimeline(conversation.unreadCount);
+        const refreshing = authorized && this.selectedConversation?.id === conversation.id &&
+            (this.selectedConversation.kind !== 'group' || !this.selectedConversation.accessNeedsVerification) &&
+            this.messages.length > 0;
+        if (!refreshing) this.resetTimeline(conversation.unreadCount);
         this.switchDraft(conversation);
         this.groupCall?.cancelDeferredIntentForConversation(conversation.id);
         this.stopTyping();
@@ -2345,10 +2366,12 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
         this.notifications?.setSelectedConversationID?.(conversation.id);
         window.localStorage.setItem(this.selectedConversationKey, conversation.id);
         this.conversations.next(this.conversations.getValue().map(item => item.id === conversation.id ? selectedConversation : item));
-        this.messages = [...this.outgoingMessages.values()]
-            .filter(outgoing => outgoing.message.conversationId === conversation.id)
-            .map(outgoing => this.outgoingRow(outgoing));
-        this.historyCursor = undefined;
+        if (!refreshing) {
+            this.messages = [...this.outgoingMessages.values()]
+                .filter(outgoing => outgoing.message.conversationId === conversation.id)
+                .map(outgoing => this.outgoingRow(outgoing));
+            this.historyCursor = undefined;
+        }
         this.loadHistory();
         if (this.connectionState === 'recovering' && !this.recoveryWaitingForConversationSnapshot) this.reconcileSelectedConversation();
     }
@@ -2688,6 +2711,7 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
     }
 
     public refreshChats(): void {
+        this.pwa?.checkForUpdate?.();
         if (!this.refreshCue) {
             this.refreshCue = true;
             this.socketSubscriptions.add(timer(550).subscribe(() => {
@@ -3033,7 +3057,7 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
         this.messages = this.mergeHistoryMessages(messages);
         this.changes?.refresh();
         this.receipts?.applied(messages, this.profile?.id);
-        this.loadReplyQuotes(true);
+        this.loadReplyQuotes(true, messages);
         this.historyCursor = event.payload.has_more ? String(event.payload.next_after_sequence) : undefined;
         this.confirmConversationRead(request.conversationID, event.payload.own_read_sequence, false);
         for (const message of messages) this.observeConversationMessage(message, !this.isOwnMessage(message));
@@ -3699,16 +3723,27 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
         this.replyJumpID = undefined;
     }
 
-    private loadReplyQuotes(revalidate = false): void {
+    private loadReplyQuotes(revalidate = false, fresh: Message[] = []): void {
         const conversationID = this.selectedConversation?.id;
         if (!conversationID) return;
         if (revalidate) {
             this.replyLookups.reset();
             this.replyQuotes.clear();
         }
+        // Only use targets returned by this authorized page, not rows left over
+        // from before reconciliation. Off-page targets still require a lookup.
+        const targets = new Map(fresh.filter(row => row.conversationId === conversationID && !row.pending && !row.uncertain)
+            .map(row => [row.id, this.changes?.current(row) ?? row]));
         for (const message of [...this.messages].reverse()) {
             const targetID = message.replyToMessageId;
             if (!targetID || this.replyQuotes.has(targetID)) continue;
+            const target = targets.get(targetID);
+            if (target && this.replyJumpID !== targetID) {
+                this.replyQuotes.set(targetID, target.deletedAt || target.kind === 'system' || target.contentType === 'sticker' ||
+                    (target.expiresAt && !(Date.parse(target.expiresAt) > Date.now()))
+                    ? {state: 'unavailable'} : {state: 'available', message: target});
+                continue;
+            }
             this.enqueueReplyQuote(targetID);
         }
     }
@@ -3784,7 +3819,7 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
                 this.receipts?.applied(history.messages, this.profile?.id);
                 if (!prepend) this.openingSequence ??= history.messages[0]?.sequence ?? 0;
                 this.resolveUnreadBoundary();
-                this.loadReplyQuotes(!prepend);
+                this.loadReplyQuotes(!prepend, history.messages);
                 this.historyCursor = history.nextCursor;
                 const pushIsCurrent = pendingPush && pendingPush.generation === this.pushIntentGeneration && this.pendingPushMessageID === pendingPush.messageID;
                 const target = pushIsCurrent ? this.messages.find(message => message.id === pendingPush.messageID) : undefined;
@@ -3812,7 +3847,7 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
                         if (element && this.selectedConversation?.id === conversationID) element.scrollTop = preserveScroll.scrollTop + (element.scrollHeight - preserveScroll.scrollHeight);
                         if (this.preserveHistoryScroll === preserveScroll) this.preserveHistoryScroll = undefined;
                     }, 0);
-                } else if (!prepend && !pushIsCurrent) {
+                } else if (!prepend && !pushIsCurrent && !this.awayFromLatest && !this.highlightedMessageID) {
                     this.scrollToLatest();
                     if (this.scrollCheck !== undefined) window.cancelAnimationFrame(this.scrollCheck);
                     if (historyReport) this.scrollCheck = window.requestAnimationFrame(() => {

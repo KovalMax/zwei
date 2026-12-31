@@ -76,6 +76,7 @@ export class AvatarComponent {
         this.diagnostics.beginAttempt()('pictures', 'picture_render_failed');
     }
     private readonly visible = signal(false);
+    private displayedURL?: string;
     private readonly version = signal(0);
     private pictureURL(id: string): string {
         return `${backends.chat}/api/chat/pictures/${this.group() ? 'groups' : 'users'}/${encodeURIComponent(id)}`;
@@ -90,9 +91,12 @@ export class AvatarComponent {
         effect(cleanup => {
             const id = this.id();
             this.version();
-            this.picture.set(null);
-            if (!id || !this.visible()) return;
-            const url = this.pictureURL(id);
+            const url = id ? this.pictureURL(id) : undefined;
+            if (url !== this.displayedURL) {
+                this.displayedURL = url;
+                this.picture.set(null);
+            }
+            if (!id || !url || !this.visible()) return;
             const group = this.group();
             const lookup = this.directory && !this.showBio() && !this.editable() ? this.directory : null;
             const updates = this.directory?.changes.pipe(filter(changed => changed === id)) ?? of();

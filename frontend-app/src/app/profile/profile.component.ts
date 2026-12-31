@@ -178,6 +178,7 @@ export class ProfileComponent implements OnInit, OnDestroy {
 
     public refreshProfile(showCue = false): void {
         if (this.refreshing || this.refreshCue() || this.alertSaving || this.mediaSaving || this.pushSaving) return;
+        this.pwa?.checkForUpdate();
         if (showCue) {
             this.refreshCue.set(true);
             this.refreshCueTimer = timer(550).subscribe(() => this.refreshCue.set(false));
