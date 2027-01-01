@@ -26,6 +26,7 @@ func (h *browserV3Cookies) recoverRetirement(w http.ResponseWriter, r *http.Requ
 	withBrowserV3Scope(w, r, fields, jar, func(scope application.BrowserCookieScope) error {
 		id := scope.ID.String()
 		if jar.hasProvisionalScopeOtherThan(id) {
+			logCookieReason(w, "recovery_provisional_conflict")
 			return application.ErrBrowserCookieReservation
 		}
 		var receipts, proofs []string
@@ -55,6 +56,7 @@ func (h *browserV3Cookies) recoverRetirement(w http.ResponseWriter, r *http.Requ
 				return err
 			}
 			writeBrowserV3Cookie(w, receipt, "", -1)
+			logCookieReason(w, "recovery_receipt_confirmed")
 			w.WriteHeader(http.StatusNoContent)
 			return nil
 		}
@@ -78,9 +80,11 @@ func (h *browserV3Cookies) recoverRetirement(w http.ResponseWriter, r *http.Requ
 			if err := writeDeletionHandoff(w, name, receipt, deletion); err != nil {
 				return err
 			}
+			logCookieReason(w, "recovery_deletion_prepared")
 			w.WriteHeader(http.StatusNoContent)
 			return nil
 		}
+		logCookieReason(w, "recovery_no_usable_candidate")
 		return application.ErrBrowserCookieReservation
 	})
 }

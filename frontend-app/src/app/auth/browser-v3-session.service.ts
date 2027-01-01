@@ -1,6 +1,6 @@
 import {HttpErrorResponse} from '@angular/common/http';
 import {Injectable, inject} from '@angular/core';
-import {Observable, catchError, defer, map, of, shareReplay, switchMap, tap} from 'rxjs';
+import {Observable, catchError, defer, map, of, shareReplay, switchMap, tap, timeout} from 'rxjs';
 import {ClientDiagnosticsService} from '../shared/client-diagnostics.service';
 import {field} from './browser-cookie-ledger.mapper';
 import {BrowserCookieLedgerDeadline, BrowserCookieLedgerError, BrowserCookieReservation} from './browser-cookie-ledger.model';
@@ -271,15 +271,15 @@ export class BrowserV3SessionService {
                 const request = this.createRequest(binding);
                 tx.write({...tx.current, pending: {...request, purpose: 'logout', phase: 'dispatched'}});
                 onIntentChange?.();
-                return this.sendLogout(scope, tx, binding, request, 'logout', onIntentChange);
+                return this.sendLogout(scope, tx, binding, request, 'logout', interested, onIntentChange);
             }));
         }));
     }
 
     /** Confirm the existing proof-bound receipt; never resend an account-wide revocation. */
     confirmAccountLogout(expected: BrowserV3PendingLogout, onIntentChange?: () => void): Observable<void> {
-        return this.withPendingLogout(expected, (scope, tx, binding, pending) =>
-            this.sendLogout(scope, tx, binding, pending, 'logout/retry', onIntentChange).pipe(catchError(error => {
+        return this.withPendingLogout(expected, (scope, tx, binding, pending, interested) =>
+            this.sendLogout(scope, tx, binding, pending, 'logout/retry', interested, onIntentChange).pipe(catchError(error => {
                 tx.assertCurrent();
                 // The receipt route also needs the original cookie. Its absence
                 // can still allow session-only resolution under the confirmed scope.
@@ -297,10 +297,10 @@ export class BrowserV3SessionService {
 
     /** Call only when the user explicitly chooses to end the selected session. */
     finishLogoutHere(expected: BrowserV3PendingLogout, onComplete: () => void): Observable<void> {
-        return this.withPendingLogout(expected, (scope, tx, binding, pending) =>
+        return this.withPendingLogout(expected, (scope, tx, binding, pending, interested) =>
             scope.postSession('logout/settle', {
                 ...selectorsFields(pending), subject: binding.subject, cookie_name: binding.cookieName, mode: 'session_only',
-            }, 200).pipe(map(body => {
+            }, 200).pipe(switchMap(body => {
                 const state = field(body, 'state');
                 const retirementRequired = field(body, 'retirement_required');
                 if ((state !== 'account_confirmed' && state !== 'session_ended') || typeof retirementRequired !== 'boolean' ||
@@ -314,6 +314,7 @@ export class BrowserV3SessionService {
                     logoutSessionEnded: state === 'session_ended' ? true : undefined,
                 });
                 onComplete();
+                return retirementRequired ? this.cleanupAfterCommit(scope, tx, binding.cookieName, interested) : of(undefined);
             })),
         );
     }
@@ -321,7 +322,7 @@ export class BrowserV3SessionService {
     private withPendingLogout(
         expected: BrowserV3PendingLogout,
         action: (scope: SelectedBrowserCookieScope, tx: BrowserV3IntentTransaction,
-                 binding: BrowserV3Binding, request: BrowserV3RequestSelectors) => Observable<void>,
+                 binding: BrowserV3Binding, request: BrowserV3RequestSelectors, interested: () => boolean) => Observable<void>,
     ): Observable<void> {
         return this.owned(interested => this.ledger.runLocked(select => {
             const tx = this.readIntent();
@@ -332,14 +333,57 @@ export class BrowserV3SessionService {
             return select(binding.scopeId).pipe(switchMap(scope => {
                 this.assertInterested(interested);
                 tx.assertCurrent();
-                return action(scope, tx, binding, pending);
+                return action(scope, tx, binding, pending, interested);
             }));
         }));
     }
 
+    private cleanupAfterCommit(
+        scope: SelectedBrowserCookieScope, tx: BrowserV3IntentTransaction, cookieName: string, interested: () => boolean,
+    ): Observable<void> {
+        // The writer is settled. Prioritize its predecessor, then resume at most
+        // one older handoff. Never hold the lock for a full transport timeout.
+        return defer(() => {
+            this.assertInterested(interested);
+            tx.assertCurrent();
+            return scope.retire(cookieName);
+        }).pipe(
+            switchMap(() => {
+                this.assertInterested(interested);
+                tx.assertCurrent();
+                return scope.confirmRetirement(cookieName);
+            }),
+            switchMap(() => {
+                this.forgetRetiredProof(scope, tx, cookieName);
+                const older = tx.current.retiring[0];
+                return older ? this.retireRevokedProof(scope, tx, older, interested) : of(undefined);
+            }),
+            timeout({first: 3_000}),
+            catchError(() => {
+                // Unconfirmed entries stay durable. Never publish a stale session.
+                this.assertInterested(interested);
+                scope.assertCurrent();
+                tx.assertCurrent();
+                return of(undefined);
+            }),
+        );
+    }
+
+    private forgetRetiredProof(scope: SelectedBrowserCookieScope, tx: BrowserV3IntentTransaction, cookieName: string): void {
+        scope.assertCurrent();
+        tx.write({...tx.current, retiring: tx.current.retiring.filter(name => name !== cookieName)});
+    }
+
     private retireRevokedProof(scope: SelectedBrowserCookieScope, tx: BrowserV3IntentTransaction, cookieName: string, interested: () => boolean): Observable<void> {
         this.assertInterested(interested);
+        scope.assertCurrent();
         tx.assertCurrent();
+        // Advance before dispatch so even a timeout or interrupted tab leaves
+        // the next handoff first, without dropping unconfirmed evidence.
+        const queue = tx.current.retiring;
+        if (queue.length > 1 && queue[0] === cookieName) {
+            tx.write({...tx.current, retiring: [...queue.slice(1), cookieName]});
+        }
         return scope.confirmRetirement(cookieName).pipe(
             catchError(error => {
                 this.assertInterested(interested);
@@ -361,10 +405,7 @@ export class BrowserV3SessionService {
                     }),
                 );
             }),
-            map(() => {
-                scope.assertCurrent();
-                tx.write({...tx.current, retiring: tx.current.retiring.filter(name => name !== cookieName)});
-            }),
+            map(() => this.forgetRetiredProof(scope, tx, cookieName)),
         );
     }
 
@@ -373,7 +414,8 @@ export class BrowserV3SessionService {
         reservation: BrowserCookieReservation, interested: () => boolean,
     ): Observable<BrowserCookieLedgerDeadline> {
         const {purpose} = reservation;
-        const candidates = tx.current.retiring.values();
+        // Snapshot once across reserve retries, independently of server recovery.
+        const candidates = tx.current.retiring.slice(0, 2).values();
         // A full scope needs at most two free slots: one for login and one
         // reserved for rotation. Each deletion requires a separate echo.
         let recoverySteps = purpose === 'rotation' ? 2 : 4;
@@ -519,14 +561,14 @@ export class BrowserV3SessionService {
                 tx.assertCurrent();
                 const issued = mapBrowserV3Session(response, scope.id, pending, source);
                 this.assertNewProof(tx, issued.binding.cookieName, source?.cookieName);
-                return scope.observe(issued.binding.cookieName).pipe(map(() => {
+                return scope.observe(issued.binding.cookieName).pipe(switchMap(() => {
                     this.assertInterested(interested);
                     scope.assertCurrent();
                     tx.write({
                         ...tx.current, binding: issued.binding, pending: null, logoutSessionEnded: undefined,
                         retiring: source ? this.rememberRetirement(tx, source.cookieName) : tx.current.retiring,
                     });
-                    return issued;
+                    return source ? this.cleanupAfterCommit(scope, tx, source.cookieName, interested).pipe(map(() => issued)) : of(issued);
                 }));
             }),
         );
@@ -564,12 +606,12 @@ export class BrowserV3SessionService {
 
     private sendLogout(
         scope: SelectedBrowserCookieScope, tx: BrowserV3IntentTransaction, binding: BrowserV3Binding,
-        request: BrowserV3RequestSelectors, route: 'logout' | 'logout/retry', onIntentChange?: () => void,
+        request: BrowserV3RequestSelectors, route: 'logout' | 'logout/retry', interested: () => boolean, onIntentChange?: () => void,
     ): Observable<void> {
         tx.assertCurrent();
         return scope.postSession(route, {
             ...selectorsFields(request), subject: binding.subject, cookie_name: binding.cookieName, mode: 'account_wide',
-        }, 204).pipe(map(() => {
+        }, 204).pipe(switchMap(() => {
             scope.assertCurrent();
             tx.write({
                 ...tx.current, binding: null, pending: null, logoutSessionEnded: undefined,
@@ -577,6 +619,7 @@ export class BrowserV3SessionService {
             });
             // The request may still own the lock after its initiating view has gone away.
             onIntentChange?.();
+            return this.cleanupAfterCommit(scope, tx, binding.cookieName, interested);
         }));
     }
 

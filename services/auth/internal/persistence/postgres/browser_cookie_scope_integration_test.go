@@ -9,10 +9,80 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KovalMax/zwei/services/auth/internal/application"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+func TestBrowserCookieCapacityEvidence(t *testing.T) {
+	ctx, repo, replica := browserCookieScopeTestDB(t)
+	scope := newCookieScopeForTest(t, ctx, repo)
+	var presented BrowserCookieProof
+	var rotation BrowserCookieRequest
+	for i := 0; i < 15; i++ {
+		req := newCookieRequestForTest()
+		mustReserveCookieForTest(t, ctx, repo, scope, req)
+		if i == 6 {
+			continue
+		}
+		proof := cookieProofForTest(req.ID)
+		if err := repo.ConsumeBrowserCookie(ctx, scope, req, proof, noCookieMutation); err != nil {
+			t.Fatal(err)
+		}
+		if i == 5 {
+			continue
+		}
+		if ok, err := repo.ObserveBrowserCookie(ctx, scope, proof); err != nil || !ok {
+			t.Fatal("observation failed", err)
+		}
+		switch i {
+		case 0:
+			presented = proof
+			rotation = req
+			rotation.ID, rotation.Purpose, rotation.PriorProofHash = uuid.New(), BrowserCookieRotation, proof.Hash
+		case 2:
+			if _, err := repo.db.Exec(ctx, `INSERT INTO browser_auth_heads VALUES ($1)`, proof.Hash[:]); err != nil {
+				t.Fatal(err)
+			}
+		case 3:
+			if _, err := repo.db.Exec(ctx, `INSERT INTO sessions VALUES ($1,now()+interval '1 hour',NULL)`, proof.Hash[:]); err != nil {
+				t.Fatal(err)
+			}
+		case 4:
+			if _, err := repo.PrepareBrowserCookieDeletion(ctx, scope, proof); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	req := newCookieRequestForTest()
+	req.Evidence = application.NewBrowserCookieEvidence([]BrowserCookieProof{presented})
+	_, err := replica.ReserveBrowserCookie(ctx, scope, req)
+	var counts *application.BrowserCookieCapacityReport
+	if !errors.Is(err, ErrBrowserCookieCapacity) || !errors.As(err, &counts) {
+		t.Fatal("missing capacity breakdown")
+	}
+	want := application.BrowserCookieCapacityReport{Pending: 1, Unseen: 1, Protected: 2, Present: 1, Missing: 9, Deleting: 1}
+	if *counts != want {
+		t.Fatalf("unexpected capacity counts: %+v", *counts)
+	}
+	mustReserveCookieForTest(t, ctx, repo, scope, rotation)
+	want.Present, want.Rotating, want.Pending = 0, 1, 2
+	_, err = replica.ReserveBrowserCookie(ctx, scope, req)
+	if !errors.As(err, &counts) || *counts != want {
+		t.Fatal("outstanding rotation must protect its source")
+	}
+	if _, err := repo.db.Exec(ctx, `UPDATE browser_cookie_reservations SET deadline=now()-interval '1 second'
+		WHERE scope_id=$1 AND request_id=$2`, scope.ID, rotation.ID); err != nil {
+		t.Fatal(err)
+	}
+	want.Present, want.Rotating, want.Pending, want.ExpiredUnissued = 1, 0, 1, 1
+	_, err = replica.ReserveBrowserCookie(ctx, scope, req)
+	if !errors.As(err, &counts) || *counts != want {
+		t.Fatal("expired reservation should be counted separately from active debits")
+	}
+	assertCookieReservationCount(t, ctx, repo.db, scope, 16)
+}
 
 func TestBrowserCookieScopeConcurrentCapacity(t *testing.T) {
 	ctx, primary, replica := browserCookieScopeTestDB(t)
@@ -22,8 +92,8 @@ func TestBrowserCookieScopeConcurrentCapacity(t *testing.T) {
 		requests[i] = newCookieRequestForTest()
 	}
 	admitted := reserveCookieConcurrently(t, ctx, primary, replica, scope, requests)
-	if len(admitted) != 7 {
-		t.Fatalf("ordinary reservations admitted: %d, want 7", len(admitted))
+	if len(admitted) != 15 {
+		t.Fatalf("ordinary reservations admitted: %d, want 15", len(admitted))
 	}
 
 	var rotations []BrowserCookieRequest
@@ -45,7 +115,7 @@ func TestBrowserCookieScopeConcurrentCapacity(t *testing.T) {
 	if err := replica.ConsumeBrowserCookie(ctx, scope, request, cookieProofForTest(request.ID), noCookieMutation); err != nil {
 		t.Fatal(err)
 	}
-	assertCookieReservationCount(t, ctx, primary.db, scope, 8)
+	assertCookieReservationCount(t, ctx, primary.db, scope, 16)
 }
 
 func TestBrowserCookieAdmissionLimitsAreSerializedAcrossPools(t *testing.T) {
@@ -267,10 +337,10 @@ func TestBrowserCookieScopeExpiredReservationsOnly(t *testing.T) {
 	if err := repo.ConsumeBrowserCookie(ctx, scope, pending, cookieProofForTest(pending.ID), neverMutate); !errors.Is(err, ErrBrowserCookieReservation) {
 		t.Fatalf("expired consume: %v", err)
 	}
-	for range 6 {
+	for range 14 {
 		mustReserveCookieForTest(t, ctx, repo, scope, newCookieRequestForTest())
 	}
-	assertCookieReservationCount(t, ctx, repo.db, scope, 7)
+	assertCookieReservationCount(t, ctx, repo.db, scope, 15)
 	if _, err := repo.ReserveBrowserCookie(ctx, scope, newCookieRequestForTest()); !errors.Is(err, ErrBrowserCookieCapacity) {
 		t.Fatalf("committed, never-observed proof released by expiry: %v", err)
 	}

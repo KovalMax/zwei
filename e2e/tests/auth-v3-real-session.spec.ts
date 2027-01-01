@@ -334,6 +334,180 @@ test('real HTTPS v3 password and OTP sessions rotate, restore, and revoke', asyn
   await logout(page);
 });
 
+const cookieSlots = 16;
+const ordinarySlots = cookieSlots - 1;
+const retirementRoutes = `${auth}/api/auth/v3/cookies/retire**`;
+
+// Model a client whose cleanup requests never reach Auth. Real issuance and
+// observation still run, so the resulting charges also cover pre-upgrade jars.
+async function interruptRetirement(page: Page): Promise<void> {
+  await page.route(retirementRoutes, route => route.request().method() === 'POST'
+    ? route.abort('failed') : route.continue());
+}
+
+async function checkExpandedCookieHeader(page: Page, scope: string): Promise<void> {
+  const context = page.context();
+  const fields = {url: auth, httpOnly: true, secure: true, sameSite: 'None' as const};
+  const extras = Array.from({length: cookieSlots}, () => ({
+    ...fields,
+    name: `__Host-zwei_v3_delete_${scope}_${crypto.randomUUID().replaceAll('-', '')}`,
+    value: 'A'.repeat(43),
+  }));
+  extras.push({...fields, name: 'fixture_ambient', value: 'x'.repeat(1024)});
+  await context.addCookies(extras);
+  const url = `${auth}/api/auth/v3/cookies/status`;
+  const [response, status] = await Promise.all([
+    waitForPost(page, url),
+    page.evaluate(async ({url, scope}) => (await fetch(url, {
+      method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({scope_id: scope}),
+    })).status, {url, scope}),
+  ]);
+  expect(status).toBe(200);
+  const bytes = Buffer.byteLength(await response.request().headerValue('cookie') ?? '');
+  expect(bytes).toBeGreaterThan(4096);
+  expect(bytes).toBeLessThan(16 * 1024);
+  await context.clearCookies({name: /^(?:__Host-zwei_v3_delete_|fixture_ambient$)/});
+}
+
+for (const soak of [false, true]) {
+  test(soak ? 'browser-session-soak' : 'verified retirement keeps one charge across reloads and none after logout',
+    async ({page, browser}) => {
+      test.skip(soak && process.env.ZWEI_BROWSER_SESSION_SOAK !== '1', 'Run separately with TEST=browser-session-soak');
+      test.setTimeout(soak ? 900_000 : 120_000);
+      await verifySettlement(page, browser, soak);
+    });
+}
+
+async function verifySettlement(page: Page, browser: Browser, soak: boolean): Promise<void> {
+  const email = `settle-${crypto.randomUUID()}@example.test`;
+  const password = crypto.randomUUID() + 'Aa1!';
+  await registerWithInvitation(page, browser, email, password);
+  const writes = {refresh: 0, login: 0, logout: 0};
+  let denials = 0;
+  page.on('request', req => {
+    if (req.method() !== 'POST') return;
+    for (const writer of ['refresh', 'login', 'logout'] as const) {
+      if (req.url() === `${auth}/api/auth/v3/${writer}`) writes[writer]++;
+    }
+  });
+  page.on('response', res => {
+    if (res.status() === 431 && res.url() === `${auth}/api/auth/v3/cookies/reserve`) denials++;
+  });
+  const proofs = async () => (await page.context().cookies(auth)).filter(c => c.name.startsWith('__Host-zwei_v3_refresh_'));
+  const initial = await proofs();
+  expect(initial.length).toBe(1);
+  const db = new Client(fixtureDatabaseConfig(process.env));
+  await db.connect();
+  try {
+    const settled = async () => {
+      const result = await db.query(
+        `SELECT count(*)::int AS charged, count(h.current_refresh_hash)::int AS heads
+         FROM browser_cookie_reservations c
+         LEFT JOIN browser_auth_heads h ON h.current_refresh_hash=c.proof_hash
+         WHERE current_database()='messenger_test' AND NOT c.expired AND c.retired_at IS NULL
+           AND c.scope_id=(SELECT scope_id FROM browser_cookie_reservations WHERE cookie_name=$1)`,
+        [initial[0].name]);
+      return {...result.rows[0], proofs: (await proofs()).length};
+    };
+    // Cross both the original and expanded boundaries in one persistent jar.
+    const rotations = soak ? 200 : cookieSlots + 1;
+    const cycles = soak ? 100 : 0;
+    for (let i = 0; i < rotations; i++) {
+      // Pace the extended run below the shared local HTTPS request budget.
+      if (soak) await new Promise(resolve => setTimeout(resolve, 900));
+      await reloadSession(page);
+      await expect.poll(settled).toEqual({charged: 1, heads: 1, proofs: 1});
+    }
+    await logout(page);
+    await expect.poll(settled).toEqual({charged: 0, heads: 0, proofs: 0});
+    for (let i = 0; i < cycles; i++) {
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      await loginWithPassword(page, email, password);
+      await expect.poll(settled).toEqual({charged: 1, heads: 1, proofs: 1});
+      await logout(page);
+      await expect.poll(settled).toEqual({charged: 0, heads: 0, proofs: 0});
+    }
+    expect(writes).toEqual({refresh: rotations, login: cycles, logout: cycles + 1});
+    expect(denials).toBe(0);
+  } finally {
+    await db.end();
+  }
+}
+
+for (const state of ['live heads', 'missing superseded proofs'] as const) {
+  test(`OTP capacity stops before verification with ${state}`, async ({page, browser, request}) => {
+    test.setTimeout(120_000);
+    const email = `capacity-${crypto.randomUUID()}@example.test`;
+    const password = crypto.randomUUID() + 'Aa1!';
+    await registerWithInvitation(page, browser, email, password);
+    const live = state === 'live heads';
+    const loseSelection = async () => {
+      await page.evaluate(() => localStorage.clear());
+      await page.goto(`${chat}/login`);
+      await expect(page).toHaveURL(/\/login$/);
+    };
+    if (live) {
+      for (let i = 1; i < ordinarySlots; i++) {
+        await loseSelection();
+        await loginWithPassword(page, email, password);
+      }
+    } else {
+      await interruptRetirement(page);
+      for (let i = 0; i < ordinarySlots; i++) await reloadSession(page);
+      await page.unroute(retirementRoutes);
+      const current = await page.evaluate(key => JSON.parse(localStorage.getItem(key)!).binding.cookieName,
+        `zwei.auth.v3.session:${new URL(auth).origin}`);
+      for (const cookie of await page.context().cookies(auth)) {
+        if (cookie.name.startsWith('__Host-zwei_v3_refresh_') && cookie.name !== current) {
+          await page.context().clearCookies({name: cookie.name});
+        }
+      }
+    }
+
+    const db = new Client(fixtureDatabaseConfig(process.env));
+    await db.connect();
+    try {
+      const checkScope = async () => {
+        const proofs = (await page.context().cookies(auth)).filter(c => c.name.startsWith('__Host-zwei_v3_refresh_'));
+        expect(proofs.length).toBe(live ? ordinarySlots : 1);
+        const result = await db.query(
+          `SELECT count(*)::int AS charged, count(h.current_refresh_hash)::int AS heads,
+                  count(c.observed_at)::int AS observed
+           FROM browser_cookie_reservations c
+           LEFT JOIN browser_auth_heads h ON h.current_refresh_hash=c.proof_hash
+           WHERE current_database()='messenger_test' AND NOT c.expired AND c.retired_at IS NULL
+             AND c.scope_id IN (SELECT scope_id FROM browser_cookie_reservations WHERE cookie_name=$1)`,
+          [proofs[0].name]);
+        const charged = live ? ordinarySlots : cookieSlots;
+        expect(result.rows).toEqual([{charged, heads: live ? ordinarySlots : 1, observed: charged}]);
+      };
+      await checkScope();
+      await loseSelection();
+      const statuses: number[] = [];
+      let verifications = 0;
+      page.on('request', req => {
+        if (req.method() === 'POST' && req.url() === `${auth}/api/auth/v3/login/code/verify`) verifications++;
+      });
+      page.on('response', res => {
+        if (res.request().method() !== 'POST') return;
+        if (res.url() === `${auth}/api/auth/v3/cookies/reserve` ||
+            res.url() === `${auth}/api/auth/v3/cookies/retire/recover`) statuses.push(res.status());
+      });
+      await page.getByLabel('Email address').fill(email);
+      await page.getByRole('button', {name: 'Send sign-in code'}).click();
+      await page.getByLabel('Sign-in code', {exact: true}).fill(await readMailpitCode(request, email));
+      await page.getByRole('button', {name: 'Sign in', exact: true}).click();
+      await expect(page.getByText(/sign-in cookie limit/).first()).toBeVisible();
+      expect(statuses).toEqual([431, 409]);
+      expect(verifications).toBe(0);
+      await checkScope();
+    } finally {
+      await db.end();
+    }
+  });
+}
+
 for (const mode of ['password', 'otp'] as const) {
   test(`${mode} sign-in recovers a full copied cookie jar without local storage`, async ({page, browser, request}) => {
     test.setTimeout(120_000);
@@ -343,9 +517,11 @@ for (const mode of ['password', 'otp'] as const) {
     await new Promise(resolve => setTimeout(resolve, 6000));
     const password = crypto.randomUUID() + 'Aa1!';
     await registerWithInvitation(page, browser, email, password);
-    for (let i = 0; i < 7; i++) await reloadSession(page);
+    await interruptRetirement(page);
+    for (let i = 0; i < ordinarySlots; i++) await reloadSession(page);
+    await page.unroute(retirementRoutes);
     const cookies = await page.context().cookies(auth);
-    expect(cookies.filter(cookie => cookie.name.startsWith('__Host-zwei_v3_refresh_')).length).toBe(8);
+    expect(cookies.filter(cookie => cookie.name.startsWith('__Host-zwei_v3_refresh_')).length).toBe(cookieSlots);
     const sessionKey = `zwei.auth.v3.session:${new URL(auth).origin}`;
     const original = await page.evaluate(key => JSON.parse(localStorage.getItem(key)!).binding.cookieName, sessionKey);
     const copy = await browser.newContext({ignoreHTTPSErrors: true, serviceWorkers: 'block'});
@@ -361,6 +537,9 @@ for (const mode of ['password', 'otp'] as const) {
       });
       await login.goto(`${chat}/login`);
       expect(await login.evaluate(key => localStorage.getItem(key), sessionKey)).toBeNull();
+      if (mode === 'password') {
+        await checkExpandedCookieHeader(login, await page.evaluate(key => JSON.parse(localStorage.getItem(key)!).scopeId, sessionKey));
+      }
       if (mode === 'password') {
         await loginWithPassword(login, email, password);
       } else {
@@ -393,8 +572,10 @@ test('recovers an interrupted rotation at the cookie limit without signing out a
   const sessionKey = `zwei.auth.v3.session:${new URL(auth).origin}`;
   const initialSelection = await page.evaluate(key => localStorage.getItem(key), sessionKey);
   const recoveringTab = await page.context().newPage();
+  await interruptRetirement(recoveringTab);
   await restoreSession(recoveringTab, () => recoveringTab.goto(`${chat}/home`), 'home', initialSelection);
-  for (let renewal = 1; renewal < 6; renewal++) await reloadSession(recoveringTab);
+  for (let renewal = 1; renewal < cookieSlots - 2; renewal++) await reloadSession(recoveringTab);
+  await recoveringTab.unroute(retirementRoutes);
 
   const observeURL = `${auth}/api/auth/v3/cookies/observe`;
   // Let the real refresh commit and store its cookie, then interrupt its observation.
@@ -409,7 +590,7 @@ test('recovers an interrupted rotation at the cookie limit without signing out a
   await expect(checkSignIn).toBeVisible();
   const proofCount = (await page.context().cookies(auth)).filter(cookie =>
     cookie.name.startsWith('__Host-zwei_v3_refresh_')).length;
-  expect(proofCount).toBe(8);
+  expect(proofCount).toBe(cookieSlots);
   await recoveringTab.unroute(observeURL);
   await recoveringTab.reload();
   await expect(checkSignIn).toBeVisible();
@@ -555,7 +736,12 @@ for (const outcome of ['lost acknowledgement', 'server rejection'] as const) {
       await expect(retry).toBeEnabled();
     }
     await expect(page.getByLabel('Email address')).toHaveValue(email);
-    expect(requests).toEqual(['/api/auth/v3/logout', '/api/auth/v3/logout/retry']);
+    const expected = ['/api/auth/v3/logout', '/api/auth/v3/logout/retry'];
+    if (outcome === 'lost acknowledgement') {
+      expected.push('/api/auth/v3/cookies/retire', '/api/auth/v3/cookies/retire/confirm');
+      await expect.poll(() => requests.length).toBe(expected.length);
+    }
+    expect(requests).toEqual(expected);
   });
 }
 
