@@ -16,7 +16,7 @@ import {of, switchMap, timer, map} from 'rxjs';
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
         <app-identity-dialog [userID]="userID()" [current]="current()" (saved)="saved.emit($event)"></app-identity-dialog>
-        @if (identity.failed()) { <p role="alert">Could not sync your profile. Check your settings and try again.</p> }
+        @if (identity.failed()) { <app-field-feedback kind="error">Could not sync your profile. Check your settings and try again.</app-field-feedback> }
         <details [open]="tab() === 'Account'" [hidden]="tab() && tab() !== 'Account'">
             <summary [hidden]="tab()">Chat appearance</summary>
             @if (tab()) {
@@ -67,7 +67,7 @@ import {of, switchMap, timer, map} from 'rxjs';
             @if (!supportsOutput) { <p>Speaker selection is unavailable in this browser.</p> }
             @if (unavailable()) { <p role="status">Could not list devices. Calls can still use system defaults.</p> }
         </details>
-        @if (saveFailed) { <p role="alert">This browser could not save your preference.</p> }
+        @if (saveFailed) { <app-field-feedback kind="error">This browser could not save your preference.</app-field-feedback> }
     `,
     styles: `
         :host { display: block; color: var(--chat-text-strong); }

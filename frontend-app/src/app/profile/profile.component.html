@@ -56,7 +56,8 @@
                 <button type="button" role="radio" [disabled]="alertSaving || refreshing" [attr.aria-checked]="alertMode === 'sounds'" [class.selected]="alertMode === 'sounds'" (click)="setAlertMode('sounds')"><span class="radio-dot"></span><span><strong>Sounds only</strong><small>Play call and message sounds.</small></span></button>
                 <button type="button" role="radio" [disabled]="alertSaving || refreshing" [attr.aria-checked]="alertMode === 'notifications'" [class.selected]="alertMode === 'notifications'" (click)="setAlertMode('notifications')"><span class="radio-dot"></span><span><strong>Notifications and sounds</strong><small>{{ notifications.notificationPermission === 'denied' ? 'Browser notifications are blocked on this browser; your account preference remains saved.' : !notifications.notificationsSupported ? 'Browser notifications are unsupported here; your account preference remains saved.' : 'Show alerts when browser permission is granted.' }}</small></span></button>
             </div>
-            <p *ngIf="alertSaving" role="status">Saving alert preference…</p>
+            <app-field-feedback *ngIf="alertSaving">Saving alert preference…</app-field-feedback>
+            <app-field-feedback *ngIf="savedPreference() === 'alerts'" kind="success">Alert preference saved.</app-field-feedback>
             <app-notice *ngIf="alertSaveError" kind="error" message="Could not save your alert preference. Your previous preference is still selected."></app-notice>
         </section>
         <section *ngIf="profile && alertMode === 'notifications'" class="alert-settings" aria-labelledby="push-settings-title">
@@ -68,8 +69,8 @@
             <app-notice *ngIf="push?.state === 'unverified'" kind="warning" message="Push registration for this account could not be confirmed. Enable it again or retry disabling it."></app-notice>
             <label class="media-preference"><input type="checkbox" [checked]="push?.state === 'enabled'" [indeterminate]="push?.state === 'unverified'" [disabled]="refreshing || pushSaving || push?.state === 'unsupported' || push?.state === 'denied'" (change)="changePush($event)"> Enable push notifications on this browser</label>
             <button *ngIf="push?.state === 'unverified'" type="button" [disabled]="refreshing || pushSaving" (click)="setPushEnabled(false)">Disable push for this account</button>
-            <app-notice *ngIf="push?.state === 'enabled'" kind="success" message="Push notifications are enabled on this browser."></app-notice>
-            <p *ngIf="pushSaving" role="status">Updating this browser…</p>
+            <app-notice *ngIf="push?.state === 'enabled' && !pushSaving && !pushError" kind="success" message="Push notifications are enabled on this browser."></app-notice>
+            <app-field-feedback *ngIf="pushSaving">Updating this browser…</app-field-feedback>
             <app-notice *ngIf="pushError" kind="error" [message]="pushError"></app-notice>
         </section>
         }
@@ -88,7 +89,8 @@
                     <button autofocus type="button" (click)="disclosure.close()">Close</button>
                 </dialog>
             <label class="media-preference"><input type="checkbox" [checked]="profile.auto_load_approved_media" [disabled]="refreshing || mediaSaving" (change)="setMediaAutoLoad(readChecked($event))"> Automatically load approved GIPHY images and GIFs</label>
-            <p *ngIf="mediaSaving" role="status">Saving media preference…</p>
+            <app-field-feedback *ngIf="mediaSaving">Saving media preference…</app-field-feedback>
+            <app-field-feedback *ngIf="savedPreference() === 'media'" kind="success">Media preference saved.</app-field-feedback>
             <app-notice *ngIf="mediaSaveError" kind="error" message="Could not save this preference. Your previous setting was restored."></app-notice>
         </section>
         @if ((!profile || tab === 'Account') && backRoute === '/home') {

@@ -155,7 +155,8 @@
 .message-code-block { display: block; max-width: 100%; }
 .copy-code { margin-inline-start: 4px; }
 .copy-code:focus-visible { outline: 3px solid var(--zwei-focus); outline-offset: 2px; }
-.copy-code-status { align-self: center; margin: 0 12px; }
+.toast-anchor { position: relative; flex: 0 0 0; height: 0; }
+.call-thread app-notice.send-status { padding: 0; background: transparent; }
 .composer { flex-wrap: wrap; }
 .format-toolbar { display: flex; flex-basis: 100%; gap: 4px; padding: 2px 6px 0; }
 .format-toolbar button { min-width: 32px; min-height: 28px; color: inherit; background: transparent; border: 1px solid var(--chat-line-strong); border-radius: 6px; cursor: pointer; }

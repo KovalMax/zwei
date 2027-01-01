@@ -48,10 +48,16 @@ export async function checkAccountLayout(page: Page, info: TestInfo, label: stri
   const nav = await profile.evaluate(button => {
     const rect = button.getBoundingClientRect();
     const theme = button.previousElementSibling!.getBoundingClientRect();
-    return {gap: rect.top - theme.bottom, right: rect.right, bottom: rect.bottom, width: innerWidth, height: innerHeight};
+    const pill = button.closest('nav')!.getBoundingClientRect();
+    return {gap: rect.top - theme.bottom, right: rect.right, bottom: rect.bottom, width: innerWidth, height: innerHeight,
+      pillWidth: pill.width, pillLeft: pill.left, pillRight: pill.right};
   });
   if (nav.width > 760) expect(nav.gap).toBe(8);
-  else expect(nav.width - nav.right).toBeLessThanOrEqual(10);
+  else {
+    expect(nav.pillWidth).toBe(Math.min(384, nav.width - 32));
+    expect(nav.pillLeft).toBeCloseTo(nav.width - nav.pillRight, 0);
+    expect(nav.pillRight - nav.right).toBeCloseTo(9, 0); // 8px inset and 1px rim
+  }
   expect(nav.height - nav.bottom).toBeLessThanOrEqual(20);
   const rows = page.locator('.identity strong, .identity small, .theme-choice, .profile-app-actions button, .profile-sign-out');
   await expect(rows).toHaveCount(6);

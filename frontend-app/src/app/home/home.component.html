@@ -17,7 +17,7 @@
         <zwei-icon name="people_outline"></zwei-icon> New group
     </button>
     @if (startSheet.open) {
-        @if (contactError) { <p role="alert">Could not open this chat. Try again.</p> }
+        @if (contactError) { <app-field-feedback kind="error">Could not open this chat. Try again.</app-field-feedback> }
         @if (organization?.failed()) {
             <button type="button" (click)="organization?.reload()">Retry loading contacts</button>
         } @else if (!organization?.ready()) {
@@ -49,7 +49,7 @@
                 <h2 id="change-heading">Delete for everyone?</h2>
                 <p>This message will be replaced with “Message deleted” for everyone. You can’t undo this.</p>
             }
-            @if (changes.error()) { <p role="alert">{{ changes.error() }}</p> }
+            @if (changes.error()) { <app-field-feedback kind="error">{{ changes.error() }}</app-field-feedback> }
             <footer>
                 <button type="button" (click)="changes.close()">Cancel</button>
                 <button type="submit" [disabled]="changes.saving() || (changes.action === 'edit' && (!changes.body.trim() || changes.body === target.body))">
@@ -234,7 +234,7 @@
         @if (section === 'chats') {
         <app-notice *ngIf="archiveActionError" kind="error" [message]="archiveActionError"></app-notice>
         <div class="people-list" [class.has-conversations]="items.length > 0" *ngIf="!searchComposing && !conversationsError && (conversations | async) as items" [zweiPullToRefresh]="!searchQuery.trim()" [pullToRefreshBusy]="pullRefreshing || groupSnapshotLoading || isLoading" (pullToRefresh)="refreshChats()">
-            <app-notice *ngIf="pullRefreshError" kind="error" message="Could not refresh chats. Your current list is unchanged." actionLabel="Retry" (action)="refreshChats()"></app-notice>
+            <app-notice *ngIf="pullRefreshError && !conversationsError" kind="error" message="Could not refresh chats." actionLabel="Retry" (action)="refreshChats()"></app-notice>
             @let rail = railItems(items);
             @if (searchQuery.trim()) {
                 <h2 class="rail-section">{{ archiveMode === 'active' ? 'Active chats' : 'Archived chats' }}</h2>
@@ -509,9 +509,8 @@
         </div>
         <div class="call-thread" [attr.inert]="showGroupManager && groupSelected ? '' : null">
         <app-notice *ngIf="connectionState === 'failed'" kind="error" message="Live connection lost. Messages will resume when the secure connection returns." actionLabel="Retry now" (action)="retryConnection()"></app-notice>
-        <app-notice *ngIf="connectionState === 'connecting' || connectionState === 'recovering'" kind="info" [message]="connectionState === 'recovering' ? 'Recovering conversations…' : 'Connecting securely…'"></app-notice>
-        <p class="send-status" *ngIf="pushCallNotice" role="status" aria-live="polite">{{ pushCallNotice }}</p>
-        <div class="send-status" *ngIf="sendStatus" role="status" aria-live="polite">{{ sendStatus }}</div>
+        <app-notice *ngIf="connectionState === 'connecting' || connectionState === 'recovering'" [compact]="true" kind="info" [message]="connectionState === 'recovering' ? 'Recovering conversations…' : 'Connecting securely…'"></app-notice>
+        <app-notice class="send-status" *ngIf="pushCallNotice" [compact]="true" [message]="pushCallNotice"></app-notice>
         <section class="group-create-panel" *ngIf="isCreatingGroup" aria-labelledby="group-create-heading">
             <div class="group-create-card">
                 <header class="create-heading">
@@ -554,10 +553,10 @@
         </div>
         <section #messageHistory class="message-history" *ngIf="selectedConversation && !(selectedConversation.kind === 'group' && selectedConversation.accessNeedsVerification) && !isCreatingGroup" [class.call-surface-hidden]="threadHidden" aria-label="Message history" tabindex="-1" [zweiPullToRefresh]="!threadHidden" [pullToRefreshBusy]="historyPullRefreshing || isHistoryLoading" (pullToRefresh)="refreshSelectedHistory()" (scroll)="trackHistoryScroll(messageHistory)">
             <app-notice *ngIf="historyLoadError" kind="error" [message]="historyRateLimited ? 'Too many requests. Wait a moment and retry.' : 'Could not load messages. Try again.'" actionLabel="Retry" (action)="retrySelectedHistoryLoad()"></app-notice>
-            @if (changes?.failed() || callHistory?.thread?.failed()) {
+            @if (!historyLoadError && (changes?.failed() || callHistory?.thread?.failed())) {
                 <app-notice kind="error" message="Some conversation updates could not load." actionLabel="Retry" (action)="retryConversationUpdates()"></app-notice>
             }
-            <app-notice *ngIf="historyPullError" kind="error" message="Could not refresh messages. Your current history is unchanged." actionLabel="Retry" (action)="refreshSelectedHistory()"></app-notice>
+            <app-notice *ngIf="historyPullError && !historyLoadError" kind="error" message="Could not refresh messages." actionLabel="Retry" (action)="refreshSelectedHistory()"></app-notice>
             <p *ngIf="olderHistoryError && historyCursor" class="older-history-error" role="status">Could not load older messages.</p>
             <button class="load-older" *ngIf="historyCursor" type="button" (click)="loadOlderMessages()" [disabled]="isHistoryLoading">
                 @if (isHistoryLoading) { <zwei-icon name="hourglass_top"></zwei-icon> } @else { <zwei-icon class="older-history-chevron" name="expand_more"></zwei-icon> }
@@ -667,8 +666,12 @@
         </section>
         @if (selectedConversation && !isCreatingGroup && !threadHidden && !(selectedConversation.kind === 'group' && selectedConversation.accessNeedsVerification)) {
             <button type="button" class="jump-latest" *ngIf="awayFromLatest" (click)="jumpToLatest($event)">Jump to latest <zwei-icon name="expand_more"></zwei-icon></button>
-            <p *ngIf="copyCodeStatus" class="copy-code-status" role="status" aria-live="polite">{{ copyCodeStatus }}</p>
+            @if (copyCodeStatus && !copyFailed) {
+                <div class="toast-anchor"><app-toast>{{ copyCodeStatus }}</app-toast></div>
+            }
+            <app-notice *ngIf="copyFailed" kind="error" [compact]="true" [message]="copyCodeStatus" actionLabel="Dismiss" (action)="dismissCopyFeedback()"></app-notice>
         }
+        <app-notice class="send-status" *ngIf="sendStatus" kind="warning" [compact]="true" [message]="sendStatus"></app-notice>
         <div class="reply-composer-preview" *ngIf="replyTarget && selectedConversation && !isCreatingGroup && !threadHidden" role="status"><span><strong>Replying to {{ senderName(replyTarget) }}</strong><span>{{ replyTarget.body }}</span></span><button type="button" aria-label="Cancel reply" (click)="replyTarget = undefined"><zwei-icon name="close"></zwei-icon></button></div>
         <form class="composer" *ngIf="!isCreatingGroup && !(selectedConversation?.kind === 'group' && selectedConversation.accessNeedsVerification)" [class.call-surface-hidden]="threadHidden" [class.composer-disabled]="!selectedConversation" (ngSubmit)="sendMessage($event)" [attr.aria-label]="selectedConversation ? 'Message composer' : 'Message composer disabled until a conversation is selected'">
             <div #formatPickerWrap class="composer-picker-wrap">

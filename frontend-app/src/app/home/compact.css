@@ -652,13 +652,7 @@ app-home .group-settings-panel .group-members { max-height: none; overflow: visi
         & .group-members { height: 100%; max-height: min(100%, 620px, var(--roster-aligned-height, 100%)); overflow: hidden auto; align-content: start; }
     }
 }
-app-home .past-calls .app-notice {
-    border: 0;
-    padding: 6px 12px;
-    align-items: center;
-}
-app-home .past-calls .app-notice p { flex-basis: 10rem; }
-app-home .past-calls .app-notice button { border: 0; padding-inline: 8px; align-self: center; }
+app-home .past-calls .app-notice { padding: var(--space-1) var(--space-2); }
 @media (max-width: 760px) {
     /* Keep vertical history scrolling native without letting horizontal panning
        cancel the installed app's left-edge navigation gesture. */
