@@ -121,7 +121,7 @@ func (f v3FlowFixture) enroll(active bool) {
 	}
 	if active {
 		full := f.scope()
-		for range 7 {
+		for range 15 {
 			f.reserve(full, v3FlowRequest(application.BrowserCookiePassword))
 		}
 		for _, request := range []application.BrowserCookieRequest{inv, setup} {
@@ -223,7 +223,7 @@ func (f v3FlowFixture) otp(active, fenceBeforeCommit bool) {
 		return
 	}
 	full := f.scope()
-	for range 7 {
+	for range 15 {
 		f.reserve(full, v3FlowRequest(application.BrowserCookiePassword))
 	}
 	_, err = repo.ReserveBrowserCookie(ctx, full, q)
@@ -320,9 +320,9 @@ func (f v3FlowFixture) expiresNaturally() {
 	f.expects(err, nil)
 	authority := &url.URL{Scheme: "https", Host: s.Authority, Path: "/api/auth/v3/cookies/retire/expired"}
 	expiry := time.Now().UTC().Truncate(time.Second).Add(3 * time.Second)
-	issued := make([]application.BrowserV3Issue, 0, 7)
+	issued := make([]application.BrowserV3Issue, 0, 15)
 	var credential sharedauth.Identity
-	for range 7 {
+	for range 15 {
 		request := v3FlowRequest(application.BrowserCookiePassword)
 		result, raw := f.proof(expiry)
 		f.reserve(s, request)
@@ -337,8 +337,8 @@ func (f v3FlowFixture) expiresNaturally() {
 	f.reserve(unseenScope, unseenRequest)
 	f.expects(repo.CreateBrowserV3Session(ctx, unseenScope, unseenRequest, account, unseen, v3NoOpIssue), nil)
 	before := jar.Cookies(authority)
-	if len(before) != 7 {
-		f.t.Fatal("the test must first see seven actual unexpired cookies")
+	if len(before) != 15 {
+		f.t.Fatal("the test must first see fifteen actual unexpired cookies")
 	}
 	validator := sharedauth.NewSessionValidator(f.db, nil)
 	f.expects(validator.Validate(ctx, credential, false), nil)
@@ -361,7 +361,7 @@ func (f v3FlowFixture) expiresNaturally() {
 		f.t.Fatal(ctx.Err())
 	}
 	if len(jar.Cookies(authority)) != 0 {
-		f.t.Fatal("the browser jar did not naturally expire all seven cookies")
+		f.t.Fatal("the browser jar did not naturally expire all fifteen cookies")
 	}
 	f.expects(validator.Validate(ctx, credential, false), sharedauth.ErrSessionInvalid)
 	present, err := application.NewBrowserCookieSnapshot([]string{issued[0].Proof.Name})
@@ -371,9 +371,9 @@ func (f v3FlowFixture) expiresNaturally() {
 	for _, proof := range issued {
 		f.expects(repo.RecoverExpiredBrowserV3Proof(ctx, s, proof.Proof.Name, absent), nil)
 	}
-	f.count(7, `SELECT count(*) FROM browser_cookie_reservations WHERE scope_id=$1 AND retired_at IS NOT NULL`, s.ID)
+	f.count(15, `SELECT count(*) FROM browser_cookie_reservations WHERE scope_id=$1 AND retired_at IS NOT NULL`, s.ID)
 	f.count(1, `SELECT count(*) FROM browser_auth_heads WHERE user_id=$1 AND current_refresh_hash=$2`, account.UserID, unseen.Proof.Hash[:])
-	for range 7 {
+	for range 15 {
 		f.reserve(s, v3FlowRequest(application.BrowserCookiePassword))
 	}
 }

@@ -147,6 +147,56 @@ describe('BrowserV3SessionService (staged)', () => {
         http.expectNone(root + 'cookies/observe');
     });
 
+    async function retireFresh(name: string) {
+        const proof = {scope_id: scope, cookie_name: name};
+        (await post('cookies/retire', proof)).flush({deadline});
+        (await post('cookies/retire/confirm', proof)).flush(null, {status: 204, statusText: 'No Content'});
+    }
+
+    it('keeps a completed logout and durable retirement if the deletion receipt confirmation is lost', async () => {
+        await signIn();
+        const result = firstValueFrom(adapter.logoutAccount(binding));
+        (await post('logout', {...rotationSelectors, subject, cookie_name: cookieName, mode: 'account_wide'}))
+            .flush(null, {status: 204, statusText: 'No Content'});
+        const proof = {scope_id: scope, cookie_name: cookieName};
+        (await post('cookies/retire', proof)).flush({deadline});
+        (await post('cookies/retire/confirm', proof)).error(new ProgressEvent('error'));
+        await expect(result).resolves.toBeUndefined();
+        reloadAdapter();
+        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}')).toEqual({
+            scopeId: scope, binding: null, pending: null, retiring: [cookieName],
+        });
+    });
+
+    it('never publishes a rotation if another intent replaces it during cleanup', async () => {
+        await signIn();
+        const result = firstValueFrom(adapter.refresh(binding)).catch(error => error);
+        await reserve('rotation', rotationFields);
+        (await post('refresh', rotationFields)).flush(response(nextCookie));
+        (await post('cookies/observe', {scope_id: scope, cookie_name: nextCookie})).flush({newly_observed: true});
+        const cleanup = await post('cookies/retire', {scope_id: scope, cookie_name: cookieName});
+        const replacement = JSON.stringify({scopeId: scope, binding: null, pending: null, retiring: []});
+        localStorage.setItem(sessionKey, replacement);
+        cleanup.error(new ProgressEvent('error'));
+        expect(await result).toMatchObject({kind: 'scope-changed'});
+        expect(localStorage.getItem(sessionKey)).toBe(replacement);
+    });
+
+    it('resumes only one older receipt alongside the fresh proof in a full rotation queue', async () => {
+        await signIn();
+        const retiring = Array.from({length: 14}, (_, i) => `__Host-zwei_v3_refresh_${i.toString(16).padStart(32, '0')}`);
+        localStorage.setItem(sessionKey, JSON.stringify({scopeId: scope, binding, pending: null, retiring}));
+        const result = firstValueFrom(adapter.refresh(binding));
+        await reserve('rotation', rotationFields);
+        (await post('refresh', rotationFields)).flush(response(nextCookie));
+        (await post('cookies/observe', {scope_id: scope, cookie_name: nextCookie})).flush({newly_observed: true});
+        await retireFresh(cookieName);
+        (await post('cookies/retire/confirm', {scope_id: scope, cookie_name: retiring[0]}))
+            .flush(null, {status: 204, statusText: 'No Content'});
+        expect((await result).binding.cookieName).toBe(nextCookie);
+        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toEqual(retiring.slice(1));
+    });
+
     it('uses the latest proof for queued refreshes and recovers when the ledger reaches capacity', async () => {
         await signIn();
         const rotate = firstValueFrom(adapter.refresh(binding));
@@ -157,6 +207,8 @@ describe('BrowserV3SessionService (staged)', () => {
         const queued = firstValueFrom(adapter.refresh(binding));
         sent.flush(response(nextCookie));
         (await post('cookies/observe', {scope_id: scope, cookie_name: nextCookie})).flush({newly_observed: true});
+        http.expectNone(root + 'cookies/reserve');
+        (await post('cookies/retire', {scope_id: scope, cookie_name: cookieName})).error(new ProgressEvent('error'));
         expect((await rotate).binding.cookieName).toBe(nextCookie);
         const latestCookie = '__Host-zwei_v3_refresh_11111111111111111111111111111111';
         const nextFields = {...refreshFields, cookie_name: nextCookie};
@@ -167,9 +219,10 @@ describe('BrowserV3SessionService (staged)', () => {
         await reserve('rotation', nextFields);
         (await post('refresh', nextFields)).flush(response(latestCookie));
         (await post('cookies/observe', {scope_id: scope, cookie_name: latestCookie})).flush({newly_observed: true});
+        await retireFresh(nextCookie);
         expect((await queued).binding.cookieName).toBe(latestCookie);
         await expect(firstValueFrom(adapter.refresh({...binding, generation: browserId}))).rejects.toMatchObject({kind: 'scope-changed'});
-        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toEqual([nextCookie]);
+        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toEqual([]);
     });
 
     const rotationSelectors = {...selectors, request_id: generation};
@@ -250,11 +303,12 @@ describe('BrowserV3SessionService (staged)', () => {
                 const observation = await post('cookies/observe', {scope_id: scope, cookie_name: recoveredProof});
                 expect(adapter.selectedBinding()).toBeNull();
                 observation.flush({newly_observed: true});
+                await retireFresh(nextCookie);
                 await expect(recovery).resolves.toMatchObject({state: 'recovered', session: {binding: {...binding, cookieName: recoveredProof}}});
                 reloadAdapter();
                 expect(adapter.pendingPurpose()).toBeNull();
                 expect(adapter.selectedBinding()).toEqual({...binding, cookieName: recoveredProof});
-                expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toEqual([nextCookie]);
+                expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toEqual([]);
                 return;
             }
         }
@@ -314,6 +368,8 @@ describe('BrowserV3SessionService (staged)', () => {
             expect(sibling.token.value).toBe(siblingToken);
             refresh.flush(response(recoveredProof));
             (await post('cookies/observe', {scope_id: scope, cookie_name: recoveredProof})).flush({newly_observed: true});
+            await retireFresh(nextCookie);
+            (await post('cookies/retire/confirm', {scope_id: scope, cookie_name: cookieName})).flush(null, {status: 204, statusText: 'No Content'});
             await expect(recover).resolves.toMatchObject({token_type: 'Bearer'});
             expect(adapter.selectedBinding()).toEqual({...binding, cookieName: recoveredProof});
             emitStorage();
@@ -325,6 +381,7 @@ describe('BrowserV3SessionService (staged)', () => {
                 emitStorage();
                 expect(sibling.token.value).toBeNull();
                 sent.flush(null, {status: 204, statusText: 'No Content'});
+                await retireFresh(recoveredProof);
                 await logout;
             } else {
                 const fresh = {...selectors, request_id: subject, browser_id: requestId, generation: browserId};
@@ -417,12 +474,46 @@ describe('BrowserV3SessionService (staged)', () => {
         const recoveredCookie = '__Host-zwei_v3_refresh_11111111111111111111111111111111';
         (await post('refresh', recoveryFields)).flush(response(recoveredCookie));
         (await post('cookies/observe', {scope_id: scope, cookie_name: recoveredCookie})).flush({newly_observed: true});
+        await retireFresh(nextCookie);
+        (await post('cookies/retire/confirm', {scope_id: scope, cookie_name: cookieName})).error(new ProgressEvent('error'));
         await expect(recovery).resolves.toMatchObject({state: 'recovered', session: {binding: {...binding, cookieName: recoveredCookie}}});
         expect(adapter.pendingPurpose()).toBeNull();
         expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toContain(cookieName);
     });
 
-    it('skips an unavailable revoked proof and retires enough other proofs before signing in once', async () => {
+    async function missingProof(name: string) {
+        for (const route of ['cookies/retire/confirm', 'cookies/retire', 'cookies/retire/expired']) {
+            (await post(route, {scope_id: scope, cookie_name: name}))
+                .flush({error: 'browser cookie operation not available'}, {status: 409, statusText: 'Conflict'});
+        }
+    }
+
+    it('preserves a missing proof but resumes the next older receipt on the following rotation', async () => {
+        await signIn();
+        const missing = '__Host-zwei_v3_refresh_22222222222222222222222222222222';
+        const receipt = '__Host-zwei_v3_refresh_33333333333333333333333333333333';
+        localStorage.setItem(sessionKey, JSON.stringify({scopeId: scope, binding, pending: null, retiring: [missing, receipt]}));
+        const rotate = async (prior: string, issued: string, cleanup: () => Promise<void>) => {
+            const result = firstValueFrom(adapter.refresh({...binding, cookieName: prior}));
+            const fields = {...rotationFields, cookie_name: prior};
+            await reserve('rotation', fields);
+            (await post('refresh', fields)).flush(response(issued));
+            (await post('cookies/observe', {scope_id: scope, cookie_name: issued})).flush({newly_observed: true});
+            await retireFresh(prior);
+            await cleanup();
+            expect((await result).binding.cookieName).toBe(issued);
+        };
+        await rotate(cookieName, nextCookie, () => missingProof(missing));
+        reloadAdapter();
+        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toEqual([receipt, missing]);
+        await rotate(nextCookie, '__Host-zwei_v3_refresh_11111111111111111111111111111111', async () => {
+            (await post('cookies/retire/confirm', {scope_id: scope, cookie_name: receipt}))
+                .flush(null, {status: 204, statusText: 'No Content'});
+        });
+        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toEqual([missing]);
+    });
+
+    it('limits local candidates across reserve retries without spending the server recovery budget', async () => {
         const unavailableCookie = '__Host-zwei_v3_refresh_22222222222222222222222222222222';
         localStorage.setItem(sessionKey, JSON.stringify({
             scopeId: scope, binding: null, pending: null, retiring: [unavailableCookie, cookieName, nextCookie],
@@ -430,25 +521,24 @@ describe('BrowserV3SessionService (staged)', () => {
         const result = firstValueFrom(adapter.login(login));
         const rejectCapacity = async () => {
             (await post('cookies/reserve', {...selectors, purpose: 'password'}))
-                .flush({reason: 'browser_cookie_capacity'}, {status: 431, statusText: 'Request Header Fields Too Large'});
+                .flush({reason: 'browser_cookie_capacity', recovery_available: true}, {status: 431, statusText: 'Request Header Fields Too Large'});
             http.expectNone(root + 'login');
         };
         await rejectCapacity();
-        for (const route of ['cookies/retire/confirm', 'cookies/retire', 'cookies/retire/expired']) {
-            (await post(route, {scope_id: scope, cookie_name: unavailableCookie}))
-                .flush({error: 'browser cookie operation not available'}, {status: 409, statusText: 'Conflict'});
-        }
+        await missingProof(unavailableCookie);
         (await post('cookies/retire/confirm', {scope_id: scope, cookie_name: cookieName})).flush({}, {status: 409, statusText: 'Conflict'});
         (await post('cookies/retire', {scope_id: scope, cookie_name: cookieName})).flush({deadline});
         (await post('cookies/retire/confirm', {scope_id: scope, cookie_name: cookieName})).flush(null, {status: 204, statusText: 'No Content'});
-        await rejectCapacity();
-        (await post('cookies/retire/confirm', {scope_id: scope, cookie_name: nextCookie})).flush(null, {status: 204, statusText: 'No Content'});
+        for (let step = 0; step < 4; step++) {
+            await rejectCapacity();
+            (await post('cookies/retire/recover', {scope_id: scope})).flush(null, {status: 204, statusText: 'No Content'});
+        }
         await reserve('password');
         const issuedCookie = '__Host-zwei_v3_refresh_11111111111111111111111111111111';
         (await post('login', {...selectors, email: login.email, password: login.password, device_id: login.deviceId})).flush(response(issuedCookie));
         (await post('cookies/observe', {scope_id: scope, cookie_name: issuedCookie})).flush({newly_observed: true});
         expect((await result).binding.cookieName).toBe(issuedCookie);
-        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toEqual([unavailableCookie]);
+        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toEqual([nextCookie, unavailableCookie]);
     });
 
     it('reclaims a retired proof before submitting a single-use password setup once', async () => {
@@ -479,6 +569,7 @@ describe('BrowserV3SessionService (staged)', () => {
         expect(adapter.pendingLogoutOperation()).toEqual(expected);
         const retry = firstValueFrom(adapter.confirmAccountLogout(expected));
         (await post('logout/retry', body)).flush(null, {status: 204, statusText: 'No Content'});
+        await retireFresh(cookieName);
         await expect(retry).resolves.toBeUndefined();
         expect(adapter.selectedBinding()).toBeNull();
     });
@@ -575,6 +666,7 @@ describe('BrowserV3SessionService (staged)', () => {
         expect(adapter.pendingLogoutOperation()).toEqual(logoutOperation);
         const retried = firstValueFrom(adapter.finishLogoutHere(logoutOperation, onComplete));
         (await post('logout/settle', localLogoutFields)).flush(localLogoutResponse);
+        (await post('cookies/retire', {scope_id: scope, cookie_name: cookieName})).flush({}, {status: 409, statusText: 'Conflict'});
         await expect(retried).resolves.toBeUndefined();
         expect(onComplete).toHaveBeenCalledOnce();
         expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}')).toEqual({
@@ -786,8 +878,9 @@ describe('BrowserV3SessionService (staged)', () => {
         await reserve('rotation', refreshFields);
         (await post('refresh', refreshFields)).flush(response(nextCookie));
         (await post('cookies/observe', {scope_id: scope, cookie_name: nextCookie})).flush({newly_observed: true});
+        await retireFresh(cookieName);
         await expect(recover).resolves.toMatchObject({state: 'recovered', session: {binding: {...binding, cookieName: nextCookie}}});
-        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toEqual([cookieName]);
+        expect(JSON.parse(localStorage.getItem(sessionKey) ?? '{}').retiring).toEqual([]);
     });
 
     it('rechecks unavailable password attempts and deselects rather than restoring an older binding', async () => {

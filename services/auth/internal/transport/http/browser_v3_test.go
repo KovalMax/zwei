@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -330,15 +331,52 @@ func TestBrowserV3LedgerLifecycle(t *testing.T) {
 		t.Fatal("reservation did not bind the exact presented proof and explicit selectors")
 	}
 
+	t.Run("capacity evidence stays internal", func(t *testing.T) {
+		var logs strings.Builder
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+		defer slog.SetDefault(previous)
+		store.reserveErr = &application.BrowserCookieCapacityReport{Protected: 1, Missing: 15}
+		defer func() { store.reserveErr = nil }()
+		w := call("reserve", reserveBody, 431, scopeCookie, proofCookie, "unrelated=private-marker")
+		if store.reserved.Evidence == nil || !store.reserved.Evidence.Contains(proof) {
+			t.Fatal("exact presented proof missing from diagnostic evidence")
+		}
+		var body map[string]any
+		if json.Unmarshal(w.Body.Bytes(), &body) != nil || len(body) != 3 ||
+			body["reason"] != "browser_cookie_capacity" || body["error"] != "browser cookie capacity" ||
+			body["recovery_available"] != true {
+			t.Fatal("capacity response changed or exposed internal counters")
+		}
+		for _, secret := range []string{proof.Name, refreshToken, id.String(), bootstrap.String(),
+			browserV3Encoding.EncodeToString(scope.Secret[:]), "private-marker", hex.EncodeToString(refreshHash[:])} {
+			if strings.Contains(logs.String(), secret) {
+				t.Fatal("sensitive value in capacity diagnostics")
+			}
+		}
+		if !strings.Contains(logs.String(), `"protected":1`) || !strings.Contains(logs.String(), `"observed_missing":15`) {
+			t.Fatal("missing protected and absent proof counts")
+		}
+	})
+
 	fullReceipts := []string{scopeCookie, proofCookie}
-	for i := range browserV3ReceiptLimit {
-		fullReceipts = append(fullReceipts, fmt.Sprintf("%s%s_%032x=x", browserV3ReceiptPrefix, id, i))
+	for i := range 15 {
+		key := [32]byte{byte(i + 1)}
+		token := browserV3Encoding.EncodeToString(key[:])
+		hash := sha256.Sum256([]byte(token))
+		fullReceipts = append(fullReceipts, browserV3ProofPrefix+hex.EncodeToString(hash[:16])+"="+token)
 	}
+	for i := range 16 {
+		fullReceipts = append(fullReceipts, fmt.Sprintf("%s%s_%032x=%s", browserV3ReceiptPrefix, id, i, browserV3Encoding.EncodeToString(receipt[:])))
+	}
+	// A confirmed scope, sixteen proofs and sixteen deletion receipts must
+	// fit the existing header budget, even with split Cookie fields.
+	call("status", scopedBody, 200, strings.Join(fullReceipts, "; "))
 	response = call("retire", proofBody, 431, fullReceipts...)
 	if len(response.Result().Cookies()) != 0 || store.prepared {
 		t.Fatal("full receipt jar must reject another handoff before mutation")
 	}
-	response = call("retire", proofBody, 200, scopeCookie, proofCookie)
+	response = call("retire", proofBody, 200, fullReceipts[:len(fullReceipts)-1]...)
 	cookies = response.Result().Cookies()
 	if len(cookies) != 2 || cookies[0].Name != proof.Name || cookies[0].MaxAge != -1 ||
 		cookies[1].Name != browserV3ReceiptName(id.String(), proof.Name) || cookies[1].MaxAge != browserV3ReceiptMaxAge {
@@ -453,6 +491,7 @@ type testBrowserV3Ledger struct {
 	retired        bool
 	bootstrapCalls int
 	reserved       application.BrowserCookieRequest
+	reserveErr     error
 }
 
 func (s *testBrowserV3Ledger) BootstrapBrowserCookieScopeWithDisposition(_ context.Context, key [32]byte, bootstrap uuid.UUID, authority string, epoch int16) (application.BrowserCookieBootstrap, error) {
@@ -491,7 +530,7 @@ func (s *testBrowserV3Ledger) ReserveBrowserCookie(_ context.Context, scope appl
 		return time.Time{}, application.ErrBrowserCookieScope
 	}
 	s.reserved = request
-	return time.Unix(1, 0), nil
+	return time.Unix(1, 0), s.reserveErr
 }
 
 func (s *testBrowserV3Ledger) PrepareBrowserCookieDeletion(_ context.Context, scope application.BrowserCookieScope, proof application.BrowserCookieProof) (application.BrowserCookieDeletion, error) {

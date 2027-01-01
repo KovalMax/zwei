@@ -153,6 +153,13 @@ test('selected v3 client restores an explicit session after reload and signs out
       case 'cookies/observe':
         expect(body).toEqual({scope_id: scope, cookie_name: writes.includes('refresh') ? secondProof : firstProof});
         return route.fulfill({json: {newly_observed: true}});
+      case 'cookies/retire':
+      case 'cookies/retire/confirm':
+        expect(body).toEqual({scope_id: scope, cookie_name: writes.includes('logout') ? secondProof : firstProof});
+        writes.push(path);
+        return path === 'cookies/retire'
+          ? route.fulfill({json: {deadline: '2030-01-01T00:00:00Z'}})
+          : route.fulfill({status: 204});
       case 'logout':
         expect(body).toEqual({scope_id: scope, request_id: expect.any(String), browser_id: browser, generation, subject, cookie_name: secondProof, mode: 'account_wide'});
         writes.push('logout');
@@ -170,7 +177,10 @@ test('selected v3 client restores an explicit session after reload and signs out
   await signOutWorkspace(page);
   await expect(page).toHaveURL(/\/login$/);
   await expect(workspaceProfile(page)).toHaveCount(0);
-  expect(writes).toEqual(['reserve:password', 'login', 'reserve:rotation', 'refresh', 'logout']);
+  await expect.poll(() => writes).toEqual([
+    'reserve:password', 'login', 'reserve:rotation', 'refresh', 'cookies/retire', 'cookies/retire/confirm',
+    'logout', 'cookies/retire', 'cookies/retire/confirm',
+  ]);
   const storage = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
   expect(storage).not.toContain(password);
   expect(storage).not.toContain('.fixture');

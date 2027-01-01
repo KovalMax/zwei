@@ -69,7 +69,34 @@ type BrowserCookieRequest struct {
 	// Nonzero only for rotation, derived from the exact selected cookie.
 	// A reservation does not authorize the underlying live session mutation.
 	PriorProofHash [32]byte
+	// Evidence is diagnostic only. Never use it to authorize a write or refund.
+	Evidence *BrowserCookieEvidence
 }
+
+type BrowserCookieEvidence struct {
+	proofs map[BrowserCookieProof]struct{}
+}
+
+func NewBrowserCookieEvidence(proofs []BrowserCookieProof) *BrowserCookieEvidence {
+	e := &BrowserCookieEvidence{proofs: make(map[BrowserCookieProof]struct{}, len(proofs))}
+	for _, proof := range proofs {
+		e.proofs[proof] = struct{}{}
+	}
+	return e
+}
+
+func (e *BrowserCookieEvidence) Contains(proof BrowserCookieProof) bool {
+	_, ok := e.proofs[proof]
+	return ok
+}
+
+// BrowserCookieCapacityReport contains only aggregate counters for internal logs.
+type BrowserCookieCapacityReport struct {
+	Pending, ExpiredUnissued, Protected, Rotating, Unseen, Present, Missing, Deleting int
+}
+
+func (*BrowserCookieCapacityReport) Error() string { return ErrBrowserCookieCapacity.Error() }
+func (*BrowserCookieCapacityReport) Unwrap() error { return ErrBrowserCookieCapacity }
 
 func (request BrowserCookieRequest) Validate() error {
 	if request.ID == uuid.Nil || request.Browser == uuid.Nil || request.Generation == uuid.Nil {

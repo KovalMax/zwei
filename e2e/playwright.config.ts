@@ -7,6 +7,9 @@ if (process.argv.some((arg, index) => arg === '--grep' && process.argv[index + 1
 if (process.argv.some((arg, index) => arg === '--grep' && process.argv[index + 1] === 'short-token-renewal')) {
   process.env.ZWEI_SHORT_TOKEN_RENEWAL = '1';
 }
+if (process.argv.some((arg, index) => arg === '--grep' && process.argv[index + 1] === 'browser-session-soak')) {
+  process.env.ZWEI_BROWSER_SESSION_SOAK = '1';
+}
 
 // Each isolated Make-driven run gets its own ignored artifact directory. This
 // keeps passing screenshots/traces available while focused runs are iterated.

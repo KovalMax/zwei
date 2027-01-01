@@ -302,7 +302,7 @@ func TestBrowserV3SessionsFullSchema(t *testing.T) {
 
 	var wg sync.WaitGroup
 	var admission atomic.Int32
-	for range 10 {
+	for range 20 {
 		pending, issued := password(), makeIssue()
 		wg.Go(func() {
 			_, err := repo.ReserveBrowserCookie(ctx, scope, pending)
@@ -320,16 +320,16 @@ func TestBrowserV3SessionsFullSchema(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if admission.Load() != 6 {
-		t.Fatalf("admitted %d extra ordinary writes; want exactly six", admission.Load())
+	if admission.Load() != 14 {
+		t.Fatalf("admitted %d extra ordinary writes; want exactly fourteen", admission.Load())
 	}
-	verifyCount(7, `SELECT count(*) FROM browser_cookie_reservations WHERE scope_id=$1 AND proof_hash IS NOT NULL`, scope.ID)
+	verifyCount(15, `SELECT count(*) FROM browser_cookie_reservations WHERE scope_id=$1 AND proof_hash IS NOT NULL`, scope.ID)
 	rotation, next := rotate(request, first), makeIssue()
 	reserve(scope, rotation)
 	expect(repo.RotateBrowserV3Session(ctx, scope, rotation, next, func(user.Session) error { return issueFailed }), issueFailed)
 	verifyCount(1, `SELECT count(*) FROM sessions WHERE refresh_token_hash=$1 AND revoked_at IS NULL`, first.Proof.Hash[:])
 	verifyCount(0, `SELECT count(*) FROM sessions WHERE refresh_token_hash=$1`, next.Proof.Hash[:])
-	verifyCount(7, `SELECT count(*) FROM browser_cookie_reservations WHERE scope_id=$1 AND proof_hash IS NOT NULL`, scope.ID)
+	verifyCount(15, `SELECT count(*) FROM browser_cookie_reservations WHERE scope_id=$1 AND proof_hash IS NOT NULL`, scope.ID)
 
 	inIssuer, releaseIssuer := make(chan struct{}), make(chan struct{})
 	defer func() {
@@ -378,7 +378,7 @@ func TestBrowserV3SessionsFullSchema(t *testing.T) {
 	close(releaseIssuer)
 	expect(<-completed, nil)
 	expect(<-deleted, nil)
-	verifyCount(8, `SELECT count(*) FROM browser_cookie_reservations WHERE scope_id=$1 AND proof_hash IS NOT NULL AND retired_at IS NULL`, scope.ID)
+	verifyCount(16, `SELECT count(*) FROM browser_cookie_reservations WHERE scope_id=$1 AND proof_hash IS NOT NULL AND retired_at IS NULL`, scope.ID)
 	verifyCount(1, `SELECT count(*) FROM sessions WHERE refresh_token_hash=$1 AND revoked_at IS NOT NULL`, first.Proof.Hash[:])
 	verifyCount(1, `SELECT count(*) FROM browser_auth_heads WHERE browser_id=$1 AND current_refresh_hash=$2`, request.Browser, next.Proof.Hash[:])
 	expect(repo.RotateBrowserV3Session(ctx, scope, rotation, makeIssue(), noOpIssue), application.ErrBrowserCookieReservation)
@@ -389,7 +389,7 @@ func TestBrowserV3SessionsFullSchema(t *testing.T) {
 	absent, err := application.NewBrowserCookieSnapshot([]string{next.Proof.Name})
 	expect(err, nil)
 	expect(repo.ConfirmBrowserCookieDeletion(ctx, scope, first.Proof.Name, plan.Key, absent), nil)
-	verifyCount(7, `SELECT count(*) FROM browser_cookie_reservations WHERE scope_id=$1 AND proof_hash IS NOT NULL AND retired_at IS NULL`, scope.ID)
+	verifyCount(15, `SELECT count(*) FROM browser_cookie_reservations WHERE scope_id=$1 AND proof_hash IS NOT NULL AND retired_at IS NULL`, scope.ID)
 
 	// Logout wins the user lock after a valid rotation reservation while
 	// rotation waits behind the protocol barrier.

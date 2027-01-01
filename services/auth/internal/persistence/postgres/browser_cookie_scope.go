@@ -23,7 +23,7 @@ var (
 )
 
 const (
-	browserCookieCapacity        = 8
+	browserCookieCapacity        = 16
 	browserCookieRotationReserve = 1
 	browserCookieReservationTTL  = time.Minute
 )
@@ -107,7 +107,7 @@ func lockBrowserCookieScopeTx(ctx context.Context, tx pgx.Tx, scope BrowserCooki
 }
 
 // ReserveBrowserCookie reserves one potential Set-Cookie debit. Only rotation
-// of a committed proof for this exact scope and selector can use slot eight.
+// of a committed proof for this exact scope and selector can use the final slot.
 // Callers must not emit a cookie from a reservation alone.
 func (r *Repository) ReserveBrowserCookie(ctx context.Context, scope BrowserCookieScope, request BrowserCookieRequest) (time.Time, error) {
 	if err := request.Validate(); err != nil {
@@ -137,12 +137,13 @@ func (r *Repository) ReserveBrowserCookie(ctx context.Context, scope BrowserCook
 	if total >= totalLimit {
 		return time.Time{}, ErrBrowserCookieLedgerCapacity
 	}
-	if _, err := tx.Exec(ctx, `WITH expired AS (
+	expired, err := tx.Exec(ctx, `WITH expired AS (
 		DELETE FROM browser_cookie_reservations
 		WHERE scope_id=$1 AND NOT expired AND retired_at IS NULL AND proof_hash IS NULL AND deadline<=clock_timestamp()
 		RETURNING scope_id, request_id
 	) INSERT INTO browser_cookie_expired_requests (scope_id, request_id)
-	SELECT scope_id, request_id FROM expired`, scope.ID); err != nil {
+	SELECT scope_id, request_id FROM expired`, scope.ID)
+	if err != nil {
 		return time.Time{}, err
 	}
 	limit := browserCookieCapacity - browserCookieRotationReserve
@@ -168,6 +169,9 @@ func (r *Repository) ReserveBrowserCookie(ctx context.Context, scope BrowserCook
 		return time.Time{}, err
 	}
 	if debits >= limit {
+		if request.Evidence != nil {
+			return time.Time{}, capacityReport(ctx, tx, scope, request.Evidence, int(expired.RowsAffected()))
+		}
 		return time.Time{}, ErrBrowserCookieCapacity
 	}
 	var deadline time.Time
@@ -185,6 +189,60 @@ func (r *Repository) ReserveBrowserCookie(ctx context.Context, scope BrowserCook
 		return time.Time{}, err
 	}
 	return deadline, nil
+}
+
+// Inspect only active debits while holding the existing scope lock. On denial
+// the transaction rolls back, including the tentative unissued expirations.
+// A diagnostic failure must not change the reservation outcome.
+func capacityReport(ctx context.Context, tx pgx.Tx, scope BrowserCookieScope, evidence *application.BrowserCookieEvidence, expired int) error {
+	rows, err := tx.Query(ctx, `SELECT CASE
+		WHEN c.proof_hash IS NULL THEN 'pending'
+		WHEN c.deletion_key_hash IS NOT NULL THEN 'deleting'
+		WHEN EXISTS (SELECT 1 FROM browser_cookie_reservations rotation
+			WHERE rotation.prior_proof_hash=c.proof_hash AND NOT rotation.expired
+			AND rotation.proof_hash IS NULL AND rotation.deadline>statement_timestamp()) THEN 'rotating'
+		WHEN NOT (true `+browserCookieUnreferenced+`) THEN 'protected'
+		WHEN c.observed_at IS NULL THEN 'unseen'
+		ELSE 'observed' END, COALESCE(c.cookie_name,''), c.proof_hash
+		FROM browser_cookie_reservations c
+		WHERE c.scope_id=$1 AND NOT c.expired AND c.retired_at IS NULL`, scope.ID)
+	if err != nil {
+		return ErrBrowserCookieCapacity
+	}
+	defer rows.Close()
+	report := &application.BrowserCookieCapacityReport{ExpiredUnissued: expired}
+	for rows.Next() {
+		var kind, name string
+		var hash []byte
+		if err := rows.Scan(&kind, &name, &hash); err != nil {
+			return ErrBrowserCookieCapacity
+		}
+		switch kind {
+		case "pending":
+			report.Pending++
+		case "deleting":
+			report.Deleting++
+		case "rotating":
+			report.Rotating++
+		case "protected":
+			report.Protected++
+		case "unseen":
+			report.Unseen++
+		case "observed":
+			if len(hash) != 32 {
+				return ErrBrowserCookieCapacity
+			}
+			if evidence.Contains(BrowserCookieProof{Name: name, Hash: [32]byte(hash)}) {
+				report.Present++
+			} else {
+				report.Missing++
+			}
+		}
+	}
+	if rows.Err() != nil {
+		return ErrBrowserCookieCapacity
+	}
+	return report
 }
 
 // VoidBrowserCookieReservation fences the exact unconsumed request under the

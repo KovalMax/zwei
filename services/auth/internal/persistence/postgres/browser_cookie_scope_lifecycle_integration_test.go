@@ -330,7 +330,7 @@ func TestBrowserCookieScopeAppliedDeletionAcknowledgedAfterExpiryAtCap(t *testin
 		names = append(names, cookie.Name)
 	}
 	snapshot, err := NewBrowserCookieSnapshot(names)
-	if err != nil || snapshot.Contains(plan.Name) || len(names) != 6 {
+	if err != nil || snapshot.Contains(plan.Name) || len(names) != 14 {
 		t.Fatalf("cookie jar did not apply only the exact deletion: %v, %v", names, err)
 	}
 	pending := newCookieRequestForTest()

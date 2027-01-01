@@ -491,13 +491,18 @@ func (h *browserV3Cookies) reserve(w http.ResponseWriter, r *http.Request, field
 		if err := cmd.Validate(); err != nil {
 			return err
 		}
+		var proofs []application.BrowserCookieProof
+		for name := range jar.values {
+			if proof, err := jar.proof(name); err == nil {
+				proofs = append(proofs, proof)
+			}
+		}
+		cmd.Evidence = application.NewBrowserCookieEvidence(proofs)
 		deadline, err := h.ledger.ReserveBrowserCookie(r.Context(), scope, cmd)
 		if errors.Is(err, application.ErrBrowserCookieCapacity) &&
 			(cmd.Purpose == application.BrowserCookiePassword || cmd.Purpose == application.BrowserCookieOTP ||
 				cmd.Purpose == application.BrowserCookieRotation) {
-			slog.InfoContext(r.Context(), "cookie recovery", "request_id", w.Header().Get("X-Request-ID"),
-				"reason", "capacity", "cookie_count_bucket", sizeBucket(len(jar.values), 4, 16, 32),
-				"header_bytes_bucket", sizeBucket(len(r.Header.Get("Cookie")), 2048, 4096, 8192))
+			logCapacity(r, w.Header().Get("X-Request-ID"), cmd.Purpose, len(jar.values), err)
 			runtime.WriteJSON(w, http.StatusRequestHeaderFieldsTooLarge, map[string]any{
 				"error": "browser cookie capacity", "reason": "browser_cookie_capacity", "recovery_available": true,
 			})
@@ -511,6 +516,26 @@ func (h *browserV3Cookies) reserve(w http.ResponseWriter, r *http.Request, field
 		}{deadline.UTC()})
 		return nil
 	})
+}
+
+func logCapacity(r *http.Request, ref string, purpose application.BrowserCookiePurpose, cookies int, err error) {
+	headerBytes := 0
+	for i, line := range r.Header.Values("Cookie") {
+		if i > 0 {
+			headerBytes += 2
+		}
+		headerBytes += len(line)
+	}
+	logger := slog.Default()
+	var counts *application.BrowserCookieCapacityReport
+	if errors.As(err, &counts) {
+		logger = logger.With("pending", counts.Pending, "expired_unissued", counts.ExpiredUnissued,
+			"protected", counts.Protected, "rotating", counts.Rotating, "unseen", counts.Unseen,
+			"observed_present", counts.Present, "observed_missing", counts.Missing, "deleting", counts.Deleting)
+	}
+	logger.InfoContext(r.Context(), "cookie recovery", "request_id", ref, "purpose", purpose,
+		"reason", "capacity", "cookie_count_bucket", sizeBucket(cookies, 4, 16, 32),
+		"header_bytes_bucket", sizeBucket(headerBytes, 2048, 4096, 8192))
 }
 
 func (h *browserV3Cookies) status(w http.ResponseWriter, r *http.Request, fields map[string]string, jar browserV3CookieJar) {

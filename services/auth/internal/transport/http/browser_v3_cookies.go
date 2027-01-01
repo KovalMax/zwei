@@ -17,7 +17,7 @@ const (
 	browserV3ReceiptPrefix     = "__Host-zwei_v3_delete_"
 	browserV3ScopeMaxAge       = 400 * 24 * 60 * 60
 	browserV3ReceiptMaxAge     = 24 * 60 * 60
-	browserV3ReceiptLimit      = 8
+	browserV3ReceiptLimit      = 16
 )
 
 var browserV3Encoding = base64.RawURLEncoding.Strict()
