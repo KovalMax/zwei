@@ -57,7 +57,6 @@
 /* Draw a bright upper rim and darker lower edge without casting a shadow. */
 app-workspace-navigation nav[aria-label],
 app-home .workspace .conversation-rail .discovery-row .search-field .mat-mdc-text-field-wrapper,
-:is(app-profile, app-home) .workspace-tabs[role=group],
 app-home .workspace .chat-panel form.composer:has(textarea:enabled),
 app-home .chat-panel form.composer .composer-picker-wrap .composer-picker:not(.giphy-picker),
 :is(app-home, app-profile) dialog:is(.start-sheet,.quick-controls,.confirm-sign-out) {
@@ -85,8 +84,7 @@ app-workspace-navigation nav button:not(.workspace-home) {
     padding: var(--space-1) 0;
     gap: var(--space-1);
 }
-app-workspace-navigation nav button[aria-current]:not(.workspace-home),
-:is(app-home,app-profile) .workspace-tabs[role=group] button[aria-pressed=true] {
+app-workspace-navigation nav button[aria-current]:not(.workspace-home) {
     --nav-ink: var(--accent);
     background: var(--active-surface);
     color: var(--accent);
