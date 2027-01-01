@@ -283,6 +283,8 @@ func (f v3FlowFixture) logoutAndConflict() {
 		return application.BrowserV3Logout{RequestID: uuid.New(), Subject: a.UserID, Browser: q.Browser, Generation: q.Generation, Proof: proof.Proof}
 	}
 	cmd := login(keep, account)
+	_, err := repo.ObserveBrowserCookie(ctx, keep, cmd.Proof)
+	f.expects(err, nil)
 	login(otherScope, account)
 	login(otherScope, other)
 	f.expects(repo.AbandonDormantBrowserV3Scope(ctx, discard, keep), application.ErrBrowserCookieReservation)
@@ -310,6 +312,19 @@ func (f v3FlowFixture) logoutAndConflict() {
 	login(keep, account)
 	f.expects(repo.ConfirmBrowserV3AccountLogout(ctx, keep, cmd), nil)
 	f.count(1, `SELECT count(*) FROM sessions WHERE user_id=$1 AND revoked_at IS NULL`, account.UserID)
+	absent, err := NewBrowserCookieSnapshot(nil)
+	f.expects(err, nil)
+	for range browserCookieCapacity - browserCookieRotationReserve - 2 {
+		f.reserve(keep, v3FlowRequest(application.BrowserCookiePassword))
+	}
+	plan, err := repo.PrepareMissingBrowserCookieDeletion(ctx, keep, absent, nil)
+	f.expects(err, nil)
+	if plan.Name != cmd.Proof.Name {
+		f.t.Fatal("expected only the observed revoked proof")
+	}
+	f.count(0, `SELECT count(*) FROM browser_cookie_reservations WHERE scope_id=$1 AND retired_at IS NOT NULL`, keep.ID)
+	f.expects(repo.ConfirmBrowserCookieDeletion(ctx, keep, plan.Name, plan.Key, absent), nil)
+	f.count(1, `SELECT count(*) FROM browser_auth_heads WHERE user_id=$1 AND current_refresh_hash IS NOT NULL`, account.UserID)
 }
 
 func (f v3FlowFixture) expiresNaturally() {

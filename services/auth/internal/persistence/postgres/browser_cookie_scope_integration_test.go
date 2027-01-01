@@ -15,6 +15,103 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+func TestMissingProofRequiresDurableEvidenceAndReceipt(t *testing.T) {
+	ctx, repo, replica := browserCookieScopeTestDB(t)
+	scope := newCookieScopeForTest(t, ctx, repo)
+	req := newCookieRequestForTest()
+	proof := application.BrowserV3RefreshProof(sha256.Sum256(req.ID[:]))
+	mustReserveCookieForTest(t, ctx, repo, scope, req)
+	if err := repo.ConsumeBrowserCookie(ctx, scope, req, proof, noCookieMutation); err != nil {
+		t.Fatal(err)
+	}
+	absent, _ := NewBrowserCookieSnapshot(nil)
+	present, _ := NewBrowserCookieSnapshot([]string{proof.Name})
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := repo.db.Exec(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	blocked := func(snapshot BrowserCookieSnapshot, receipts ...string) {
+		t.Helper()
+		if _, err := replica.PrepareMissingBrowserCookieDeletion(ctx, scope, snapshot, receipts); !errors.Is(err, ErrBrowserCookieReservation) {
+			t.Fatalf("unexpected missing-proof eligibility: %v", err)
+		}
+	}
+	for range browserCookieCapacity - browserCookieRotationReserve - 2 {
+		mustReserveCookieForTest(t, ctx, repo, scope, newCookieRequestForTest())
+	}
+	last := newCookieRequestForTest()
+	mustReserveCookieForTest(t, ctx, repo, scope, last)
+	exec(`INSERT INTO sessions VALUES ($1,now()+interval '1 hour',now())`, proof.Hash[:])
+	blocked(absent) // Never observed.
+	if ok, err := repo.ObserveBrowserCookie(ctx, scope, proof); err != nil || !ok {
+		t.Fatal("observation failed", err)
+	}
+	blocked(BrowserCookieSnapshot{})
+	blocked(present)
+	blocked(absent, proof.Name)
+	exec(`UPDATE browser_cookie_reservations SET deadline=now()-interval '1 second' WHERE request_id=$1`, last.ID)
+	blocked(absent) // The next reservation can compact this debit instead.
+	mustReserveCookieForTest(t, ctx, repo, scope, newCookieRequestForTest())
+	exec(`INSERT INTO browser_auth_heads VALUES ($1)`, proof.Hash[:])
+	blocked(absent)
+	exec(`DELETE FROM browser_auth_heads WHERE current_refresh_hash=$1`, proof.Hash[:])
+	exec(`UPDATE sessions SET revoked_at=NULL, expires_at=now()-interval '1 hour' WHERE refresh_token_hash=$1`, proof.Hash[:])
+	blocked(absent) // Expiry alone is not revocation.
+	exec(`DELETE FROM sessions WHERE refresh_token_hash=$1`, proof.Hash[:])
+	blocked(absent)
+	rotation := req
+	rotation.ID, rotation.Purpose, rotation.PriorProofHash = uuid.New(), BrowserCookieRotation, proof.Hash
+	mustReserveCookieForTest(t, ctx, repo, scope, rotation)
+	exec(`INSERT INTO sessions VALUES ($1,now()+interval '1 hour',now())`, proof.Hash[:])
+	blocked(absent) // Outstanding rotation still owns the predecessor.
+	successor := application.BrowserV3RefreshProof(sha256.Sum256(rotation.ID[:]))
+	if err := repo.ConsumeBrowserCookie(ctx, scope, rotation, successor, noCookieMutation); err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE sessions SET revoked_at=NULL WHERE refresh_token_hash=$1`, proof.Hash[:])
+	blocked(absent) // A live reference trumps a committed successor.
+	exec(`DELETE FROM sessions WHERE refresh_token_hash=$1`, proof.Hash[:])
+	exec(`UPDATE browser_cookie_reservations SET cookie_name='invalid' WHERE proof_hash=$1`, proof.Hash[:])
+	blocked(absent)
+	exec(`UPDATE browser_cookie_reservations SET cookie_name=$2 WHERE proof_hash=$1`, proof.Hash[:], proof.Name)
+	// Competing replicas can prepare only one handoff for this predecessor.
+	type result struct {
+		plan BrowserCookieDeletion
+		err  error
+	}
+	results := make(chan result, 2)
+	for _, worker := range []*Repository{repo, replica} {
+		go func() {
+			plan, err := worker.PrepareMissingBrowserCookieDeletion(ctx, scope, absent, nil)
+			results <- result{plan, err}
+		}()
+	}
+	first, second := <-results, <-results
+	if first.err != nil {
+		first, second = second, first
+	}
+	if first.err != nil || first.plan.Name != proof.Name || !errors.Is(second.err, ErrBrowserCookieReservation) {
+		t.Fatalf("competing preparations: %v, %v", first.err, second.err)
+	}
+	assertCookieReservationCount(t, ctx, repo.db, scope, browserCookieCapacity)
+	exec(`UPDATE browser_cookie_reservations SET deletion_deadline=now()-interval '1 second' WHERE proof_hash=$1`, proof.Hash[:])
+	retry, err := replica.PrepareMissingBrowserCookieDeletion(ctx, scope, absent, nil)
+	if err != nil || retry.Key != first.plan.Key {
+		t.Fatal("lost response invalidated the original receipt", err)
+	}
+	if err := repo.ConfirmBrowserCookieDeletion(ctx, scope, proof.Name, retry.Key, present); !errors.Is(err, ErrBrowserCookieReservation) {
+		t.Fatal("receipt with proof present accepted", err)
+	}
+	for _, worker := range []*Repository{repo, replica} {
+		if err := worker.ConfirmBrowserCookieDeletion(ctx, scope, proof.Name, first.plan.Key, absent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertCookieReservationCount(t, ctx, repo.db, scope, browserCookieCapacity-1)
+}
+
 func TestBrowserCookieCapacityEvidence(t *testing.T) {
 	ctx, repo, replica := browserCookieScopeTestDB(t)
 	scope := newCookieScopeForTest(t, ctx, repo)

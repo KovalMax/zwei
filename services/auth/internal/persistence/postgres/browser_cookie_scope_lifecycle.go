@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -261,8 +262,7 @@ const browserCookieUnreferenced = `
 // PrepareBrowserCookieDeletion authorizes clearing only the exact cookie
 // present in this request, after an earlier observation. After success the
 // transport sends the exact-name deletion and hands off Key in that response.
-// A retry can renew the send window only while the browser still presents the
-// exact cookie. It recovers the original receipt from the authenticated scope
+// A retry recovers the original receipt from the authenticated scope
 // capability and a private database nonce; the raw receipt is never stored.
 func (r *Repository) PrepareBrowserCookieDeletion(ctx context.Context, scope BrowserCookieScope, proof BrowserCookieProof) (BrowserCookieDeletion, error) {
 	if !proof.Valid() {
@@ -273,9 +273,70 @@ func (r *Repository) PrepareBrowserCookieDeletion(ctx context.Context, scope Bro
 		return BrowserCookieDeletion{}, err
 	}
 	defer tx.Rollback(ctx)
+	return prepareDeletionAndCommit(ctx, tx, scope, proof)
+}
+
+// PrepareMissingBrowserCookieDeletion is the last resort for a full confirmed
+// scope. Absence alone never proves revocation, and preparation never refunds.
+func (r *Repository) PrepareMissingBrowserCookieDeletion(ctx context.Context, scope BrowserCookieScope, snapshot BrowserCookieSnapshot, receipts []string) (BrowserCookieDeletion, error) {
+	if !snapshot.Valid() {
+		return BrowserCookieDeletion{}, ErrBrowserCookieReservation
+	}
+	tx, err := r.beginBrowserCookieScope(ctx, scope)
+	if err != nil {
+		return BrowserCookieDeletion{}, err
+	}
+	defer tx.Rollback(ctx)
+	// Count only charges that would survive reservation-time compaction.
+	// A committed successor remains evidence even if it has itself retired.
+	rows, err := tx.Query(ctx, `SELECT c.cookie_name,c.proof_hash FROM browser_cookie_reservations c
+		WHERE c.scope_id=$1 AND NOT c.expired AND c.retired_at IS NULL AND c.observed_at IS NOT NULL
+		AND (SELECT count(*) FROM browser_cookie_reservations d
+			WHERE d.scope_id=$1 AND NOT d.expired AND d.retired_at IS NULL
+			AND (d.proof_hash IS NOT NULL OR d.deadline>statement_timestamp())) >= $2
+		AND (c.deletion_deadline IS NULL OR c.deletion_deadline<=statement_timestamp())
+		AND (EXISTS (SELECT 1 FROM sessions s WHERE s.refresh_token_hash=c.proof_hash AND s.revoked_at IS NOT NULL)
+			OR EXISTS (SELECT 1 FROM browser_cookie_reservations successor
+				WHERE successor.prior_proof_hash=c.proof_hash AND NOT successor.expired
+				AND successor.scope_id=c.scope_id AND successor.browser_id=c.browser_id
+				AND successor.generation=c.generation AND successor.purpose='rotation' AND successor.proof_hash IS NOT NULL))
+		AND NOT EXISTS (SELECT 1 FROM browser_cookie_reservations rotation WHERE rotation.prior_proof_hash=c.proof_hash
+			AND NOT rotation.expired AND rotation.proof_hash IS NULL AND rotation.deadline>statement_timestamp())`+
+		browserCookieUnreferenced+` ORDER BY c.observed_at,c.request_id LIMIT $3`,
+		scope.ID, browserCookieCapacity-browserCookieRotationReserve, browserCookieCapacity)
+	if err != nil {
+		return BrowserCookieDeletion{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		var hash []byte
+		if err := rows.Scan(&name, &hash); err != nil {
+			return BrowserCookieDeletion{}, err
+		}
+		if len(hash) != 32 {
+			continue
+		}
+		proof := application.BrowserV3RefreshProof([32]byte(hash))
+		if !proof.Valid() || proof.Name != name || snapshot.Contains(name) || slices.Contains(receipts, name) {
+			continue
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return BrowserCookieDeletion{}, err
+		}
+		return prepareDeletionAndCommit(ctx, tx, scope, proof)
+	}
+	if err := rows.Err(); err != nil {
+		return BrowserCookieDeletion{}, err
+	}
+	return BrowserCookieDeletion{}, ErrBrowserCookieReservation
+}
+
+func prepareDeletionAndCommit(ctx context.Context, tx pgx.Tx, scope BrowserCookieScope, proof BrowserCookieProof) (BrowserCookieDeletion, error) {
 	plan := BrowserCookieDeletion{Name: proof.Name}
 	var nonce []byte
-	err = tx.QueryRow(ctx, `SELECT deletion_nonce FROM browser_cookie_reservations
+	err := tx.QueryRow(ctx, `SELECT deletion_nonce FROM browser_cookie_reservations
 		WHERE scope_id=$1 AND proof_hash=$2 AND cookie_name=$3 AND observed_at IS NOT NULL AND retired_at IS NULL`,
 		scope.ID, proof.Hash[:], proof.Name).Scan(&nonce)
 	if errors.Is(err, pgx.ErrNoRows) {
