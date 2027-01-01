@@ -128,6 +128,20 @@ describe('HomeComponent', () => {
         expect(formatted.find(segment => segment.format === 'code')?.href).toBeUndefined();
     });
 
+    it('expires copy confirmations but keeps manual recovery until dismissed', fakeAsync(async () => {
+        vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValueOnce().mockRejectedValueOnce(new Error());
+        await component.copyCode('first');
+        expect(component.copyCodeStatus).toBe('Code copied.');
+        await tick(4000);
+        expect(component.copyCodeStatus).toBe('');
+        await component.copyCode('second');
+        await tick(5000);
+        expect(component.copyFailed).toBe(true);
+        expect(component.copyCodeStatus).toContain('Select and copy it manually.');
+        component.dismissCopyFeedback();
+        expect(component.copyCodeStatus).toBe('');
+    }));
+
     it('reports clipboard failures without exposing the exception', async () => {
         vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('private clipboard error'));
         await component.copyCode('secret');

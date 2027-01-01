@@ -465,14 +465,14 @@ app-home .grove-confirm {
     position: relative; flex: 1; min-height: 44px; padding: 0; border: 0; border-radius: 10px;
     background: transparent; color: var(--chat-muted); font: 600 .875rem/1.35 var(--zwei-font); cursor: pointer;
 }
-.workspace-tabs button[aria-pressed=true] { color: var(--chat-text-strong); }
 :is(.workspace-tabs button[aria-pressed=true], app-workspace-navigation button[aria-current=page])::after {
     content: ""; position: absolute; inset: auto 0 1px; margin-inline: auto; width: 24px; height: 3px;
     background: var(--zwei-brand-edge); border-radius: 3px;
 }
 .workspace-tabs button:focus-visible { outline: 2px solid var(--zwei-focus); outline-offset: -2px; }
 @media (hover: hover) {
-    .workspace-tabs button:hover, app-home .workspace .conversation-rail .contact-row button:enabled:hover,
+    .workspace-tabs button:hover { background: color-mix(in srgb, gray 14%, transparent); }
+    app-home .workspace .conversation-rail .contact-row button:enabled:hover,
     app-home .workspace .conversation-rail .people-list .person-option:hover {
         background: color-mix(in srgb, var(--chat-text) 6%, transparent);
     }
@@ -652,13 +652,7 @@ app-home .group-settings-panel .group-members { max-height: none; overflow: visi
         & .group-members { height: 100%; max-height: min(100%, 620px, var(--roster-aligned-height, 100%)); overflow: hidden auto; align-content: start; }
     }
 }
-app-home .past-calls .app-notice {
-    border: 0;
-    padding: 6px 12px;
-    align-items: center;
-}
-app-home .past-calls .app-notice p { flex-basis: 10rem; }
-app-home .past-calls .app-notice button { border: 0; padding-inline: 8px; align-self: center; }
+app-home .past-calls .app-notice { padding: var(--space-1) var(--space-2); }
 @media (max-width: 760px) {
     /* Keep vertical history scrolling native without letting horizontal panning
        cancel the installed app's left-edge navigation gesture. */

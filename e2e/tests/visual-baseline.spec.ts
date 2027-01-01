@@ -314,14 +314,14 @@ test('stable authenticated Home, search, and group-create visual baselines', asy
         expect(shell).toEqual({separate: true, usable: true});
         if (viewport.width === 390) {
           await page.locator('app-home').evaluate(el => el.style.setProperty('--workspace-safe-bottom', '34px'));
-          await expect(nav).toHaveCSS('padding-bottom', '42px');
+          await expect(page.locator('app-workspace-navigation')).toHaveCSS('padding-bottom', '42px');
           await expect.poll(() => nav.evaluate(element => {
             const last = element.querySelector('button:last-child')!.getBoundingClientRect();
             return innerHeight - last.bottom;
           })).toBeGreaterThanOrEqual(42);
           await page.screenshot({path: testInfo.outputPath(`safe-area-${theme}.png`)});
           await page.locator('app-home').evaluate(el => el.style.removeProperty('--workspace-safe-bottom'));
-          await expect(nav).toHaveCSS('padding-bottom', '8px');
+          await expect(page.locator('app-workspace-navigation')).toHaveCSS('padding-bottom', '8px');
         }
         let resume!: () => void;
         const hold = new Promise<void>(resolve => { resume = resolve; });
@@ -360,8 +360,16 @@ test('stable authenticated Home, search, and group-create visual baselines', asy
         await expect(profileIcon).toHaveAttribute('fill', 'none');
         await expect(profileIcon).toHaveAttribute('stroke', 'currentColor');
         await expect(nav.getByRole('button', {name: 'Chats', exact: true}).locator('zwei-icon path')).toHaveAttribute('fill', 'none');
-        expect(await nav.getByRole('button', {name: 'Profile', exact: true}).evaluate(button =>
-          getComputedStyle(button, '::after').height)).toBe('3px');
+        const selected = nav.getByRole('button', {name: 'Profile', exact: true});
+        if (viewport.width === 390) {
+          await expect(selected.locator('.destination')).toHaveCSS('opacity', '1');
+          await expect(nav.getByRole('button', {name: 'Chats', exact: true}).locator('.destination')).toHaveCSS('opacity', '0');
+          await expect.poll(() => selected.evaluate(button => button.clientWidth >
+            (button.parentElement?.querySelector('button:not([aria-current]):has(.destination)')?.clientWidth ?? Infinity)
+            && button.scrollWidth <= button.clientWidth)).toBe(true);
+        } else {
+          expect(await selected.evaluate(button => getComputedStyle(button, '::after').height)).toBe('3px');
+        }
         expect(await nav.evaluate(element => Array.from(element.querySelectorAll('button:has(svg)')).filter(button => button.checkVisibility()).every(button =>
           getComputedStyle(button.querySelector('svg')!).fill === getComputedStyle(button).color
         ))).toBe(true);

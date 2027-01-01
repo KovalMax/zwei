@@ -1,5 +1,5 @@
 import {ComponentFixture, TestBed} from '@angular/core/testing';
-import {CommonModule} from '@angular/common';
+import {SharedModule} from '../shared.module';
 import {AppNoticeComponent} from './app-notice.component';
 
 describe('AppNoticeComponent', () => {
@@ -7,7 +7,7 @@ describe('AppNoticeComponent', () => {
     let component: AppNoticeComponent;
 
     beforeEach(async () => {
-        await TestBed.configureTestingModule({imports: [CommonModule], declarations: [AppNoticeComponent]}).compileComponents();
+        await TestBed.configureTestingModule({imports: [SharedModule]}).compileComponents();
         fixture = TestBed.createComponent(AppNoticeComponent);
         component = fixture.componentInstance;
         fixture.componentRef.setInput('message', 'Could not save your settings.');
@@ -86,11 +86,15 @@ describe('AppNoticeComponent', () => {
         try {
             for (const element of themeElements) element.classList.remove('dark-theme', 'light-theme');
             fixture.detectChanges();
-            const lightBorder = getComputedStyle(notice).borderLeftColor;
+            const lightSurface = getComputedStyle(notice).backgroundColor;
+            const lightInk = getComputedStyle(notice).color;
             for (const element of themeElements) element.classList.add('dark-theme');
             fixture.detectChanges();
-            const darkBorder = getComputedStyle(notice).borderLeftColor;
-            expect(darkBorder).not.toBe(lightBorder);
+            expect(getComputedStyle(notice).backgroundColor).not.toBe(lightSurface);
+            expect(getComputedStyle(notice).color).not.toBe(lightInk);
+            expect(buttonRect.height).toBeGreaterThanOrEqual(44);
+            expect(buttonRect.width).toBeGreaterThanOrEqual(44);
+            expect(notice.querySelector('zwei-icon')?.getAttribute('aria-hidden')).toBe('true');
         } finally {
             themeElements.forEach((element, index) => {
                 element.classList.remove('dark-theme', 'light-theme');

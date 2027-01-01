@@ -17,6 +17,10 @@
     --active-surface: #e6efed;
     --on-accent: #fff;
     --specular: #ffffffed;
+    --feedback-error: #852f27;
+    --feedback-error-surface: #fff1ef;
+    --feedback-warning: #654407;
+    --feedback-warning-surface: #fff6e3;
 }
 .dark-theme {
     --text-primary: #f1f5f9;
@@ -26,6 +30,10 @@
     --active-surface: #2b3e39;
     --on-accent: #102a22;
     --specular: #ffffff38;
+    --feedback-error: #ffc0bd;
+    --feedback-error-surface: #402d30;
+    --feedback-warning: #f7dd8d;
+    --feedback-warning-surface: #393526;
 }
 :is(app-home, app-profile, app-workspace-navigation) {
     --surface: var(--grove-panel);
@@ -49,7 +57,6 @@
 /* Draw a bright upper rim and darker lower edge without casting a shadow. */
 app-workspace-navigation nav[aria-label],
 app-home .workspace .conversation-rail .discovery-row .search-field .mat-mdc-text-field-wrapper,
-:is(app-profile, app-home) .workspace-tabs[role=group],
 app-home .workspace .chat-panel form.composer:has(textarea:enabled),
 app-home .chat-panel form.composer .composer-picker-wrap .composer-picker:not(.giphy-picker),
 :is(app-home, app-profile) dialog:is(.start-sheet,.quick-controls,.confirm-sign-out) {
@@ -77,8 +84,7 @@ app-workspace-navigation nav button:not(.workspace-home) {
     padding: var(--space-1) 0;
     gap: var(--space-1);
 }
-app-workspace-navigation nav button[aria-current]:not(.workspace-home),
-:is(app-home,app-profile) .workspace-tabs[role=group] button[aria-pressed=true] {
+app-workspace-navigation nav button[aria-current]:not(.workspace-home) {
     --nav-ink: var(--accent);
     background: var(--active-surface);
     color: var(--accent);
@@ -202,9 +208,62 @@ app-home .workspace .message-history .empty-messages { font: var(--type-body); c
 app-home .workspace .conversation-rail .discovery-row .search-field .mat-mdc-text-field-wrapper { background: var(--inset); }
 app-home .workspace .chat-panel form.composer textarea[name=message] { max-height: 88px; }
 @media (max-width: 760px) {
+    app-workspace-navigation {
+        padding: 0 var(--screen-inset) calc(var(--space-1) + var(--workspace-safe-bottom, env(safe-area-inset-bottom, 0px)));
+        box-sizing: border-box;
+    }
+    app-workspace-navigation nav[aria-label] {
+        max-width: 384px;
+        margin-inline: auto;
+        padding: var(--space-1);
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--inset) 80%, var(--glass));
+    }
     app-workspace-navigation nav button:not(.workspace-home) {
+        flex: 1 1 44px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 44px;
+        border-radius: 999px;
         gap: 0;
-        padding-block: 0 var(--space-1);
+        padding: 0;
+    }
+    app-workspace-navigation nav[aria-label] button:is(.theme,.workspace-home) { display: none; }
+    app-workspace-navigation nav button[aria-current]:not(.workspace-home) {
+        flex-basis: 104px;
+        background: var(--accent);
+        --nav-ink: var(--on-accent);
+        color: var(--on-accent);
+    }
+    app-workspace-navigation nav button[aria-current=page]::after { content: none; }
+    app-workspace-navigation nav button[aria-label="Resume active call"] {
+        --nav-ink: var(--accent);
+        background: var(--active-surface);
+    }
+    app-workspace-navigation .destination {
+        overflow: hidden;
+        white-space: nowrap;
+        max-width: 0;
+        opacity: 0;
+    }
+    app-workspace-navigation [aria-current] .destination {
+        max-width: 6em;
+        margin-inline-start: var(--space-1);
+        opacity: 1;
+    }
+    app-workspace-navigation nav button .missed-count {
+        padding: 0 4px;
+        background: var(--surface);
+        color: var(--accent);
+        font: var(--type-caption);
+    }
+    @media (max-width: 359px) {
+        app-workspace-navigation nav[aria-label]:has([aria-label="Resume active call"]) { gap: 0; }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+        app-workspace-navigation nav button:not(.workspace-home) { transition: flex-basis 180ms ease-out; }
+        app-workspace-navigation .destination { transition: max-width 180ms ease-out, opacity 120ms ease-out, margin 180ms ease-out; }
     }
     app-home .workspace .conversation-rail[data-section=me] { padding: 0; }
     app-profile .profile-page .profile-card { padding: var(--screen-inset); box-shadow: none; }

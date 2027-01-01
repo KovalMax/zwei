@@ -1,6 +1,7 @@
 import {ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, inject, input, output, signal, viewChild} from '@angular/core';
 import {FormsModule} from '@angular/forms';
 import {AvatarComponent} from '../shared/avatar.component';
+import {SharedModule} from '../shared/shared.module';
 import {Availability, Identity, IdentityService} from '../shared/identity.service';
 
 type Panel = 'Edit profile' | 'Availability' | 'Silence alerts';
@@ -8,7 +9,7 @@ type Panel = 'Edit profile' | 'Availability' | 'Silence alerts';
 @Component({
     selector: 'app-identity-dialog',
     standalone: true,
-    imports: [FormsModule, AvatarComponent],
+    imports: [FormsModule, AvatarComponent, SharedModule],
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
         <dialog #sheet aria-labelledby="identity-title" (cancel)="$event.preventDefault(); close()">
@@ -26,7 +27,7 @@ type Panel = 'Edit profile' | 'Availability' | 'Silence alerts';
                     <form (ngSubmit)="save()">
                         <fieldset [disabled]="busy">
                             <label>Display name<input autofocus required name="display" [(ngModel)]="display"></label>
-                            @if (!validName) { <small role="alert">Enter a name of up to 100 UTF-8 bytes.</small> }
+                            @if (!validName) { <app-field-feedback kind="error">Enter a name of up to 100 UTF-8 bytes.</app-field-feedback> }
                             <label>Bio<textarea name="bio" rows="3" aria-describedby="bio-note" [(ngModel)]="bio"></textarea></label>
                             <small id="bio-note">{{ length }}/160 · Line breaks are saved as spaces.</small>
                             <app-avatar class="edit" [id]="userID()" [editable]="true" [deferred]="true"
@@ -53,7 +54,7 @@ type Panel = 'Edit profile' | 'Availability' | 'Silence alerts';
                         <button class="choice" type="button" [disabled]="busy" (click)="quiet(duration.minutes)">{{ duration.label }}</button>
                     }
                 }
-                @if (identity.saveFailed() && attempted) { <p role="alert">Could not save your changes. Try again.</p> }
+                @if (identity.saveFailed() && attempted) { <app-field-feedback kind="error">Could not save your changes. Try again.</app-field-feedback> }
             }
         </dialog>`,
     styles: `

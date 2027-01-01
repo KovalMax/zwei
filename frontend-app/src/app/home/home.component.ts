@@ -749,6 +749,7 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
     }
 
     public ngOnDestroy(): void {
+        this.dismissCopyFeedback();
         this.timelineResize?.disconnect();
         window.clearTimeout(this.resumeCheck);
         if (this.scrollCheck !== undefined) window.cancelAnimationFrame(this.scrollCheck);
@@ -1465,6 +1466,7 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
         return output;
     }
     public copyCodeStatus = '';
+    public copyFailed = false;
     private copyGeneration = 0;
     private copyNoticeTimer?: number;
     public applyFormat(format: ComposerFormat, textarea = this.messageDraft?.nativeElement): void {
@@ -1489,23 +1491,31 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
         this.updateMentionSuggestions();
     }
     public async copyCode(text: string, subject: 'Code' | 'Message' = 'Code'): Promise<void> {
-        const generation = ++this.copyGeneration;
-        let status: string;
+        this.dismissCopyFeedback();
+        const generation = this.copyGeneration;
         try {
             if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
             await navigator.clipboard.writeText(text);
-            status = `${subject} copied.`;
         } catch {
-            status = `Could not copy ${subject.toLowerCase()}. Select and copy it manually.`;
+            if (generation !== this.copyGeneration) return;
+            this.copyFailed = true;
+            this.copyCodeStatus = `Could not copy ${subject.toLowerCase()}. Select and copy it manually.`;
+            this.changeDetector.markForCheck();
+            return;
         }
         if (generation !== this.copyGeneration) return;
-        window.clearTimeout(this.copyNoticeTimer);
-        this.copyCodeStatus = status;
+        this.copyCodeStatus = `${subject} copied.`;
         this.copyNoticeTimer = window.setTimeout(() => {
             this.copyCodeStatus = '';
             this.changeDetector.markForCheck();
         }, 4000);
         this.changeDetector.markForCheck();
+    }
+    public dismissCopyFeedback(): void {
+        this.copyGeneration++;
+        window.clearTimeout(this.copyNoticeTimer);
+        this.copyCodeStatus = '';
+        this.copyFailed = false;
     }
     public isGiphyMessage(message: Message): boolean { return parseGiphyMedia(message.body) !== null; }
     public isSingleEmojiMessage(message: Message): boolean {
@@ -4372,9 +4382,7 @@ export class HomeComponent implements OnInit, AfterViewChecked, OnDestroy {
         this.openingSequence = undefined;
         this.awayFromLatest = false;
         this.unreadMessageID = undefined;
-        this.copyGeneration++;
-        window.clearTimeout(this.copyNoticeTimer);
-        this.copyCodeStatus = '';
+        this.dismissCopyFeedback();
     }
 
     public trackHistoryScroll(element: HTMLElement): void {

@@ -1,6 +1,11 @@
 import {ChangeDetectionStrategy, Component, computed, input} from '@angular/core';
 
 const OUTLINES = {
+    resume_call: 'M6 4H4Q2 4 3 8q3 10 13 13 5 1 5-1v-3l-5-2-2 2q-4-2-6-6l2-2-2-5zM14 4h6v6m0-6-7 7',
+    info: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5m0-9v.25',
+    success: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12l3 3 5-6',
+    warning: 'M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3zM12 9v5m0 3v.25',
+    error: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v6m0 3v.25',
     reply: 'M10 5 3 12l7 7v-4q8-1 11 5 0-11-11-11z',
     type: 'M4 7V4h16v3M12 4v16M8 20h8',
     smile: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M8 14q4 5 8 0M9 9h.01M15 9h.01',

@@ -24,14 +24,14 @@ export type WorkspaceSection = 'chats' | 'calls' | 'people' | 'me';
                         [attr.aria-label]="item.id === 'me' ? 'Profile' : null"
                         (click)="navigate.emit(item.id)">
                     <zwei-icon [name]="item.icon"></zwei-icon>
-                    {{ item.label }}
+                    <span class="destination">{{ item.label }}</span>
                     @if (item.id === 'calls' && pending()) {
                         <span class="missed-count" [attr.aria-label]="pending() + ' missed calls'">{{ pending() > 99 ? '99+' : pending() }}</span>
                     }
                 </button>
                 @if (item.id === 'chats' && minimized()) {
                     <button type="button" aria-label="Resume active call" (click)="resume.emit()">
-                        <zwei-icon name="call"></zwei-icon>Resume
+                        <zwei-icon name="resume_call"></zwei-icon><span class="destination">Resume</span>
                     </button>
                 }
             }

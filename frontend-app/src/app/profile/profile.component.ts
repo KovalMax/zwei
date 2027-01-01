@@ -55,6 +55,16 @@ export class ProfileComponent implements OnInit, OnDestroy {
     public alertMode?: AlertMode;
     public alertSaveError = false;
     public alertSaving = false;
+    public readonly savedPreference = signal<'alerts' | 'media' | undefined>(undefined);
+    private savedTimer?: Subscription;
+    private destroyed = false;
+
+    private showSaved(preference?: 'alerts' | 'media'): void {
+        this.savedTimer?.unsubscribe();
+        if (this.destroyed) return;
+        this.savedPreference.set(preference);
+        if (preference) this.savedTimer = timer(3500).subscribe(() => this.savedPreference.set(undefined));
+    }
     public pushSaving = false;
     public pushError = '';
     public pushSuccess = false;
@@ -139,6 +149,7 @@ export class ProfileComponent implements OnInit, OnDestroy {
     public async setAlertMode(mode: AlertMode): Promise<void> {
         if (this.refreshing || this.alertSaving || mode === this.alertMode) return;
         this.alertSaving = true;
+        this.showSaved();
         this.alertSaveError = false;
         this.changeDetector.markForCheck();
         try {
@@ -152,6 +163,7 @@ export class ProfileComponent implements OnInit, OnDestroy {
             const alertMode = profile.alert_mode ?? 'off';
             this.alertMode = alertMode;
             this.notifications.setMode(alertMode);
+            this.showSaved('alerts');
         } catch {
             this.alertSaveError = true;
         } finally {
@@ -165,9 +177,10 @@ export class ProfileComponent implements OnInit, OnDestroy {
         const previous = this.profile.auto_load_approved_media;
         this.profile = {...this.profile, auto_load_approved_media: enabled};
         this.mediaSaving = true;
+        this.showSaved();
         this.mediaSaveError = false;
         this.authService.updateProfile({auto_load_approved_media: enabled}).subscribe({
-            next: profile => { this.profile = profile; this.profileChanged.emit(profile); this.mediaSaving = false; this.changeDetector.markForCheck(); },
+            next: profile => { this.profile = profile; this.profileChanged.emit(profile); this.mediaSaving = false; this.showSaved('media'); this.changeDetector.markForCheck(); },
             error: () => { if (this.profile) this.profile = {...this.profile, auto_load_approved_media: previous}; this.mediaSaving = false; this.mediaSaveError = true; this.changeDetector.markForCheck(); },
         });
     }
@@ -210,6 +223,8 @@ export class ProfileComponent implements OnInit, OnDestroy {
     }
 
     public ngOnDestroy(): void {
+        this.destroyed = true;
+        this.savedTimer?.unsubscribe();
         this.refreshCueTimer?.unsubscribe();
     }
 }
