@@ -294,7 +294,7 @@ test('archive and explicitly restore direct and group chats per user; inbound me
     await expect(pendingArchive).toHaveAttribute('aria-disabled', 'true');
     await expect(pendingArchive).toHaveAttribute('aria-busy', 'true');
     await expect(pendingArchive).toBeFocused();
-    await expect(pendingArchive.locator('svg path')).toHaveAttribute('d', /M6 2v6/);
+    await expect(pendingArchive.locator('svg path')).toHaveAttribute('d', /M7 3v5l10 8v5M17 3v5L7 16v5/);
     await expect(alice.locator('.mat-mdc-tooltip')).toBeHidden();
     const requestsWhilePending = archiveMutationRequests;
     const duplicateArchiveRequest = alice.waitForRequest(request => request.method() === 'PUT' && /\/api\/chat\/conversations\/[^/]+\/archive$/.test(request.url()), {timeout: 300}).then(() => true, () => false);
@@ -353,7 +353,7 @@ test('archive and explicitly restore direct and group chats per user; inbound me
     await expect(pendingRestore).toHaveAttribute('aria-disabled', 'true');
     await expect(pendingRestore).toHaveAttribute('aria-busy', 'true');
     await expect(pendingRestore).toBeFocused();
-    await expect(pendingRestore.locator('svg path')).toHaveAttribute('d', /M6 2v6/);
+    await expect(pendingRestore.locator('svg path')).toHaveAttribute('d', /M7 3v5l10 8v5M17 3v5L7 16v5/);
     await expect(alice.locator('.mat-mdc-tooltip')).toBeHidden();
     const restoresWhilePending = restoreMutationRequests;
     const duplicateRestoreRequest = alice.waitForRequest(request => request.method() === 'DELETE' && /\/api\/chat\/conversations\/[^/]+\/archive$/.test(request.url()), {timeout: 300}).then(() => true, () => false);
@@ -462,7 +462,7 @@ test('archive and explicitly restore direct and group chats per user; inbound me
           await expect(action).toBeVisible();
           await expect(action).not.toHaveAttribute('aria-busy');
           await expect(action.locator('svg path')).toBeVisible();
-          expect(await action.locator('svg path').getAttribute('d')).toContain(surface === 'active' ? 'M20.54 5.23' : 'M4 11h16v9');
+          expect(await action.locator('svg path').getAttribute('d')).toContain(surface === 'active' ? 'M10 12h4' : 'M12 17v-6');
           const iconContrast = await action.evaluate(element => {
             const rail = element.closest('.conversation-rail');
             return {foreground: getComputedStyle(element).color, background: rail ? getComputedStyle(rail).backgroundColor : ''};
