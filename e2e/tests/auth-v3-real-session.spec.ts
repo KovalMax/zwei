@@ -436,7 +436,7 @@ async function verifySettlement(page: Page, browser: Browser, soak: boolean): Pr
 }
 
 for (const state of ['live heads', 'missing superseded proofs'] as const) {
-  test(`OTP capacity stops before verification with ${state}`, async ({page, browser, request}) => {
+  test(`OTP capacity ${state === 'live heads' ? 'stops before verification' : 'recovers'} with ${state}`, async ({page, browser, request}) => {
     test.setTimeout(120_000);
     const email = `capacity-${crypto.randomUUID()}@example.test`;
     const password = crypto.randomUUID() + 'Aa1!';
@@ -468,9 +468,10 @@ for (const state of ['live heads', 'missing superseded proofs'] as const) {
     const db = new Client(fixtureDatabaseConfig(process.env));
     await db.connect();
     try {
-      const checkScope = async () => {
+      const checkScope = async (recovered = false) => {
         const proofs = (await page.context().cookies(auth)).filter(c => c.name.startsWith('__Host-zwei_v3_refresh_'));
-        expect(proofs.length).toBe(live ? ordinarySlots : 1);
+        const heads = live ? ordinarySlots : recovered ? 2 : 1;
+        expect(proofs.length).toBe(heads);
         const result = await db.query(
           `SELECT count(*)::int AS charged, count(h.current_refresh_hash)::int AS heads,
                   count(c.observed_at)::int AS observed
@@ -479,8 +480,8 @@ for (const state of ['live heads', 'missing superseded proofs'] as const) {
            WHERE current_database()='messenger_test' AND NOT c.expired AND c.retired_at IS NULL
              AND c.scope_id IN (SELECT scope_id FROM browser_cookie_reservations WHERE cookie_name=$1)`,
           [proofs[0].name]);
-        const charged = live ? ordinarySlots : cookieSlots;
-        expect(result.rows).toEqual([{charged, heads: live ? ordinarySlots : 1, observed: charged}]);
+        const charged = live || recovered ? ordinarySlots : cookieSlots;
+        expect(result.rows).toEqual([{charged, heads, observed: charged}]);
       };
       await checkScope();
       await loseSelection();
@@ -498,10 +499,20 @@ for (const state of ['live heads', 'missing superseded proofs'] as const) {
       await page.getByRole('button', {name: 'Send sign-in code'}).click();
       await page.getByLabel('Sign-in code', {exact: true}).fill(await readMailpitCode(request, email));
       await page.getByRole('button', {name: 'Sign in', exact: true}).click();
-      await expect(page.getByText(/sign-in cookie limit/).first()).toBeVisible();
-      expect(statuses).toEqual([431, 409]);
-      expect(verifications).toBe(0);
-      await checkScope();
+      if (live) {
+        await expect(page.getByText(/sign-in cookie limit/).first()).toBeVisible();
+        expect(statuses).toEqual([431, 409]);
+        expect(verifications).toBe(0);
+        await checkScope();
+      } else {
+        await expect(page).toHaveURL(/\/home$/);
+        // Two separate deletion/echo pairs free one login and one rotation slot.
+        expect(statuses).toEqual([431, 204, 431, 204, 431, 204, 431, 204, 201]);
+        expect(verifications).toBe(1);
+        await checkScope(true);
+        await reloadSession(page);
+        await checkScope(true);
+      }
     } finally {
       await db.end();
     }

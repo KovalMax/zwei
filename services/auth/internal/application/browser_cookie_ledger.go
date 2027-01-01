@@ -184,5 +184,7 @@ type BrowserCookieLedger interface {
 	ObserveBrowserCookie(context.Context, BrowserCookieScope, BrowserCookieProof) (bool, error)
 	BrowserCookieScopeStatus(context.Context, BrowserCookieScope) (BrowserCookieStatus, error)
 	PrepareBrowserCookieDeletion(context.Context, BrowserCookieScope, BrowserCookieProof) (BrowserCookieDeletion, error)
+	// The final argument lists proof names already carrying a deletion receipt.
+	PrepareMissingBrowserCookieDeletion(context.Context, BrowserCookieScope, BrowserCookieSnapshot, []string) (BrowserCookieDeletion, error)
 	ConfirmBrowserCookieDeletion(context.Context, BrowserCookieScope, string, [32]byte, BrowserCookieSnapshot) error
 }

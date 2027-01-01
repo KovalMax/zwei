@@ -390,6 +390,23 @@ func TestBrowserV3LedgerLifecycle(t *testing.T) {
 	}
 	receiptCookie := cookies[1].Name + "=" + cookies[1].Value
 	store.prepared = false
+	saturated := []string{scopeCookie}
+	for i := range browserV3ReceiptLimit {
+		saturated = append(saturated, fmt.Sprintf("%s%s_%032x=invalid", browserV3ReceiptPrefix, id, i))
+	}
+	before := store.missingCalls
+	call("retire/recover", scopedBody, 409, saturated...)
+	if store.missingCalls != before {
+		t.Fatal("full receipt jar must block missing-proof preparation")
+	}
+	response = call("retire/recover", scopedBody, 204, scopeCookie)
+	missing := response.Result().Cookies()
+	if !store.prepared || store.retired || len(missing) != 2 || response.Body.Len() != 0 ||
+		missing[0].Name != proof.Name || missing[0].MaxAge != -1 || missing[1].Name != cookies[1].Name ||
+		!missing[1].HttpOnly || !missing[1].Secure || missing[1].Path != "/" || missing[1].Domain != "" {
+		t.Fatal("missing proof must use a separate secure receipt handoff")
+	}
+	store.prepared = false
 	response = call("retire/recover", scopedBody, 204, scopeCookie, proofCookie)
 	recovered := response.Result().Cookies()
 	if !store.prepared || store.retired || len(recovered) != 2 || recovered[0].Name != proof.Name ||
@@ -488,6 +505,7 @@ type testBrowserV3Ledger struct {
 	confirmed      bool
 	observed       bool
 	prepared       bool
+	missingCalls   int
 	retired        bool
 	bootstrapCalls int
 	reserved       application.BrowserCookieRequest
@@ -531,6 +549,14 @@ func (s *testBrowserV3Ledger) ReserveBrowserCookie(_ context.Context, scope appl
 	}
 	s.reserved = request
 	return time.Unix(1, 0), s.reserveErr
+}
+
+func (s *testBrowserV3Ledger) PrepareMissingBrowserCookieDeletion(ctx context.Context, scope application.BrowserCookieScope, snapshot application.BrowserCookieSnapshot, receipts []string) (application.BrowserCookieDeletion, error) {
+	s.missingCalls++
+	if !snapshot.Valid() || snapshot.Contains(s.proof.Name) || len(receipts) != 0 {
+		return application.BrowserCookieDeletion{}, application.ErrBrowserCookieReservation
+	}
+	return s.PrepareBrowserCookieDeletion(ctx, scope, s.proof)
 }
 
 func (s *testBrowserV3Ledger) PrepareBrowserCookieDeletion(_ context.Context, scope application.BrowserCookieScope, proof application.BrowserCookieProof) (application.BrowserCookieDeletion, error) {

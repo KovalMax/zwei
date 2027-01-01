@@ -84,6 +84,25 @@ func (h *browserV3Cookies) recoverRetirement(w http.ResponseWriter, r *http.Requ
 			w.WriteHeader(http.StatusNoContent)
 			return nil
 		}
+		if len(receipts) < browserV3ReceiptLimit {
+			deletion, err := h.ledger.PrepareMissingBrowserCookieDeletion(r.Context(), scope, jar.snapshot, receipts)
+			if err == nil {
+				name := deletion.Name
+				receipt := browserV3ReceiptName(id, name)
+				if !application.ValidBrowserV3ProofName(name) || jar.contains(name) || jar.contains(receipt) {
+					return application.ErrBrowserCookieReservation
+				}
+				if err := writeDeletionHandoff(w, name, receipt, deletion); err != nil {
+					return err
+				}
+				logCookieReason(w, "recovery_missing_deletion_prepared")
+				w.WriteHeader(http.StatusNoContent)
+				return nil
+			}
+			if !errors.Is(err, application.ErrBrowserCookieReservation) {
+				return err
+			}
+		}
 		logCookieReason(w, "recovery_no_usable_candidate")
 		return application.ErrBrowserCookieReservation
 	})
